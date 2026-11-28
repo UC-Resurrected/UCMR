@@ -392,6 +392,7 @@ struct FeatSet {
     bool blend12 = false, normalmap = false, anydist = false, anyinc = false, blendfactor = false, uv2 = false, uv34 = false, vcol = false;
     bool border = false;
     bool specular = false, envspec = false;   // FINAL_COLOR_ADD_SPECULAR_LIGHT / SPECULAR_LIGHT_ADD_ENVIRONMENT
+    bool ambspec = false;                     // SPECULAR_LIGHT_ADD_AMBIENT_SPEC
     bool tmap = false, talpha = false;   // the alpha from a transparency map (its own slot or shared texture 1); talpha: from the A channel of shared texture 1
     bool normal2 = false;   // a second normal map: layer 2's own (NORMAL_2_USE_NORMAL_MAP) or a detail normal
 };
@@ -449,6 +450,7 @@ FeatSet feat_set(const std::vector<std::string> &uniq) {
         fs.addenv.push_back(has(x, "ADD_ENVIRONMENT"));
         fs.specular = fs.specular || x == "FINAL_COLOR_ADD_SPECULAR_LIGHT";
         fs.envspec = fs.envspec || x == "SPECULAR_LIGHT_ADD_ENVIRONMENT";
+        fs.ambspec = fs.ambspec || x == "SPECULAR_LIGHT_ADD_AMBIENT_SPEC";
         int d;
         if (layer_of(x, d)) fs.layers |= 1u << d;
         fs.blend12 = fs.blend12 || starts_with(x, "COLOR_1_BLEND_COLOR_2");
@@ -1666,7 +1668,15 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 score += soft_blend_score(m, sm);
                 score += trans_map_score(m, sm, S->fsets[sm.fsid]);
                 score -= 2 * popc(r4 & ~r3);
-                const int64_t score2 = int64_t(score) * 2 + (used[c.pak] > 0 ? 1 : 0);
+                // U3, between templates of the same score: for a specular PS3 material the one with the PS4 engine's
+                // ambient specular (the level's light probes reflected: the sky's sheen on stone, wet floors, marble).
+                // Retail gives it to 87 % of its specular materials (11782 of 13474) and leaves 4 % with neither it nor
+                // an env map; without it such a material keeps only its sun highlight and, if any, its small env cube
+                // (Museum's wet ring round the fountain: dark stone, metalness 0.85, a 128 px courtyard cube, drawn
+                // black). Only a tie-break: a template that keeps more of the PS3 material still wins
+                const FeatSet &fs = S->fsets[sm.fsid];
+                const int amb = !g_u2 && m.spec3 && fs.specular && fs.ambspec ? 1 : 0;
+                const int64_t score2 = int64_t(score) * 4 + amb * 2 + (used[c.pak] > 0 ? 1 : 0);
                 if (!best || std::make_pair(score2, -int64_t(c.size)) > std::make_pair(best->score2, best->negsz)) best = Best{score2, -int64_t(c.size), &k, &c};
             }
         }
