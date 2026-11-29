@@ -363,6 +363,7 @@ jobs:
         run: |
           install_from() {   # install_from <source folder> [CMake options]
             cmake -S "$1" -B "$1/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/deps" \
+              -DCMAKE_PREFIX_PATH="$HOME/deps" \
               "${@:2}" > "$1.log" 2>&1 || { cat "$1.log"; exit 1; }
             cmake --build "$1/build" >> "$1.log" 2>&1 || { cat "$1.log"; exit 1; }
             cmake --install "$1/build" >> "$1.log" 2>&1 || { cat "$1.log"; exit 1; }
