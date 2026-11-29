@@ -49,3 +49,18 @@ gow3_pc `u2mp/menudraw.cpp` `install_dropdown_rows` makes hidden rows 0 x 0 (u2m
 (U2 0x587300) already splits the record width by fractions, so U2 needs no value-column fix.
 
 Game Type and Map are buttons to their own list pages on both PS3 and PS4 (unchanged). Not verified in the game yet.
+
+## Play Online: "Signing in..." before the Connecting box (29 Nov 2026, helper v7.270)
+
+PS3 1.19, Play Online: when the player is not signed in, the "Signing in..." wait popup (text 0x64b1c3be) shows over
+the Multiplayer choice page; the Connecting page (PAGE_MULTIPLAYER_CONNECTING 0x9e1863b1) opens only once the player
+is signed in. That page has one control (menu.bin record kind 0, style flag 0x20, data source 23), the same in the PS3
+and PS4 data, and both games draw it the same way: a box with the caption "Connecting..." (0xad9f50d9, or "Syncing
+Level Data..." 0x45251d65 at steps 8..18) and, above it, the loading spinner at step 0 or, from step 1 on, the
+progress bar (steps / 44) in the spinner's place (PS3 draw f_215088, PS4 0x5da090).
+
+The helper opened the Connecting page first and the RPCN sign-in popup came over it, so the page's wider box framed
+the smaller popup, and once NetInit had run the two ends of its full bar stuck out left and right of the popup. Since
+v7.270 (G39 `u3x_begin_startup` / NetInit step, G13 `u3x_signin_wait`) the popup comes first and the page opens when
+the sign-in is no longer running. Switch U3MP_SIGNIN_FIRST=0 (eb[3] bit 8) restores the old order. Not verified in
+the game yet.

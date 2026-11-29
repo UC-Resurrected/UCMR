@@ -475,6 +475,11 @@ startup phase is 1; or it is 2; or the match state (image offset 0x17d1868) is 2
 4. `u3h_k43_step(base, 0)`.
 5. If `u3h_show(base, s, 0x9e1863b1, 0)` answers 0: startup phase = 0, startup error = 1.
 
+**v7.270 (PS3 order of Play Online, SPEC-services 7.1).** Between 4 and 5: page-pending = 1 when
+`u3x_signin_popup_due()` (G13) answers non-zero, else 0. With page-pending = 1, step 5 is left out: the
+"Signing in..." popup (0x64b1c3be) comes first, over the page Play Online came from, and 6.3 opens the connecting
+page. `u3x_startup_page_pending()` answers page-pending. Switch U3MP_SIGNIN_FIRST=0 (eb[3] bit 8): never pending.
+
 ### 6.2 `u3x_startup_tick(base, s)`
 
 1. Nothing when the startup phase is 0, or 3 or more.
@@ -489,8 +494,11 @@ startup phase is 1; or it is 2; or the match state (image offset 0x17d1868) is 2
 
 Each numbered item happens in this order; "stop" ends the step for this frame.
 
-1. If `u3h_onb_signin_wait(base, s)` answers non-zero: stop (it is asked again next frame, or it has ended the
-   startup itself).
+1. W = `u3h_onb_signin_wait(base, s)`. v7.270, only while page-pending (6.1) is 1: W below 0 -> page-pending = 0,
+   stop; W above 0 and `u3h_rc_signing_in()` non-zero -> stop (the popup is up); otherwise page-pending = 0, then
+   if `u3h_show(base, s, 0x9e1863b1, 0)` answers 0: startup phase = 0, startup error = 1; stop (the page shows step 0,
+   its spinner, for at least one frame). Then: if W is non-zero: stop (it is asked again next frame, or it has ended
+   the startup itself).
 2. `u3h_k43_step(base, 0)`.
 3. **The net script module.** Call the lookup function (`s` + 656; not tested for null) with 0xbd3bb3b9. If the
    symbol is not present (3.3): put the load tag 0x12 into a u32 variable, call the loader (`s` + 664) with

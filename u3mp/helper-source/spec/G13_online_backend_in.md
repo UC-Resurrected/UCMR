@@ -441,6 +441,13 @@ one u32 (the random state).
    if the show-page function (s + 648) is not null: `u3h_show(base, s, u3h_k01_back_page(), 1)`; then
    `u3x_online_failed(base, s)`; result −1.
 
+v7.270 (PS3 Play Online order, SPEC-services 7.1 step 3 before step 7): between 6 and 7, when U3MP_SIGNIN_FIRST is on
+(eb[3] bit 8 clear) and `u3h_rc_signing_in()` is non-zero, the sign-in wait popup (0x64b1c3be, `u3x_svc_signin_popup`)
+shows at once instead of after the "still coming" wait. In 9 and in the v7.254 "sign-in popup ended unsigned" exit the
+back page is shown only when G39's `u3x_startup_page_pending()` is 0 (with the connecting page not opened yet the
+player is still on that page). New: `int u3x_signin_popup_due(void)`: 1 when the switch is on, `u3h_onb_mode_get()` is
+1, matchmaking is on (eb[0] bit 4), `u3h_rc_signing_in()` is non-zero and ea[151] (the sub-38 popup stub) is non-zero.
+
 ### 4.4 `u3x_online_netinit(base, s)`
 
 1. The backend object = `u3h_onb_setup(base)` (4.5).

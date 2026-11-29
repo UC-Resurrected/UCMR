@@ -30109,6 +30109,8 @@ uint32_t u3h_k01_back_page(void);
 void u3h_k43_step(uintptr_t base, uint32_t v);
 int u3h_k43_gate(uintptr_t base, void *s);
 int u3h_onb_signin_wait(uintptr_t base, void *s);
+int u3x_signin_popup_due(void);   // G13, v7.270: the RPCN sign-in runs and its "Signing in..." popup will show
+int u3h_rc_signing_in(void);
 int u3h_onb_lan_flag(void);
 void u3h_ngm_init(uintptr_t base);
 void u3h_onp_name_apply(uintptr_t base);
@@ -30127,6 +30129,7 @@ int u3h_emb_netinit(uintptr_t base, void *s);
 void u3x_begin_startup(uintptr_t base, void *s);
 void u3x_startup_tick(uintptr_t base, void *s);
 void u3x_netinit_services(uintptr_t base, void *s);
+int u3x_startup_page_pending(void);
 }
 
 namespace g39p3 {
@@ -30258,9 +30261,35 @@ U3X_FN void stop_with_error(void *s, uint32_t error) {
     field<uint32_t>(s, S_PHASE) = PHASE_ERROR;
 }
 
+// v7.270, PS3 1.19 order of Play Online (SPEC-services 7.1): when NP is not online, PS3 shows the "Signing in..." wait
+// popup (0x64b1c3be) over the page Play Online came from and opens the connecting page (0x9e1863b1) only once the
+// player is signed in (step 3 before step 7). Until now the helper opened the connecting page first and the sign-in
+// popup came over it: the page's box stayed around the smaller popup and, once NetInit had run, the two ends of its
+// progress bar showed left and right of the popup (owner's video, 29 Nov 2026). Now, while the RPCN sign-in runs and
+// its popup will show (G13 u3x_signin_popup_due), u3x_begin_startup leaves the page out and the NetInit step opens it
+// as soon as the sign-in is no longer running. The page and its control are PS3's own: a box with "Connecting..."
+// (0xad9f50d9, "Syncing Level Data..." 0x45251d65 at steps 8..18) and, at step 0, the loading spinner; from step 1 on
+// the bar (steps / 44) in the spinner's place (PS3 f_215088 and PS4 0x5da090 draw it the same way).
+// Switch U3MP_SIGNIN_FIRST=0 (eb[3] bit 8, byte rw2+0x405d bit0): the page first again (G13 decides it).
+U3X_BSS uint8_t connecting_pending;   // 1 = the connecting page is still to be opened (the sign-in popup is first)
+
 // 6.3: NetInit, one attempt per menu frame while the startup phase is 1
 U3X_FN void netinit_step(uintptr_t base, void *s) {
-    if (u3h_onb_signin_wait(base, s)) return;
+    const int waiting = u3h_onb_signin_wait(base, s);
+    if (connecting_pending) {
+        if (waiting < 0) {   // the wait has stopped Play Online: nothing to take off, the page was never opened
+            connecting_pending = 0;
+            return;
+        }
+        if (waiting > 0 && u3h_rc_signing_in()) return;   // "Signing in..." is still up
+        connecting_pending = 0;
+        if (!u3h_show(base, s, PAGE_CONNECTING, 0)) {
+            field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
+            field<uint32_t>(s, S_ERROR) = ERR_NO_CONNECTING_PAGE;
+        }
+        return;   // the page opens at step 0 (its spinner); NetInit goes on from the next frame
+    }
+    if (waiting) return;
     u3h_k43_step(base, 0);
 
     // the net script module
@@ -30346,11 +30375,18 @@ extern "C" U3X_FN void u3x_begin_startup(uintptr_t base, void *s) {
     field<uint32_t>(s, S_TICKS) = 0;
     field<uint32_t>(s, S_ERROR) = 0;
     u3h_k43_step(base, 0);
+    // v7.270: while the RPCN sign-in runs, its popup comes first and netinit_step opens the page after it (PS3 order)
+    connecting_pending = u3x_signin_popup_due() ? 1 : 0;
+    if (connecting_pending) return;
     if (!u3h_show(base, s, PAGE_CONNECTING, 0)) {
         field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
         field<uint32_t>(s, S_ERROR) = ERR_NO_CONNECTING_PAGE;
     }
 }
+
+// v7.270: 1 while Play Online waits for the sign-in before opening the connecting page (G13's failure paths then have
+// no page to go back from)
+extern "C" U3X_FN int u3x_startup_page_pending(void) { return g39p3::connecting_pending; }
 
 // 6.2: one step of the startup per menu frame
 extern "C" U3X_FN void u3x_startup_tick(uintptr_t base, void *s) {
@@ -42998,7 +43034,10 @@ void u3x_cm_reset_entry(uint8_t *entry);
 // v7.254 svc hooks block (services 2 R11, sub 38)
 void u3x_svc_signin_popup(uintptr_t base);
 int u3x_svc_signin_failed(void);
+// G39 (v7.270): the connecting page waits for the sign-in popup
+int u3x_startup_page_pending(void);
 // this part
+int u3x_signin_popup_due(void);
 void u3x_play_online(uintptr_t base, void *s);
 void u3x_lan_chosen(void);
 int u3x_signin_wait(uintptr_t base, void *s);
@@ -43049,6 +43088,9 @@ U3X_BSS static uint8_t retry_step;    // v7.252: 0 none this wait, 1 asked, 2 th
 U3X_BSS static uint32_t pool_random;  // state of the pool pick's generator
 
 [[gnu::always_inline]] inline bool matchmaking_on() { return (ext_eb()[0] & 0x10u) != 0; }
+// v7.270: the sign-in popup before the connecting page (PS3 order); U3MP_SIGNIN_FIRST=0 sets eb[3] bit 8
+[[gnu::always_inline]] inline bool signin_first_on() { return (ext_eb()[3] & 0x100u) == 0; }
+constexpr int EA_SIGNIN_STUB = 151;   // ea[151]: image offset of the sign-in popup's handler stub (builder sub 38)
 
 // ticks from `then` to `now`, as a signed 32-bit difference
 [[gnu::always_inline]] inline int32_t ticks_since(int32_t now, int32_t then) {
@@ -43157,7 +43199,9 @@ U3X_FN int u3x_signin_wait(uintptr_t base, void *s) {
     if (u3x_svc_signin_failed()) {
         eb[EB_STARTUP] = 3;
         *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(s) + S_STARTUP_PHASE) = 0;
-        if (rd<const void *>(s, S_SHOW_PAGE)) u3h_show(base, s, u3h_k01_back_page(), 1);
+        // v7.270: with the sign-in first (PS3 order) the connecting page was never opened: the player is still on
+        // the page Play Online came from
+        if (rd<const void *>(s, S_SHOW_PAGE) && !u3x_startup_page_pending()) u3h_show(base, s, u3h_k01_back_page(), 1);
         return -1;
     }
 
@@ -43176,6 +43220,10 @@ U3X_FN int u3x_signin_wait(uintptr_t base, void *s) {
         eb[EB_STARTUP] = 2;
         return 0;
     }
+
+    // v7.270 (PS3 Play Online, SPEC-services 7.1 step 3): NP not online -> the sign-in wait popup at once, before the
+    // connecting page, also while the community link below is still coming (U3MP_SIGNIN_FIRST=0: only after it)
+    if (signin_first_on() && u3h_rc_signing_in()) u3x_svc_signin_popup(base);
 
     // still coming
     if (((u3h_online_cfg_ok() && u3h_online_status() != 3 && u3h_online_status() != 4) || u3h_smn_up() == 2) &&
@@ -43196,9 +43244,19 @@ U3X_FN int u3x_signin_wait(uintptr_t base, void *s) {
     eb[EB_STARTUP] = 3;
     *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(s) + S_STARTUP_PHASE) = 0;
     u3h_so_note(NOTE_TIMED_OUT, nullptr, u3h_rc_state(), nullptr);
-    if (rd<const void *>(s, S_SHOW_PAGE)) u3h_show(base, s, u3h_k01_back_page(), 1);
+    // v7.270: no connecting page to leave while it still waits for the sign-in (see above)
+    if (rd<const void *>(s, S_SHOW_PAGE) && !u3x_startup_page_pending()) u3h_show(base, s, u3h_k01_back_page(), 1);
     u3x_online_failed(base, s);
     return -1;
+}
+
+// v7.270: 1 = Play Online's sign-in wait will show the "Signing in..." popup (online, matchmaking on, the RPCN sign-in
+// runs, the image has the popup's handler stub, sub 38): the multiplayer startup then opens the connecting page only
+// after it, as PS3 (G39 u3x_begin_startup). U3MP_SIGNIN_FIRST=0 (eb[3] bit 8) -> 0: the page first, as before.
+U3X_FN int u3x_signin_popup_due(void) {
+    using namespace g13_p1;
+    return signin_first_on() && u3h_onb_mode_get() == 1 && matchmaking_on() && u3h_rc_signing_in() &&
+           ext_ea()[EA_SIGNIN_STUB] != 0;
 }
 
 // 4.5 builds the online backend object and registers it as the session manager
