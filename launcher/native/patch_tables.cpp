@@ -842,8 +842,6 @@ Patches image_patches(const std::string &exe) {
                                 {one("498b4500488b48784989042449894c2408813810", 4, B("488b4878"), B("31c99090"))}));
     if (u3) {
         if (env("UNCHARTED_LIGHT_ORTHO_GUARD", "1") != "0") patches.push_back(u3_light_ortho_guard());
-        if (env("UNCHARTED_DROPDOWN_HIDDEN_ROWS", "1") != "0") patches.push_back(dropdown_hidden_rows());
-        if (env("UNCHARTED_DROPDOWN_VALUE_COLUMN", "1") != "0") patches.push_back(dropdown_value_column());
         if (env("UNCHARTED_TEST_LIGHT_ORTHO_NAN", "") == "1") {
             patches.push_back(u3_test_light_ortho_nan());
             patches.push_back(u3_test_light_ortho_gate());
@@ -895,6 +893,18 @@ Patches image_patches(const std::string &exe) {
                                     {one("4d8d7001 807f5900 ???? 4981f8e8030000 7c??", 13, B("e8030000"), bytes)}));
         }
     }
+    return patches;
+}
+
+// The patches for the Uncharted 3 multiplayer image (the import's linked image, copied over the game's image at every
+// start). The patches above are not applied to it: the multiplayer build carries its own fixes. Only the multiplayer
+// menu patches are: the Custom Game SETTINGS / ADVANCED SETTINGS drop-down rows (kind 13 in the import's menu.bin).
+// Until 2026-11-29 they sat in the list above, which the multiplayer start skips, and never reached the game.
+Patches mp_image_patches(const std::string &exe) {
+    Patches patches;
+    if (exe != "big3-ps4_Shipping.elf") return patches;
+    if (env("UNCHARTED_DROPDOWN_HIDDEN_ROWS", "1") != "0") patches.push_back(dropdown_hidden_rows());
+    if (env("UNCHARTED_DROPDOWN_VALUE_COLUMN", "1") != "0") patches.push_back(dropdown_value_column());
     return patches;
 }
 
@@ -972,6 +982,14 @@ UN_API int un_apply_image_patches(const un_path_char *image, const char *executa
         int status = give(f.message, out, cap);
         return status < 0 ? status : 1;
     }
+    return un_apply_patches(image, list.c_str(), out, cap);
+}
+
+// The same for the Uncharted 3 multiplayer image (mp_image_patches): 0 when applied or none apply to this executable.
+UN_API int un_apply_mp_image_patches(const un_path_char *image, const char *executable, char *out, int cap) {
+    const Patches patches = mp_image_patches(executable ? executable : "");
+    if (patches.empty()) return give("", out, cap);
+    const std::string list = json::dump(spec(patches));
     return un_apply_patches(image, list.c_str(), out, cap);
 }
 
