@@ -242,7 +242,7 @@ qt_window() {
 # systemd / udev, sound and compression. ldd lists the whole tree, so a fallback's own needs are in the set too.
 fallback_libs() {
     local dest=$out/launcher-qt/fallback listed name path
-    local core='^(ld-linux|linux-vdso|libc|libm|libdl|libpthread|librt|libresolv|libutil|libgcc_s|libstdc\+\+|libGL|libEGL|libGLX|libgbm|libdrm|libvulkan|libX11|libxcb.so|libXau|libXdmcp|libfontconfig|libfreetype|libexpat|libz|libglib-2|libgthread-2|libgobject-2|libgio-2|libgmodule-2|libpcre2|libffi|libmount|libblkid|libselinux|libsystemd|libudev|libdbus-1|libasound|libpulse|libbsd|libmd|libcap|libgcrypt|libgpg-error|liblzma|libzstd|liblz4|libbz2|libpng16|libbrotli|libharfbuzz|libgraphite2|libuuid|libatomic)[.-]'
+    local core='^(ld-linux|linux-vdso|libc|libm|libdl|libpthread|librt|libresolv|libutil|libgcc_s|libstdc\+\+|libGL|libEGL|libGLX|libgbm|libdrm|libvulkan|libX11|libxcb.so|libXau|libXdmcp|libfontconfig|libfreetype|libexpat|libz|libglib-2|libpcre2|libffi|libmount|libblkid|libselinux|libsystemd|libudev|libdbus-1|libasound|libpulse|libbsd|libmd|libcap|libgcrypt|libgpg-error|liblzma|libzstd|liblz4|libbz2|libpng16|libbrotli|libharfbuzz|libgraphite2|libuuid|libatomic)[.-]'
     local elves=("$out/launcher-qt/UCMRLauncher" "$out/launcher/native/libuncharted_native.so" "$out/launcher/native/game_starter")
     mapfile -t -O "${#elves[@]}" elves < <(find "$out/launcher-qt/plugins" "$out/launcher-qt/qml" -name '*.so')
     listed=$(LD_LIBRARY_PATH=$out/launcher-qt/lib ldd "${elves[@]}" 2>/dev/null) || true
