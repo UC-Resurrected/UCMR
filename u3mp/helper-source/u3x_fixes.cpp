@@ -30273,31 +30273,106 @@ U3X_FN void stop_with_error(void *s, uint32_t error) {
 // Switch U3MP_SIGNIN_FIRST=0 (eb[3] bit 8, byte rw2+0x405d bit0): the page first again (G13 decides it).
 U3X_BSS uint8_t connecting_pending;   // 1 = the connecting page is still to be opened (the sign-in popup is first)
 
-// 6.3: NetInit, one attempt per menu frame while the startup phase is 1
-U3X_FN void netinit_step(uintptr_t base, void *s) {
+// v7.270, the Connecting page's steps follow the same work as PS3's NetInit worker (PS3 f_2966f0, f_2bb5f0,
+// f_32a7b0), each written when its work is done:
+//   0      sign-in, ticket, server contact (PS3: NP id / ticket / server config download; PC: G13's sign-in and online
+//          profile hold, spinner)
+//   1 -> 3 online: the "net" script data (PS3 loads the server's net DC; PC: the net script module, whose net.bin the
+//          import built from the server's net18.bin)
+//   8..18  online: the server's live-data level list 0x4e45f19f, one entry per frame, 8 + 11 i / n, "Syncing Level
+//          Data..." (PS3 downloads and mounts each level archive; PC: the import downloaded and converted them, so each
+//          entry is done at once; the helper walks the list of the loaded net script)
+//   19..29 online: the actor list 0x5a4731d2 the same way, 19 + 11 i / n (PS3 downloads the flagged actor archives)
+//   30     online: the live data is done (PS3 then fetches the networking text; PC: merged by the import)
+//   0, 5, 7, 43, 44: the rest of NetInit in ONE frame as before (pools, game state, services, backend, profile load,
+//          emblems), so no other per-frame code ever sees half of the network state; only 44 shows.
+// LAN: no 1 / 3 and no live data (PS3 skips them too). Before the live-data frames nothing of the network state is set
+// (only the net script module is loaded). Switch U3MP_CONNECT_WORK=0 (eb[3] bit 9, byte rw2+0x405d bit1): NetInit in
+// the sign-in's frame as before, no live-data frames.
+constexpr uint8_t NI_SIGNIN = 0, NI_MODULE = 1, NI_LEVELS = 2, NI_ACTORS = 3, NI_MAIN = 4;
+constexpr uint32_t SYM_LIVE_LEVELS = 0x4e45f19f, SYM_LIVE_ACTORS = 0x5a4731d2;
+U3X_BSS uint8_t ni_stage;     // NI_*: where this startup's NetInit is
+U3X_BSS uint32_t ni_index;    // the next entry of the live-data list being walked
+[[gnu::always_inline]] inline bool work_steps_on() { return (ext_eb()[3] & 0x200u) == 0; }
+
+// entries of one of the net script's live-data lists (u32 count, entry array at +8); 0 when the list is not there
+U3X_FN uint32_t live_list_count(void *s, uint32_t sym) {
+    const uintptr_t lookup = field<uintptr_t>(s, S_SYMBOL_LOOKUP);
+    if (!lookup) return 0;
+    const void *const *slot = game_call<const void *const *>(lookup, sym);
+    if (!slot || !*slot || !rd<const void *>(*slot, 8)) return 0;
+    return rd<uint32_t>(*slot, 0);
+}
+
+// 6.3 item 1, the sign-in wait (and, v7.270, the connecting page after it): true = NetInit goes on in this frame
+U3X_FN bool signin_done(uintptr_t base, void *s) {
     const int waiting = u3h_onb_signin_wait(base, s);
     if (connecting_pending) {
         if (waiting < 0) {   // the wait has stopped Play Online: nothing to take off, the page was never opened
             connecting_pending = 0;
-            return;
+            return false;
         }
-        if (waiting > 0 && u3h_rc_signing_in()) return;   // "Signing in..." is still up
+        if (waiting > 0 && u3h_rc_signing_in()) return false;   // "Signing in..." is still up
         connecting_pending = 0;
         if (!u3h_show(base, s, PAGE_CONNECTING, 0)) {
             field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
             field<uint32_t>(s, S_ERROR) = ERR_NO_CONNECTING_PAGE;
         }
-        return;   // the page opens at step 0 (its spinner); NetInit goes on from the next frame
+        return false;   // the page opens at step 0 (its spinner); NetInit goes on from the next frame
     }
-    if (waiting) return;
-    u3h_k43_step(base, 0);
+    return waiting == 0;
+}
 
-    // the net script module
-    if (!net_script_present(s)) {
-        uint32_t tag = NET_LOAD_TAG;
-        game_call<void>(field<uintptr_t>(s, S_MODULE_LOADER), SID_NET, &tag);
-        if (!net_script_present(s)) { stop_with_error(s, ERR_NO_NET_MODULE); return; }
+// 6.3: NetInit, one attempt per menu frame while the startup phase is 1
+U3X_FN void netinit_step(uintptr_t base, void *s) {
+    if (ni_stage == NI_SIGNIN) {
+        if (!signin_done(base, s)) return;
+        ni_stage = NI_MODULE;   // signed in: NetInit starts in this frame, as before
     }
+    const bool live = work_steps_on() && !u3h_onb_lan_flag();   // v7.270: online, PS3's steps 1..30
+
+    if (ni_stage == NI_MODULE) {
+        // the net script module (PS3 steps 1 -> 3 online)
+        if (live) u3h_k43_step(base, 1);
+        if (!net_script_present(s)) {
+            uint32_t tag = NET_LOAD_TAG;
+            game_call<void>(field<uintptr_t>(s, S_MODULE_LOADER), SID_NET, &tag);
+            if (!net_script_present(s)) { stop_with_error(s, ERR_NO_NET_MODULE); return; }
+        }
+        ni_index = 0;
+        if (!live) {
+            ni_stage = NI_MAIN;   // LAN / switch off: the rest in this frame
+        } else {
+            u3h_k43_step(base, 3);
+            ni_stage = NI_LEVELS;
+            return;
+        }
+    }
+    // v7.270: the live-data lists, one entry per frame (PS3 steps 8..18 "Syncing Level Data...", 19..29, then 30)
+    if (ni_stage == NI_LEVELS) {
+        const uint32_t n = live_list_count(s, SYM_LIVE_LEVELS);
+        if (ni_index < n) {
+            u3h_k43_step(base, 8 + ni_index * 11 / n);
+            ni_index++;
+            return;
+        }
+        ni_stage = NI_ACTORS;
+        ni_index = 0;
+    }
+    if (ni_stage == NI_ACTORS) {
+        const uint32_t n = live_list_count(s, SYM_LIVE_ACTORS);
+        if (ni_index < n) {
+            u3h_k43_step(base, 19 + ni_index * 11 / n);
+            ni_index++;
+            return;
+        }
+        u3h_k43_step(base, 30);
+        ni_stage = NI_MAIN;
+        return;
+    }
+
+    // NI_MAIN: everything that sets network state, in this one frame (PS3 0x296fc8: step 0 again, then 5)
+    u3h_k43_step(base, 0);
     u3h_k43_step(base, 5);
 
     // the net pools
@@ -30375,6 +30450,8 @@ extern "C" U3X_FN void u3x_begin_startup(uintptr_t base, void *s) {
     field<uint32_t>(s, S_TICKS) = 0;
     field<uint32_t>(s, S_ERROR) = 0;
     u3h_k43_step(base, 0);
+    ni_stage = NI_SIGNIN;   // v7.270: NetInit's stages start over
+    ni_index = 0;
     // v7.270: while the RPCN sign-in runs, its popup comes first and netinit_step opens the page after it (PS3 order)
     connecting_pending = u3x_signin_popup_due() ? 1 : 0;
     if (connecting_pending) return;
@@ -43210,8 +43287,11 @@ U3X_FN int u3x_signin_wait(uintptr_t base, void *s) {
     const bool retry_coming = profile == 3 && retry_step == 1 && ticks_since(now, retry_asked) < 900;
     if ((u3h_online_status() == 2 || u3h_smn_up() == 1) && has_memory && u3h_rc_server_ready() &&
         (profile == 0 || retry_coming) && waited < 9000) {
+        // v7.270: the online profile download is server contact before NetInit, which PS3 shows at step 0 (spinner,
+        // "Connecting..."); steps 8..18 ("Syncing Level Data...") now stand for the live-data level list only (G39
+        // netinit_step). U3MP_CONNECT_WORK=0 (eb[3] bit 9): 8 + one step per 3 s as before.
         const uint32_t steps = static_cast<uint32_t>(waited) / 900;
-        u3h_k43_step(base, 8 + (steps < 10 ? steps : 10));
+        u3h_k43_step(base, (ext_eb()[3] & 0x200u) ? 8 + (steps < 10 ? steps : 10) : 0);
         return 1;
     }
 

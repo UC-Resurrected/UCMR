@@ -64,3 +64,22 @@ the smaller popup, and once NetInit had run the two ends of its full bar stuck o
 v7.270 (G39 `u3x_begin_startup` / NetInit step, G13 `u3x_signin_wait`) the popup comes first and the page opens when
 the sign-in is no longer running. Switch U3MP_SIGNIN_FIRST=0 (eb[3] bit 8) restores the old order. Not verified in
 the game yet.
+
+### The Connecting bar follows PS3's work (v7.270)
+
+PS3's NetInit worker writes the bar's step as each piece of work is done. The helper now writes the same steps for the
+same work, as soon as that work is done on the PC (online; LAN has only 0, 5, 7, 43, 44, as on PS3):
+
+| Step | PS3 1.19 work | PC |
+|---|---|---|
+| 0 | sign-in, ticket, server configuration download | RPCN sign-in (popup first), online profile download hold: spinner |
+| 1 -> 3 | the server's "net" script data loaded | the net script module (its net.bin: the import, from the server's net18.bin) |
+| 8..18 | each level archive of the live-data list 0x4e45f19f downloaded and mounted: "Syncing Level Data..." | done by the import (download + conversion); the helper walks the list, one entry per frame |
+| 19..29 | the flagged actor archives of list 0x5a4731d2 | done by the import; walked the same way |
+| 30 | live data done; networking text fetched | text merged by the import |
+| 0, 5, 7 | network buffers, net init, session flags, backend object | pools, game state, services, backend: one frame |
+| 43 | profile load, waits for it | profile start (the download finished before step 0) |
+| 44 | end of NetInit | end; the page then waits for the "net" level as on PS3 |
+
+Everything that sets network state still runs in one frame (only 44 shows of 0, 5, 7, 43, 44), so no other per-frame
+code sees half of it. Switch U3MP_CONNECT_WORK=0 (eb[3] bit 9) restores the one-frame NetInit.
