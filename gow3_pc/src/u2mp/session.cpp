@@ -171,6 +171,7 @@ struct Member {
     uint32_t import_notice = 0;
     std::string tag = {};   // the clan tag the member published (kInfo / kTags), "" none; ours is read live
     uint8_t packs = 0xff;   // host: the map packs the member has (dlc_packs bits, kInfo); 0xff = not told (older PC)
+    std::string ps3_npid;   // host: a PS3 party member (ps3_member_add): its NpId; it has no transport connection
 };
 
 Member members[kSlots];
@@ -214,6 +215,7 @@ char row_text[kSlots][64];
 
 void clear_members() {
     for (Member &m : members) m = Member();
+    for (int s = 1; s < kSlots; ++s) transport.hold_slot(uint8_t(s), false);   // PS3 members' slots
 }
 
 uint32_t slot_net_id(int slot) { return slot == 0 ? host_id : uint32_t(slot) + 1; }
@@ -704,6 +706,7 @@ void broadcast_roster() {
         std::string npid;
         net::Address a;
         if (s == 0) npid = online::my_npid_text();
+        else if (!members[s].ps3_npid.empty()) npid = members[s].ps3_npid;
         else if (transport.peer_address(uint8_t(s), a)) npid = online::npid_at(a);
         if (npid.empty()) continue;
         uint32_t id = members[s].net_id;
@@ -1528,6 +1531,9 @@ bool start_transport() {
     transport.on_peer = on_peer;
     transport.on_message = on_transport_message;
     transport.admit = admit_peer;
+    transport.on_foreign = [](const net::Address &from, const uint8_t *data, size_t size) {
+        if (online::active()) online::on_foreign(transport, from, data, size);   // PS3 peers (online link only)
+    };
     transport.on_timeout = [](uint8_t slot) {   // PS3 NpNetUpdate's silent-peer drop (spec parity-e-flow2.md 2.2)
         const char *name = slot < kSlots && members[slot].used ? members[slot].name.c_str() : "?";
         log("*************** %s has left : timed out (nothing heard for %.0f s)", name, net::kTimeoutSeconds);
@@ -3190,6 +3196,48 @@ std::vector<std::string> member_npids() {
         }
     }
     return out;
+}
+
+// A PS3 party member (crossplay-ps3.md; first step: listed, no game link). It is not on the transport: it gets a free
+// slot (held, so no PC newcomer takes it) and the net id of that slot, and the roster lists it like any member, so
+// this PC's party list and the other PCs' show its name.
+bool ps3_member_add(const std::string &npid, const std::string &name) {
+    if (!active || !hosting || npid.empty()) return false;
+    for (int s = 1; s < kSlots; ++s)
+        if (members[s].used && members[s].ps3_npid == npid) return true;
+    int slot = -1;
+    for (int s = 1; s < kSlots && slot < 0; ++s)
+        if (!members[s].used && transport.slot_free(uint8_t(s))) slot = s;
+    static std::string full_logged;
+    if (slot < 0) {
+        if (full_logged != npid) log("party: no free slot for PS3 member %s", name.c_str());
+        full_logged = npid;
+        return false;
+    }
+    full_logged.clear();
+    Member &m = members[slot];
+    m = Member{true, slot_net_id(slot), cut(name.empty() ? npid : name, 31), "", "", 0, 0};
+    m.ps3_npid = npid;
+    transport.hold_slot(uint8_t(slot), true);
+    log("party: PS3 member %s joined the party (net id %u, slot %d)", m.name.c_str(), m.net_id, slot);
+    refresh_sessions();
+    broadcast_roster();
+    return true;
+}
+
+void ps3_member_remove(const std::string &npid, const char *why) {
+    if (npid.empty()) return;
+    for (int s = 1; s < kSlots; ++s) {
+        Member &m = members[s];
+        if (!m.used || m.ps3_npid != npid) continue;
+        log("party: PS3 member %s left the party (%s)", m.name.c_str(), why ? why : "-");
+        if (active) player_left(m.net_id);
+        m = Member();
+        transport.hold_slot(uint8_t(s), false);
+        if (!active) continue;
+        refresh_sessions();
+        if (hosting) broadcast_roster();
+    }
 }
 
 bool party_stranger(uint32_t net_id) {

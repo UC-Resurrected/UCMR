@@ -50,4 +50,54 @@ inline uint32_t bars_colour(int32_t link_state) {
     }
 }
 
+// ---- PC or PS3 (crossplay-ps3.md L1) -------------------------------------------------------------------------
+// A PC's datagrams start with the PC transport's magic "U2MP" (net.h: first byte 0x55). A PS3 puts its bit stream
+// straight into the datagram: the first byte is the packet kind 0..5 (0 data, 2/3 clock, 4/5 ping / pong).
+enum class Origin { Unknown, Pc, Ps3 };
+inline Origin datagram_origin(const uint8_t *d, size_t n) {
+    if (n >= 4 && d[0] == 0x55 && d[1] == 0x32 && d[2] == 0x4d && d[3] == 0x50) return Origin::Pc;
+    if (n >= 1 && d[0] <= 5) return Origin::Ps3;
+    return Origin::Unknown;
+}
+
+// A party member whose link is up this long without one PC transport datagram (a PC's Hello goes out every 0.5 s
+// from the moment its transport opens) counts as a PS3. Only the party leader applies it: the members of a PC party
+// talk only to the leader, never to each other.
+constexpr double kPs3SilenceSeconds = 3.0;
+
+// What one remote player is. A PC stays a PC for good: once one U2MP datagram came from it, nothing makes it a PS3.
+// A PS3 found by silence becomes a PC again when a U2MP datagram comes after all.
+struct PeerKind {
+    bool pc = false;
+    bool ps3 = false;
+    const char *why = "";
+    // +1: this datagram made the player a PS3; -1: it made a PS3 (found by silence) a PC; 0: no change.
+    int on_datagram(const uint8_t *d, size_t n) {
+        switch (datagram_origin(d, n)) {
+        case Origin::Pc:
+            if (pc) return 0;
+            pc = true;
+            if (!ps3) return 0;
+            ps3 = false;
+            why = "";
+            return -1;
+        case Origin::Ps3:
+            if (pc || ps3) return 0;
+            ps3 = true;
+            why = "its first datagram has the PS3 packet form";
+            return 1;
+        default: return 0;
+        }
+    }
+    // The silence rule. `watching`: we lead the party and the player joined its room while we led it (and is not known
+    // as a PC); `link_up_at`: when its link became active and it was in the room (0: the link is not active now). True
+    // when this call made it a PS3.
+    bool on_silence(bool watching, double link_up_at, double now) {
+        if (pc || ps3 || !watching || link_up_at <= 0 || now - link_up_at < kPs3SilenceSeconds) return false;
+        ps3 = true;
+        why = "no PC transport datagram within 3 s of the link coming up";
+        return true;
+    }
+};
+
 }  // namespace u2mp::peer_rules
