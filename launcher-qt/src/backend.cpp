@@ -96,11 +96,13 @@ void Backend::start()
         emit readyChanged();
         return;
     }
-    QDir(root).mkpath("analysis/uncharted-user");
+    // where the launcher writes: its own folder, or UNCHARTED_DATA_ROOT (the AppImage; launcher/native/port.h data_root)
+    const QString data = qEnvironmentVariable("UNCHARTED_DATA_ROOT").isEmpty() ? root : qEnvironmentVariable("UNCHARTED_DATA_ROOT");
+    QDir(data).mkpath("analysis/uncharted-user");
     // The launcher is portable (GitHub #66): Qt's compiled-QML cache goes into the launcher's folder, not into
     // %LOCALAPPDATA%\Uncharted Launcher\Uncharted Launcher, and the cache earlier versions left there is removed (Qt
     // alone wrote that folder). The window's QML loads after this, so Qt picks the new place up.
-    qputenv("QML_DISK_CACHE_PATH", QDir::toNativeSeparators(QDir(root).filePath("analysis/uncharted-user/qmlcache")).toUtf8());
+    qputenv("QML_DISK_CACHE_PATH", QDir::toNativeSeparators(QDir(data).filePath("analysis/uncharted-user/qmlcache")).toUtf8());
 #ifdef _WIN32   // no Linux version ever wrote a cache outside its folder: nothing to remove there
     const QString local = qEnvironmentVariable("LOCALAPPDATA");
     if (!local.isEmpty()) {

@@ -340,6 +340,18 @@ inline bool env(const char *name, std::string &out) {
 #endif
 }
 
+// The folder the launcher and the programs it starts write to (settings, analysis/, the default import folders, the
+// update's download): UNCHARTED_DATA_ROOT when set, else the launcher's own folder `root`. The Linux AppImage sets it
+// (its own folder is a read-only image); every other package keeps everything in the launcher's folder.
+inline std::string data_root(const std::string &root) {
+    std::string data;
+    return env("UNCHARTED_DATA_ROOT", data) && !data.empty() ? data : root;
+}
+inline std::wstring data_root(const std::wstring &root) {
+    std::string data;
+    return env("UNCHARTED_DATA_ROOT", data) && !data.empty() ? wide(data) : root;
+}
+
 // ------------------------------------------------------------------------------------------------ the program and its libraries
 
 inline fs::path executable_path() {
