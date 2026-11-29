@@ -136,7 +136,7 @@ jobs:
             libcurl4-openssl-dev libvulkan-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libfontconfig1 \
             libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
             libxcb-xinerama0 libxcb-xkb1 libxcb-shape0 libxcb-randr0 libxcb-sync1 libxcb-xfixes0 libxcb-shm0 \
-            libxcb-glx0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3 desktop-file-utils squashfs-tools
+            libxcb-glx0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libdbus-1-3 desktop-file-utils squashfs-tools busybox
           "clang++-$LLVM_VERSION" --version | head -1
 
       - name: Reuse Qt
@@ -336,6 +336,34 @@ jobs:
           # what the launcher's update checks in a downloaded AppImage
           mkdir -p check && (cd check && "$app" --appimage-extract VERSION > /dev/null) && cmp check/squashfs-root/VERSION tools/VERSION
           echo "AppImage: starts mounted and unpacked, writes only to its data folder, menu entry, runtime, VERSION"
+
+      # The AppImage's own update (updater.cpp), end to end against a local releases list (UNCHARTED_UPDATE_API): a
+      # "new" release (this package with VERSION 99.0.0) carries a tarball and an AppImage; the update must take the
+      # AppImage, check it, put it in place of the running one and start it once the old launcher has ended.
+      - name: Update of the AppImage
+        run: |
+          t=$RUNNER_TEMP/update-test
+          rm -rf "$t" && mkdir -p "$t/www" "$t/data"
+          cp -a dist/UCMR_linux "$t/UCMR_linux" && echo 99.0.0 > "$t/UCMR_linux/VERSION"
+          PKG=$t/UCMR_linux IMAGE=$t/www/UCMR_linux.AppImage bash tools/package_appimage.sh
+          cp dist/UCMR_linux.tar.gz "$t/www/"
+          asset() { echo "{\"name\": \"$1\", \"size\": $(stat -c %s "$t/www/$1"), \"digest\": \"sha256:$(sha256sum "$t/www/$1" | cut -d' ' -f1)\", \"browser_download_url\": \"http://127.0.0.1:8765/$1\"}"; }
+          echo "[{\"tag_name\": \"v99.0.0\", \"draft\": false, \"body\": \"\", \"assets\": [$(asset UCMR_linux.tar.gz), $(asset UCMR_linux.AppImage)]}]" > "$t/www/releases.json"
+          busybox httpd -f -p 127.0.0.1:8765 -h "$t/www" & server=$!
+          trap 'kill $server 2>/dev/null; pkill -f UCMRLauncher || true' EXIT
+          cp dist/UCMR_linux.AppImage "$t/UCMR_linux.AppImage"   # the AppImage that "runs"
+          "clang++-$LLVM_VERSION" -std=c++17 -O2 -Wall -Ilauncher/native launcher/native/update_smoke.cpp -o "$t/update_smoke" -ldl
+          APPIMAGE=$t/UCMR_linux.AppImage UNCHARTED_DATA_ROOT=$t/data UNCHARTED_UPDATE_API=http://127.0.0.1:8765/releases.json \
+            QT_QPA_PLATFORM=offscreen "$t/update_smoke" dist/UCMR_linux/launcher/native/libuncharted_native.so \
+            "$(tr -d '[:space:]' < tools/VERSION)" 99.0.0 | tee update.log
+          grep FAIL update.log | while IFS= read -r l; do echo "::error title=AppImage update::$l"; done
+          ! grep -q FAIL update.log
+          cmp "$t/UCMR_linux.AppImage" "$t/www/UCMR_linux.AppImage" ||
+            { echo "::error title=AppImage update::the running AppImage was not replaced"; exit 1; }
+          [[ -x $t/UCMR_linux.AppImage ]] || { echo "::error title=AppImage update::the new AppImage is not executable"; exit 1; }
+          for i in $(seq 1 60); do pgrep -f UCMRLauncher > /dev/null && break; sleep 0.5; done
+          pgrep -af UCMRLauncher || { echo "::error title=AppImage update::the new version did not start"; exit 1; }
+          echo "AppImage update: found, downloaded, checked, replaced, restarted"
 
       - name: Keep the package
         uses: actions/upload-artifact@v4

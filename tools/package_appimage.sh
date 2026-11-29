@@ -20,9 +20,9 @@ cd -- "$(dirname -- "$0")/.."
 RUNTIME_RELEASE=20251108
 RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 runtime=downloads/appimage-runtime-$RUNTIME_RELEASE-x86_64
-pkg=dist/UCMR_linux
-appdir=dist/UCMR_linux.AppDir
-image=dist/UCMR_linux.AppImage
+pkg=${PKG:-dist/UCMR_linux}          # PKG / IMAGE: another package folder and AppImage (the CI's update test)
+appdir=$pkg.AppDir
+image=${IMAGE:-dist/UCMR_linux.AppImage}
 
 [[ -x $pkg/UCMR_Launcher ]] || { echo "Missing $pkg: run tools/package_linux.sh first" >&2; exit 1; }
 command -v mksquashfs > /dev/null || { echo "mksquashfs is missing (squashfs-tools)" >&2; exit 1; }
