@@ -217,6 +217,13 @@ jobs:
           missing=$(find "$pkg/launcher-qt" -name '*.so*' -o -name UCMRLauncher | xargs ldd 2>/dev/null | grep 'not found' | sort -u || true)
           if [[ -n $missing ]]; then echo "$missing"; echo "::error title=package::libraries not found: $missing"; exit 1; fi
           echo "every library of the launcher window is found"
+          # a desktop without libOpenGL.so.0 (Debian / Ubuntu without libopengl0; the launcher did not start there,
+          # 2026-11-29): the self-check below then runs on the package's fallback copy, which UCMR_Launcher adds
+          [[ -f $pkg/launcher-qt/fallback/libOpenGL.so.0/libOpenGL.so.0 ]] ||
+            { echo "::error title=package::no libOpenGL.so.0 fallback in launcher-qt/fallback"; exit 1; }
+          sudo dpkg -r --force-depends libopengl0
+          sudo ldconfig
+          if ldconfig -p | grep -q 'libOpenGL\.so\.0 '; then echo "::error title=package::libOpenGL.so.0 still on the system"; exit 1; fi
           if ! QT_QPA_PLATFORM=offscreen timeout 120 "$pkg/UCMR_Launcher" --self-check > selfcheck.log 2>&1; then
             cat selfcheck.log; echo "::error title=launcher self-check::$(tail -n 4 selfcheck.log | tr '\n' ' ')"; exit 1
           fi
