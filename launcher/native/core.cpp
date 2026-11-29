@@ -2624,10 +2624,35 @@ Value ps4pkg_request() {
     return r;
 }
 
+// The package holds what Uncharted 3's multiplayer import converted from the PS3 game (its overlay folders and PS3
+// values): before that import is done, MAKE offers to run it, with the PS3 game, update and EBOOT chosen here.
+bool ps4pkg_import_first() {
+    if (u3_ready(u3_state()).first) return false;
+    if (u3_running()) {
+        tell("info", "Uncharted 3's multiplayer import is running: press MAKE again when it has finished.");
+        return true;
+    }
+    ask("yesno",
+        "The PS4 package is made from Uncharted 3's multiplayer import (the PS3 maps and modes converted for the "
+        "PS4 game), which is not done yet.\n\nRun the import now? It takes a few minutes; press MAKE again when it "
+        "has finished.",
+        [](const Value &yes) {
+            if (!yes.truthy()) return;
+            Value ps3 = array();
+            for (const char *key : {"ps4pkg_ps3_game", "ps4pkg_ps3_update"})
+                if (!text(g.config, key).empty()) ps3.items.push_back(Value::text(text(g.config, key)));
+            if (!ps3.items.empty()) change_config("u3mp_ps3_u3", ps3);
+            if (!text(g.config, "ps4pkg_ps3_elf").empty()) change_config("u3mp_ps3_elf", Value::text(text(g.config, "ps4pkg_ps3_elf")));
+            u3_import(false);
+        });
+    return true;
+}
+
 void ps4pkg_make() {
     if (ps4pkg_running()) return tell("info", "The PS4 package is being made: wait until it has finished.");
     const std::string exe = ps4pkg_program();
     if (!is_file(exe)) return tell("info", "The PS4 package maker is not in this launcher package yet.");
+    if (ps4pkg_import_first()) return;
     const std::string out = ps4pkg_out();
     std::error_code ec;
     std::filesystem::create_directories(port::path_utf8(out), ec);
