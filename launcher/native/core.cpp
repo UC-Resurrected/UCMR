@@ -2659,6 +2659,23 @@ void ps4pkg_make() {
     const std::string request = join(out, "request.json");
     if (ec || !write_text_file(request, json::dump(ps4pkg_request(), true)))
         return tell("error", "The folder " + out + " can't be written to.");
+    // The helper's files from the player's PS3 game, as the PC game gets them in its data folder (u3_session_value,
+    // u3_ps3_values): here into <out>/files/u3mp, which the package holds as /app0/u3mp (the PS4 helper reads them
+    // there while its own folder lacks them, plat.h plat_open).
+    const std::string files = join(join(out, "files"), "u3mp");
+    std::filesystem::remove_all(port::path_utf8(join(out, "files")), ec);
+    std::filesystem::create_directories(port::path_utf8(files), ec);
+    {
+        const Value s = u3_state();
+        const std::string eboots = text(g.config, "ps4pkg_ps3_elf") + "\n" + text(g.config, "u3mp_ps3_elf") + "\n" + text(s, "ps3_elf") +
+                                   "\n" + join(join(join(u3_data(), "ps3-kept"), "elf"), "EBOOT.elf");
+        un_u3_session_value(port::arg(files).c_str(), port::arg(eboots).c_str(), port::arg("").c_str());
+        const std::string values = read_file(join(join(join(join(u3_data(), "recipe"), "work"), "ps3-values"), "u3-ps3-values.bin"));
+        if (!values.empty()) write_text_file(join(files, "u3-ps3-values.bin"), values);
+    }
+    if (!is_file(join(files, "u3-session.key")))
+        return tell("error", "The session value could not be read from the decrypted PS3 EBOOT (update 1.19). Choose it "
+                             "under \"PS4 package: the folders it is made from\".");
     std::string error;
     close_process(g.ps4pkg.proc);
     g.ps4pkg = Import();
