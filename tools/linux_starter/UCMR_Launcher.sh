@@ -16,14 +16,19 @@ if [ ! -x "$window" ]; then
     exit 1
 fi
 
+# The dynamic linker's cache, read once ("<tab>name (libc6,x86-64...) => path" lines). Only the shell itself is used
+# here (no awk or grep: a minimal install, openSUSE's for one, has no awk).
+cache=
+for ldc in ldconfig /sbin/ldconfig /usr/sbin/ldconfig; do
+    if command -v "$ldc" > /dev/null 2>&1; then cache=$("$ldc" -p 2>/dev/null); break; fi
+done
+tab=$(printf '\t')
 # has_lib <name>: the system's dynamic linker finds a 64-bit library of that name (its cache, else the usual folders)
 has_lib() {
-    for ldc in ldconfig /sbin/ldconfig /usr/sbin/ldconfig; do
-        if command -v "$ldc" > /dev/null 2>&1; then
-            "$ldc" -p 2>/dev/null | awk -v n="$1" '$1 == n && /x86-64/ { found = 1 } END { exit !found }' && return 0
-            break
-        fi
-    done
+    if [ -n "$cache" ]; then   # the cache knows the 64-bit ones (/usr/lib may hold 32-bit copies: Fedora)
+        case $cache in *"$tab$1 (libc6,x86-64"*) return 0 ;; esac
+        return 1
+    fi
     for d in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib64 /lib64 /usr/lib /lib; do
         [ -e "$d/$1" ] && return 0
     done
@@ -32,7 +37,8 @@ has_lib() {
 extra=
 for dir in "$here"/launcher-qt/fallback/*/; do
     [ -d "$dir" ] || continue
-    name=$(basename -- "$dir")
+    name=${dir%/}
+    name=${name##*/}
     has_lib "$name" || extra=${extra:+$extra:}${dir%/}
 done
 if [ -n "$extra" ]; then
