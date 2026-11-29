@@ -95,3 +95,31 @@ read) and the retail PS4 templates:
 
 All of it is Uncharted 3 only (`!g_u2`). The stage rows' hashes were recorded again with `u3fix.exe levels <family>
 --apply --rehash`; a player's update rebuilds only the level paks whose hash changed.
+
+## The PS3 programs decide the template (2026-11-29)
+
+Retail ports the U3 levels straight from PS3: every material keeps the feature set ND compiled its PS3 program from,
+every PS3 constant, the PS3 layer order, the blend-map inversion exactly where the PS3 program inverts, and sRGB exactly
+where the PS3 sampler decodes gamma. Our exact twins already match that (208 of 208 feature sets on the retail MP
+twins); the fallback did not (3 of 109), and nearly every material of the problem maps is a fallback (Sanctuary 2
+exact of 174, Museum 7 of 211). The rules below were learned and checked on the 427 retail U3 levels that have their
+PS3 originals (20184 material instances):
+
+| rule | where | check on the 427 levels |
+|---|---|---|
+| lighting / layer features the PS3 program decides (`fp::program_features`: ambient diffuse, metalness, ambient-equalised env, env reflection, ambient spec, runtime / sun specular, black spec layer 4, normal map, normal blend): -18 per contradiction in the fallback score; a texture twin that contradicts one is no twin | `ps3fp.cpp`, `stageplan.cpp` | each rule holds for 99.1-100 % of the materials it applies to |
+| a PS3 program that masks its specular by two channels of a layer's colour map (rock, sand) wants a template with that colour-map mask (`COLOR_4/5_APPLY_MASK_COLOR_MAP_<layer>_<channel>`): -14 without any spec mask, +6 per layer, +2 per channel; a template without one gets its specular scaled by the mean of the PS3 mask | `ps3fp.cpp` `colour_spec_mask`, `stageplan.cpp`, `ps4stage.cpp` | 93 of 93 such twins have the mask on that layer |
+| a template that inverts its blend map on a PS3 program that blends by the map as it is gets the inverted copy of the map (the case the other way round already had it) | `ps4stage.cpp` | 6317 of the 6345 straight-read '-blend' twins have no inversion |
+| no specular rescale on an exact twin or a template that masks its specular otherwise | `ps4stage.cpp` | retail keeps the PS3 value on 4212 of 4245 twins |
+| a PS3 texture is sRGB exactly when the PS3 programs read it with gamma (read both ways: the role rule) | `ps4stage.cpp` `ps3_gamma` | per texture: colour maps with gamma 3160 sRGB / 7 linear, spec raw 668 linear / 1 |
+| outdoor water does not take a template with `ND_EXPOSURE_COMPENSATION` (retail has it on 19 interior waters only) | `stageplan.cpp` | Fort's ocean left the Syria puzzle-room puddle |
+| program twins (`data/program_twins.tsv`): a PS3 material whose PS3 programs (fragment program without its constants, its sampler gamma, vertex program, render state) a retail twin runs takes a template with that twin's feature set first (+60) | `levels.cpp`, `stageplan.cpp` | for materials not in the learning half: the twin's set was retail's for 81.8 % (fallback: 3 %) |
+| (removed) the ambient-specular tie-break of da192acf: it gave 46 Museum materials an ambient-equalised env reflection their PS3 programs do not have | `stageplan.cpp` | |
+
+### Program twins
+
+`data/program_twins.tsv` holds `level <TAB> PS3 material <TAB> retail key` (names only). It was made from the PS3
+programs of the 427 levels with retail twins and of every level we convert: a signature (fragment program hash with
+its inline constants left out, the sampler gamma bits, the vertex program hash, the render state word) is kept when one
+retail feature set holds at least 80 % of its twins, and the key is a retail material with that feature set in every
+pak it is in. Rows whose key is the material's own (exact twins) are left out.

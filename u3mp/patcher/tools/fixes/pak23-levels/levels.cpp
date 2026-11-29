@@ -99,6 +99,35 @@ std::shared_ptr<std::vector<stage::BundleTex>> default_lightmap_texels() {
     if (!v) v = std::make_shared<std::vector<stage::BundleTex>>(stage::default_lightmaps(ps4main() / "pak23" / "ps4"));
     return v;
 }
+// data/program_twins.tsv ('level <TAB> PS3 material <TAB> retail key', README 'Program twins'): the program twins of one
+// level, the same in every overlay
+std::map<std::string, std::string> program_twins(const std::string &level) {
+    static std::mutex lock;
+    static std::optional<std::map<std::string, std::map<std::string, std::string>>> all;
+    std::lock_guard<std::mutex> g(lock);
+    if (!all) {
+        all.emplace();
+        const fs::path f = upath(g_here + "/data/program_twins.tsv");
+        if (fs::exists(f)) {
+            const Bytes b = read_file(f);
+            const std::string t(b.begin(), b.end());
+            size_t a = 0;
+            while (a < t.size()) {
+                size_t e = t.find('\n', a);
+                if (e == std::string::npos) e = t.size();
+                std::string line = t.substr(a, e - a);
+                a = e + 1;
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.empty() || line[0] == '#') continue;
+                const size_t t1 = line.find('\t'), t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
+                if (t2 == std::string::npos) continue;
+                (*all)[line.substr(0, t1)][line.substr(t1 + 1, t2 - t1 - 1)] = line.substr(t2 + 1);
+            }
+        }
+    }
+    auto it = all->find(level);
+    return it == all->end() ? std::map<std::string, std::string>() : it->second;
+}
 // The mkplan survey of the retail PS4 pak23 (C++, dctools/stageplan.cpp), made again when it is missing or empty or the
 // retail paks changed (their names, sizes and times, in res/.paks): a survey made from an unreadable or incomplete PS4
 // folder had no templates, so every "stage" level failed with "no fallback material", import after import.
@@ -384,6 +413,9 @@ Bytes build(const Row &row, const std::map<std::pair<std::string, std::string>, 
             // lists, and an install updated by hand or from before installed-files.txt can still have those files; read
             // as a pin to "" they turned every template away ("no fallback material" on every map, 2026-11-22)
             if (v.kind == json::Value::String && !v.s.empty()) o.pins[k] = v.s;
+    // data/program_twins.tsv: the PS3 materials without an exact twin whose PS3 programs a retail twin runs (the fallback
+    // takes a template with that twin's feature set first)
+    o.ptwins = program_twins(row.at("name"));
     // a '<map>-multi' level leaves its emblem triangles to the wall-emblem actors (built here from the finished level
     // when this row is the one the game loads)
     o.emblem_walls = wallemblem::emblem_level(row.at("name"));

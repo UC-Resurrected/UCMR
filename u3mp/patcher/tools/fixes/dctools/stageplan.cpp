@@ -392,7 +392,6 @@ struct FeatSet {
     bool blend12 = false, normalmap = false, anydist = false, anyinc = false, blendfactor = false, uv2 = false, uv34 = false, vcol = false;
     bool border = false;
     bool specular = false, envspec = false;   // FINAL_COLOR_ADD_SPECULAR_LIGHT / SPECULAR_LIGHT_ADD_ENVIRONMENT
-    bool ambspec = false;                     // SPECULAR_LIGHT_ADD_AMBIENT_SPEC
     bool tmap = false, talpha = false;   // the alpha from a transparency map (its own slot or shared texture 1); talpha: from the A channel of shared texture 1
     bool normal2 = false;   // a second normal map: layer 2's own (NORMAL_2_USE_NORMAL_MAP) or a detail normal
 };
@@ -450,7 +449,6 @@ FeatSet feat_set(const std::vector<std::string> &uniq) {
         fs.addenv.push_back(has(x, "ADD_ENVIRONMENT"));
         fs.specular = fs.specular || x == "FINAL_COLOR_ADD_SPECULAR_LIGHT";
         fs.envspec = fs.envspec || x == "SPECULAR_LIGHT_ADD_ENVIRONMENT";
-        fs.ambspec = fs.ambspec || x == "SPECULAR_LIGHT_ADD_AMBIENT_SPEC";
         int d;
         if (layer_of(x, d)) fs.layers |= 1u << d;
         fs.blend12 = fs.blend12 || starts_with(x, "COLOR_1_BLEND_COLOR_2");
@@ -718,7 +716,9 @@ bool uvp(const std::string &k, int &d) {   // re.match(r'g_uvScale(\d)$', k)
 // retail materials carrying these constants have it: g_rim<k> -> COLOR_k_DSR_RIM, g_reparameterRimIn / Out<k> ->
 // COLOR_k_DSR_USE_SURFER_PARAMS, g_specularMetalness -> SPECULAR_LIGHT_APPLY_METALNESS, g_ambientDiffuseBiasU / V ->
 // AMBIENT_LIGHT_ADD_AMBIENT_DIFFUSE, g_normalStrength<k> -> NORMAL_k_APPLY_STRENGTH, g_translucency* ->
-// DIFFUSE_LIGHT_ADD_TRANSLUCENCY, g_facingTintIn / Out / Falloff<k> -> COLOR_k_APPLY_FACING_TINT
+// DIFFUSE_LIGHT_ADD_TRANSLUCENCY, g_facingTintIn / Out / Falloff<k> -> COLOR_k_APPLY_FACING_TINT, the slope layer blend
+// g_slopeParamIn_slopeParamOut -> BLEND_FACTOR_USE_SLOPE (retail: all 11 PS3 slope materials of ldn-victorian-station,
+// values split into g_slopeParamIn / Out unchanged) and g_slopeVertexStrength -> BLEND_SLOPE_VERTEX
 std::string shading_feature(const std::string &k) {
     auto layer = [&](const char *pre, std::string &d) {
         const size_t n = std::strlen(pre);
@@ -734,6 +734,8 @@ std::string shading_feature(const std::string &k) {
     if (layer("g_normalStrength", d)) return "NORMAL_" + d + "_APPLY_STRENGTH";
     if (starts_with(k, "g_translucency")) return "DIFFUSE_LIGHT_ADD_TRANSLUCENCY";
     if (layer("g_facingTintIn", d) || layer("g_facingTintOut", d) || layer("g_facingTintFalloff", d)) return "COLOR_" + d + "_APPLY_FACING_TINT";
+    if (k == "g_slopeParamIn_slopeParamOut") return "BLEND_FACTOR_USE_SLOPE";
+    if (k == "g_slopeVertexStrength") return "BLEND_SLOPE_VERTEX";
     return "";
 }
 
@@ -763,6 +765,10 @@ struct M3 {
     // U3: the PS4 features that carry the PS3 material's shading constants (rim, metalness, ambient diffuse, normal
     // strength, translucency, facing tint) and how many of its constants each carries
     std::vector<std::pair<std::string, int>> cfeat3;
+    // U3: the lighting / layer features the PS3 program decides (fp::program_features) and the layers whose own colour
+    // map masks the specular light (fp::colour_spec_mask)
+    std::vector<fp::FeatureNeed> need3;
+    std::vector<fp::ColourSpecMask> cmask3;
     std::unordered_map<size_t, int> cache;   // feature set id (<< 16 | the template's grime mask layers) -> v2 + v2.3 score
 };
 
@@ -827,14 +833,49 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
     // template feature that has their slot, else they are dropped and the surface loses its edge highlights / metal
     // reflectance / ambient diffuse (Facility kept 424 of its 703 PS3 constants): 6 per constant the template cannot
     // carry (4 kept 74 %, 6 77 %, 8 79 % of Facility's but lost PS3 textures). A rim / facing-tint layer that carries them
-    // is no foreign layer, and their features no foreign feature (below)
+    // is no foreign layer, and their features no foreign feature (below). The slope blend is the layer blend itself: a
+    // PS3 slope material on a blend-map template mixes its layers by a flat mask instead of the surface angle (Oasis and
+    // Train Wreck cliffs drew their sand layer over the rock as glossy pink / gold): 14, as a lost soft blend
     for (const auto &[feat, n] : m.cfeat3) {
         if (!has_feat(feat)) {
-            pen -= 6 * n;
+            pen -= (feat == "BLEND_FACTOR_USE_SLOPE" ? 14 : 6) * n;
             continue;
         }
         int d;
         if (layer_of(feat, d)) allowed |= 1u << d;
+    }
+    // U3: the features the PS3 program decides. Retail keeps ND's feature set of every twin (one PS3 program, one retail
+    // set: 93 % of the program signatures), and on the 20184 PS3 / retail twin materials of 427 levels each of these
+    // rules held for 99.1 to 100 % of those it applies to. A template that contradicts one draws another lighting
+    // model: a tie-break towards ambient specular gave 46 Museum materials, its wet floor among them, the env reflection
+    // tied to the local ambient (SPECULAR_LIGHT_ENVIRONMENT_AMBIENT_EQUALIZATION) their PS3 programs do not have; Oasis'
+    // and Train Wreck's rocks got an ambient diffuse term and painted metals a metalness their programs do not have
+    // (glossy pink / gold). 18 per contradiction
+    for (const fp::FeatureNeed &nd : m.need3) {
+        if (has_feat(nd.feat) != nd.need) pen -= 18;
+        int d;
+        if (nd.need && layer_of(nd.feat, d)) allowed |= 1u << d;
+    }
+    // U3: a PS3 program that masks its specular light by two channels of a layer's own colour map (rock, sand): the
+    // template's colour-map masks of layers 4 / 5 (COLOR_4 / COLOR_5_APPLY_MASK_COLOR_MAP_<layer>_<channel>) carry it,
+    // as all 93 retail twins of such programs have them, on the same layer. Without any specular mask the whole surface
+    // shines at the PS3 brightness (2 on Oasis' cliffs: gold foil). ps4stage scales the specular of a template without
+    // a mask by the mean of the PS3 mask. +6 per layer masked from its colour map, +2 per PS3 channel it reads
+    if (!m.cmask3.empty()) {
+        allowed |= 0x30u;
+        bool any = false;
+        for (const std::string &x : f.feats)
+            any = any || ((starts_with(x, "COLOR_4_") || starts_with(x, "COLOR_5_") || starts_with(x, "COLOR_6_")) && has(x, "_APPLY_MASK")) ||
+                  x == "COLOR_4_APPLY_COLOR_MAP";
+        if (f.specular && !any) pen -= 14;
+        for (const fp::ColourSpecMask &cm : m.cmask3) {
+            const std::string pre = std::string(cm.layer == 1 ? "COLOR_4" : "COLOR_5") + "_APPLY_MASK_COLOR_MAP_" + std::to_string(cm.layer) + "_";
+            bool hit = false;
+            for (const std::string &x : f.feats) hit = hit || starts_with(x, pre);
+            if (hit) pen += 6;
+            for (char c : {cm.c1, cm.c2})
+                if (has_feat(pre + (c == 'x' ? "R" : c == 'y' ? "G" : "B"))) pen += 2;
+        }
     }
     pen -= 10 * popc(f.layers & ~allowed);
     if (blend3 && !(f.layers & 4)) pen -= 10;
@@ -850,6 +891,10 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
             bool skip = (m.dis3 && f.dist[i]) || (m.ov && has(f.feats[i], "OVERLAY"));
             for (const std::string &need : m.scr3) skip = skip || starts_with(f.feats[i], need);
             for (const auto &cf : m.cfeat3) skip = skip || f.feats[i] == cf.first;
+            // (U3: a feature the PS3 program needs, and the colour-map spec masks of a program that has them, are no
+            // foreign features)
+            for (const fp::FeatureNeed &nd : m.need3) skip = skip || (nd.need && f.feats[i] == nd.feat);
+            skip = skip || (!m.cmask3.empty() && has(f.feats[i], "MASK_COLOR_MAP"));
             if (!skip) pen -= f.bad[i];
         }
         if (f.incand[i] && !m.emissive) pen -= 15;
@@ -1038,7 +1083,7 @@ const PlanMat *Plan::get(const std::string &n) const {
 }
 
 Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &water_templates, const std::vector<std::string> &also_exclude, const fs::path &pak_dir,
-               const std::map<std::string, std::string> &pins) {
+               const std::map<std::string, std::string> &pins, const std::map<std::string, std::string> &ptwins) {
     std::optional<json::Value> wtpl;
     // (no "reed": retail draws its reed mats, thatch and reed plants with non-leaf templates; a GLOBAL_LEAF template
     // sways, and Desert Village's still PS3 thatch moved on one)
@@ -1190,7 +1235,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     std::vector<std::string> p3names;
                     for (const auto &[k, v] : p3_of(n)) p3names.push_back(k);
                     const std::string *bestk = nullptr;
-                    std::tuple<bool, bool, bool, bool, int, int, int, int64_t, std::string> bestkey;
+                    std::tuple<bool, bool, bool, bool, bool, int, int, int, int64_t, std::string> bestkey;
                     const auto wk = wkind.find(n);
                     std::set<std::string> tb(tx3.begin(), tx3.end());
                     for (const auto &[k, c] : cands) {
@@ -1220,7 +1265,12 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                         const json::Value *tk = t.get("kind");
                         const bool same_kind = wk == wkind.end() || !tk || tk->i == int64_t(wk->second);
                         const bool kind_ok = same_kind || (wk != wkind.end() && water_class_ok(int64_t(wk->second), tk));
-                        const auto key = std::make_tuple(kind_ok, g_u2 || water_diffuse_ok(tx3, tbinds), water_env_ok(tx3, tbinds), same_kind, s, tov,
+                        // U3: retail compensates the exposure (ND_EXPOSURE_COMPENSATION) only on interior waters (19 of its
+                        // 63 water.fx materials: Syria's wells and cisterns, the cruise ship's hold, two Yemen fountains;
+                        // every outdoor water has none). Fort's ocean on a Syria puzzle-room template mirrored a sky far
+                        // brighter than PS3's. Such a template is taken only when no other fits as well
+                        const bool expc = !g_u2 && std::find(tfeats.begin(), tfeats.end(), "ND_EXPOSURE_COMPENSATION") != tfeats.end();
+                        const auto key = std::make_tuple(kind_ok, g_u2 || water_diffuse_ok(tx3, tbinds), water_env_ok(tx3, tbinds), !expc, same_kind, s, tov,
                                                          common, -int64_t(pi == psz.end() ? 0 : pi->second), k);
                         if (!bestk || key > bestkey) {
                             bestk = &k;
@@ -1267,6 +1317,17 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             if (auto mi3 = m3.find(n); mi3 != m3.end() && !g_u2) two3 = mi3->second->two_sided;
             // (a pinned material keeps its pinned key as twin whatever it culls: stage_convert writes the PS3 cull state)
             const auto pin = pins.find(n);
+            // (U3: nor is a retail material whose features contradict the PS3 program (fp::program_features): the
+            // multiplayer copies of campaign materials often run a smaller PS3 program than their campaign originals, e.g.
+            // cargo-plane general-multi without the original's ambient-equalised env reflection; the fallback then
+            // chooses among all templates)
+            std::vector<fp::FeatureNeed> tw_need;
+            if (!g_u2 && pin == pins.end()) tw_need = fp::program_features(progs3, n);
+            auto tw_contra = [&](const SMat &sm) {
+                for (const fp::FeatureNeed &nd : tw_need)
+                    if ((std::find(sm.f.begin(), sm.f.end(), nd.feat) != sm.f.end()) != nd.need) return true;
+                return false;
+            };
             if (t3.size() >= 2)
                 for (const SKey &k : S->keys) {
                     if (k.shadowblocker && !shadow_only_name(n)) continue;
@@ -1278,6 +1339,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                         for (const auto &bd : c.m->b)
                             if (!twin_param_ignored(bd.first) && !twin_tex_ignored(bd.second)) t4.insert(bd.second);
                         if (t4 != t3) continue;
+                        if (tw_contra(*c.m)) continue;
                         if (!tw || std::make_pair(used[c.pak] > 0, -int64_t(c.size)) > std::make_pair(used[tw->pak] > 0, -int64_t(tw->size))) {
                             tw = &c;
                             twk = &k;
@@ -1505,6 +1567,8 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     if (it == m.cfeat3.end()) m.cfeat3.push_back({feat, 1});
                     else it->second++;
                 }
+                m.need3 = fp::program_features(progs3, n);
+                m.cmask3 = fp::colour_spec_mask(progs3, n);
                 // a '-detail' map (not a '-detail-normal': that is a normal) is a grime / streak overlay: the PS3 program
                 // reads one channel of it and multiplies the diffuse colour by it (ruins' plaster: the streaks, on
                 // f[TEX0].zw at g_uvScale2 0.2)
@@ -1580,6 +1644,12 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             return false;
         };
         const bool scroll_first = !g_u2 && !m.scr3.empty() && (mkind == "water" || has(m.low, "caustic"));
+        std::set<size_t> tw_fs;   // U3: the feature sets of the program twin's retail key (ptwins)
+        if (!g_u2)
+            if (auto pt = ptwins.find(n); pt != ptwins.end())
+                if (auto ki = S->key_at.find(pt->second); ki != S->key_at.end())
+                    for (const SEnt &c : S->keys[ki->second].ents)
+                        if (c.m->prime) tw_fs.insert(c.m->fsid);
         for (int pass = waterprog ? 0 : scroll_first ? 1 : 2; pass < 3 && !best; pass++)
         for (const SKey &k : S->keys) {
             if (auto pin = pins.find(n); pin != pins.end() && k.k != pin->second) continue;   // a pinned material: its pinned key only
@@ -1668,15 +1738,13 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 score += soft_blend_score(m, sm);
                 score += trans_map_score(m, sm, S->fsets[sm.fsid]);
                 score -= 2 * popc(r4 & ~r3);
-                // U3, between templates of the same score: for a specular PS3 material the one with the PS4 engine's
-                // ambient specular (the level's light probes reflected: the sky's sheen on stone, wet floors, marble).
-                // Retail gives it to 87 % of its specular materials (11782 of 13474) and leaves 4 % with neither it nor
-                // an env map; without it such a material keeps only its sun highlight and, if any, its small env cube
-                // (Museum's wet ring round the fountain: dark stone, metalness 0.85, a 128 px courtyard cube, drawn
-                // black). Only a tie-break: a template that keeps more of the PS3 material still wins
-                const FeatSet &fs = S->fsets[sm.fsid];
-                const int amb = !g_u2 && m.spec3 && fs.specular && fs.ambspec ? 1 : 0;
-                const int64_t score2 = int64_t(score) * 4 + amb * 2 + (used[c.pak] > 0 ? 1 : 0);
+                // U3: the program twin (ptwins): retail's material for the same PS3 programs carries the feature set
+                // Bluepoint gave that program (one set per program for 93 % of the signatures; for materials not in the
+                // learning half of the 427 levels, the twin's set was the retail set of 81.8 % of them, the fallback's
+                // for 3 of 109). Every template with that feature set (the folder / kind of surface choosing among
+                // them) wins unless another keeps much more of the PS3 material
+                if (tw_fs.count(sm.fsid)) score += 60;
+                const int64_t score2 = int64_t(score) * 2 + (used[c.pak] > 0 ? 1 : 0);
                 if (!best || std::make_pair(score2, -int64_t(c.size)) > std::make_pair(best->score2, best->negsz)) best = Best{score2, -int64_t(c.size), &k, &c};
             }
         }
