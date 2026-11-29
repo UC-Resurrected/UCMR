@@ -2826,18 +2826,13 @@ void appimage_install_question() {
     const std::string target = text(g.appimage, "install");
     if (target.empty()) return;
     ask("yesno",
-        "Install UCMR Launcher?
-
-This AppImage moves to " + target + " and starts from there; the application menu "
+        "Install UCMR Launcher?\n\nThis AppImage moves to " + target + " and starts from there; the application menu "
         "starts it from there too." + (truthy(g.appimage.get("replaces")) ? " The file there now is replaced." : "") +
-        "
-
-Your games and settings stay in " + g.data + ".",
+        "\n\nYour games and settings stay in " + g.data + ".",
         [](const Value &yes) {
             const std::string why =
                 text_call([&](char *o, int c) { return un_appimage_install(g.user_dir.c_str(), yes.truthy() ? 1 : 0, o, c); }).second;
-            if (!why.empty()) tell("error", "UCMR couldn't be installed:
-" + why);
+            if (!why.empty()) tell("error", "UCMR couldn't be installed:\n" + why);
             else if (yes.truthy()) close_launcher();   // it starts again from its new place
         });
 }
@@ -2848,13 +2843,9 @@ void appimage_questions() {
     const std::string folder = text(g.appimage, "takeover");
     if (folder.empty() || g.playing) return appimage_install_question();
     ask("yesno",
-        "UCMR is installed in " + folder + " already.
-
-Should this AppImage use its games, imports and settings? They "
+        "UCMR is installed in " + folder + " already.\n\nShould this AppImage use its games, imports and settings? They "
         "stay in that folder (nothing is copied) and the AppImage keeps them up to date from now on; the launcher starts "
-        "again.
-
-No: this AppImage starts with its own data in " + g.data + ".",
+        "again.\n\nNo: this AppImage starts with its own data in " + g.data + ".",
         [folder](const Value &yes) {
             if (!yes.truthy()) return appimage_install_question();
             auto takeover = [&](int now) {
