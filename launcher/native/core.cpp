@@ -21,6 +21,7 @@
 #include "log_history.h"
 #include "port.h"
 #include "ps3titles.h"   // the PS3 releases' installs in dev_hdd0/game (Uncharted 2 and 3 DLC)
+#include "sha256.h"      // the PS4 package maker's password (ps4pkg_button)
 
 #ifdef _WIN32
 #include <windows.h>
@@ -564,6 +565,7 @@ struct Core {
     bool update_shown = false;
     bool hold_imports = false;   // the launcher's own update goes first (updates.cpp "hold_imports")
     Value update_view;
+    Import ps4pkg;   // the PS4 package maker's run (ps4pkg_make)
     Value appimage = Value::object();   // what the AppImage's first start asks (appimage.cpp un_appimage_offer)
     std::string progress_game_dir, progress_update;
     // the imports
@@ -2547,7 +2549,13 @@ Value model() {
     native.set("gpu", gpu_state());
     native.set("game_dir", Value::text(game_dir()));
     native.set("tools", tools_lines());
-    if (g.tab == "u3mp" || g.tab == "multiplayer") native.set("mp", mp_state(g.tab));
+    if (g.tab == "u3mp" || g.tab == "multiplayer") {
+        Value mp = mp_state(g.tab);
+        Value pkg = Value::object();   // the PS4 package maker's line (pages.cpp crossplay_section)
+        pkg.set("status", Value::text(g.ps4pkg.step));
+        mp.set("ps4pkg", pkg);
+        native.set("mp", mp);
+    }
     Value m = Value::object();
     m.set("chrome", chrome());
     m.set("tab", Value::text(g.tab));
@@ -2557,6 +2565,110 @@ Value model() {
 }
 
 // ------------------------------------------------------------------------------------------------ requests
+
+// ------------------------------------------------------------------------------------------------ the PS4 package
+
+// The PS4 package maker (pages.cpp crossplay_section). Until it is finished its button asks for the maintainers'
+// password; launcher.json "ps4pkg_unlock" then keeps the password's SHA-256 (pages.cpp PS4PKG_UNLOCK, the only form
+// of it in this source). MAKE runs the maker program, u3mp/patcher/ps4pkg/ucmr_ps4pkg (a private file of the package,
+// as the online program), with the chosen folders, and shows the "@PS4PKG {...}" lines of its log on the page.
+const char *const PS4PKG_UNLOCK = "d5d6979ef1dfedf87d600024aef446567d2888ec8ee76d28bef6fbf5ed4b3fab";
+const char *const PS4PKG_INPUTS[] = {"ps4_game", "ps4_update", "ps3_game", "ps3_update", "ps3_elf", "out"};
+
+bool ps4pkg_unlocked() { return text(g.config, "ps4pkg_unlock") == PS4PKG_UNLOCK; }
+std::string ps4pkg_program() { return join(join(g.u3mp_dir, "ps4pkg"), port::program_name("ucmr_ps4pkg.exe")); }
+std::string ps4pkg_out() {
+    const std::string chosen = text(g.config, "ps4pkg_out");
+    return as_path(!chosen.empty() ? chosen : join(u3_data(), "PS4 package"));
+}
+bool ps4pkg_running() { return process_running(g.ps4pkg.proc); }
+
+// one of the folders (or the EBOOT file) the package is made from, chosen or cleared
+void ps4pkg_input(const std::string &key, bool choose) {
+    if (!choose) return change_config("ps4pkg_" + key, Value::text(""));
+    if (key == "ps3_elf") {
+        Value types = array();
+        types.items = {pair("Decrypted PS3 executable", "*.elf"), pair("All files", "*.*")};
+        return ask_path("open", "Pick the decrypted EBOOT.elf (Uncharted 3 update 1.19)", "", types, [key](const Value &a) {
+            if (!text(&a).empty()) change_config("ps4pkg_" + key, a);
+        });
+    }
+    const char *title = key == "ps4_game"     ? "Pick the dumped PS4 game folder"
+                        : key == "ps4_update" ? "Pick the dumped PS4 update 1.02 folder"
+                        : key == "ps3_game"   ? "Pick the dumped PS3 Uncharted 3 folder"
+                        : key == "ps3_update" ? "Pick the PS3 update 1.19 folder"
+                                              : "Pick the folder the package goes to";
+    ask_path("directory", title, "", array(), [key](const Value &a) {
+        if (!text(&a).empty()) change_config("ps4pkg_" + key, a);
+    });
+}
+
+// What the maker gets (a JSON file): each chosen folder, else what the launcher already uses for the game and the
+// multiplayer imports (their data folders too, so the maker can take what they converted already).
+Value ps4pkg_request() {
+    Value r = Value::object();
+    auto chosen = [](const char *key) { return text(g.config, (std::string("ps4pkg_") + key).c_str()); };
+    r.set("ps4_game", Value::text(!chosen("ps4_game").empty() ? chosen("ps4_game") : game_dir()));
+    r.set("ps4_update", Value::text(!chosen("ps4_update").empty() ? chosen("ps4_update") : update_dir()));
+    Value ps3 = array();
+    for (const char *key : {"ps3_game", "ps3_update"})
+        if (!chosen(key).empty()) ps3.items.push_back(Value::text(chosen(key)));
+    if (ps3.items.empty())
+        if (const Value *folders = g.config.get("u3mp_ps3_u3")) ps3 = *folders;
+    r.set("ps3_folders", ps3);
+    r.set("ps3_elf", Value::text(!chosen("ps3_elf").empty() ? chosen("ps3_elf") : text(g.config, "u3mp_ps3_elf")));
+    r.set("out", Value::text(ps4pkg_out()));
+    r.set("u3_data", Value::text(u3_data()));
+    r.set("u2_data", Value::text(u2_dir()));
+    r.set("root", Value::text(g.root));
+    return r;
+}
+
+void ps4pkg_make() {
+    if (ps4pkg_running()) return tell("info", "The PS4 package is being made: wait until it has finished.");
+    const std::string exe = ps4pkg_program();
+    if (!is_file(exe)) return tell("info", "The PS4 package maker is not in this launcher package yet.");
+    const std::string out = ps4pkg_out();
+    std::error_code ec;
+    std::filesystem::create_directories(port::path_utf8(out), ec);
+    const std::string request = join(out, "request.json");
+    if (ec || !write_text_file(request, json::dump(ps4pkg_request(), true)))
+        return tell("error", "The folder " + out + " can't be written to.");
+    std::string error;
+    close_process(g.ps4pkg.proc);
+    g.ps4pkg = Import();
+    g.ps4pkg.proc = spawn_logged({exe, "--request", request}, join(g.u3mp_dir, "ps4pkg"), join(out, "ps4pkg.log"), false, error);
+    if (!g.ps4pkg.proc) return tell("error", "The PS4 package maker doesn't start: " + error);
+    g.ps4pkg.step = "Starting ...";
+}
+
+// the maker's progress lines ("@PS4PKG {"step", "note", "done", "error", "pkg"}"), each second while it runs
+void ps4pkg_poll() {
+    if (!g.ps4pkg.proc) return;
+    read_events(g.ps4pkg, join(ps4pkg_out(), "ps4pkg.log"), "@PS4PKG ", [](const Value &ev) {
+        if (!text(ev, "error").empty()) g.ps4pkg.step = "Stopped: " + text(ev, "error");
+        else if (!text(ev, "pkg").empty()) g.ps4pkg.step = "Done: " + text(ev, "pkg");
+        else if (!text(ev, "step").empty()) g.ps4pkg.step = text(ev, "step");
+    });
+    if (!ps4pkg_running()) {
+        if (g.ps4pkg.step.compare(0, 5, "Done:") != 0 && g.ps4pkg.step.compare(0, 8, "Stopped:") != 0)
+            g.ps4pkg.step = "Stopped (exit code " + std::to_string(exit_code_of(g.ps4pkg.proc)) + "): see ps4pkg.log in " + ps4pkg_out();
+        close_process(g.ps4pkg.proc);
+        g.ps4pkg.proc = nullptr;
+    }
+}
+
+// the PS4 package button: the password while it is locked, else MAKE
+void ps4pkg_button() {
+    if (ps4pkg_unlocked()) return ps4pkg_make();
+    ask("password", "The PS4 package maker is not finished yet. Enter its password to use it.", [](const Value &typed) {
+        if (typed.kind != Value::String || typed.s.empty()) return;
+        sha256::Hash h;
+        h.update(typed.s.data(), typed.s.size());
+        if (h.hex() != PS4PKG_UNLOCK) return tell("error", "That is not the password.");
+        change_config("ps4pkg_unlock", Value::text(PS4PKG_UNLOCK));
+    });
+}
 
 void close_launcher() {
     if (g.closing) return;
@@ -2593,6 +2705,13 @@ void call(const std::string &name, const Value *value) {
             list.items.push_back(Value::text(folder));
             change_config("u3mp_ps3_u3", list);
         });
+    else if (name == "ps4pkg") ps4pkg_button();
+    else if (name.compare(0, 7, "ps4pkg_") == 0 && ps4pkg_unlocked()) {   // ps4pkg_<input>_choose / _clear
+        const size_t cut = name.rfind('_');
+        const std::string key = name.substr(7, cut - 7), what = name.substr(cut + 1);
+        for (const char *k : PS4PKG_INPUTS)
+            if (key == k) ps4pkg_input(key, what == "choose");
+    }
     else if (name == "u3mp_ps3_u3_clear") change_config("u3mp_ps3_u3", array());
     else if (name == "u3mp_ps3_elf_choose") {
         Value types = array();
@@ -2947,7 +3066,7 @@ void start(const std::string &root, const Value &args) {
     every(150, []() { poll_game(); if (++g.poll_count % 7 == 0) follow_ini(); });
     every(200, []() { update_op("tick"); });
     every(200, []() { online_tick(); });
-    every(1000, []() { u3_poll(); u2_poll(); });
+    every(1000, []() { u3_poll(); u2_poll(); ps4pkg_poll(); });
     every(2000, record_settings);   // the game's in-game menu and the online section change their own files
     after(4000, auto_updates_after_launcher);
     after(3000, []() { un_update_cleanup(port::arg(g.data).c_str()); });

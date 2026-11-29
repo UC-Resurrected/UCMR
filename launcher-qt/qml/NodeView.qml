@@ -240,6 +240,7 @@ Item {
             kind: root.node.kind
             navId: root.node.id || ""
             enabled: !root.node.disabled   // "disabled": true: greyed out (a feature still to come)
+            dimmed: !!root.node.locked     // "locked": true: looks greyed out, a click asks for the feature's password
             onClicked: backend.act(root.node.id, "button")
         }
     }

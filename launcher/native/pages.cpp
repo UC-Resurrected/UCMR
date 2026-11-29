@@ -1945,23 +1945,60 @@ std::string fixed1(double v) {
     return b;
 }
 
-// Crossplay (2026-11-23: a placeholder for later): the console packages that will let PS3 and PS4 players play with the
-// PC players. The IMPORT buttons are greyed out until the package makers exist.
-Value crossplay_section(const std::string &p, const std::string &game) {
-    const auto later = [&](const std::string &key) {
-        Value b = button(p + "crossplay:" + key, "IMPORT", "primary");
-        b.set("disabled", Value::boolean(true));
-        return b;
-    };
+// The PS4 package maker is unfinished: its button looks greyed out, and a click asks for the maintainers' password
+// (core.cpp ps4pkg_unlock). launcher.json "ps4pkg_unlock" holds the password's SHA-256 once it was typed right; only
+// that hash is in this source.
+const char *const PS4PKG_UNLOCK = "d5d6979ef1dfedf87d600024aef446567d2888ec8ee76d28bef6fbf5ed4b3fab";
+bool ps4pkg_unlocked(const State &state) { return config_set(state, "ps4pkg_unlock") == PS4PKG_UNLOCK; }
+
+// What the PS4 package is made from (core.cpp ps4pkg_*: each a launcher.json key; empty = the launcher's own choice)
+struct Ps4PkgInput { const char *key, *title, *hint, *unset; };
+const Ps4PkgInput PS4PKG_INPUTS[] = {
+    {"ps4_game", "PS4 game", "The dumped PS4 game folder (CUSA02320 or another region's).",
+     "Not chosen: the launcher's game folder."},
+    {"ps4_update", "PS4 update 1.02", "The dumped update 1.02 folder; not needed when the game folder already holds it.",
+     "Not chosen: the launcher's update folder."},
+    {"ps3_game", "PS3 game", "The dumped PS3 Uncharted 3 folder (disc or RPCS3's dev_hdd0/game).",
+     "Not chosen: the multiplayer import's PS3 folders."},
+    {"ps3_update", "PS3 update 1.19", "The PS3 update 1.19 folder (e.g. BCES01670 in RPCS3's dev_hdd0/game).",
+     "Not chosen: the multiplayer import's PS3 folders."},
+    {"ps3_elf", "Decrypted PS3 EBOOT (1.19)", "The decrypted EBOOT.elf of update 1.19.",
+     "Not chosen: the multiplayer import's EBOOT."},
+    {"out", "Where the package goes", "The folder the .pkg file is written to.", "Not chosen: the multiplayer data folder."},
+};
+
+// Crossplay: the console packages that let PS3 and PS4 players play with the PC players. The PS3 one is greyed out
+// until it exists; the PS4 one asks for its password until it is finished, then shows its folders and MAKE.
+Value crossplay_section(const State &state, const std::string &p, const std::string &game) {
+    Value ps3 = button(p + "crossplay:ps3", "IMPORT", "primary");
+    ps3.set("disabled", Value::boolean(true));
     std::vector<Value> rows;
     rows.push_back(row(p + "row:crossplay_ps3", "PS3 package maker",
                        "Makes an update package of " + game + " for a PS3 (or RPCS3), so PS3 players can play with you. "
                        "Coming in a later version.",
-                       later("ps3")));
+                       std::move(ps3)));
+    const bool open = ps4pkg_unlocked(state);
+    Value ps4 = button(p + "crossplay:ps4", open ? "MAKE" : "IMPORT", "primary");
+    if (!open) ps4.set("locked", Value::boolean(true));
     rows.push_back(row(p + "row:crossplay_ps4", "PS4 package maker",
-                       "Makes an update package of " + game + " for a PS4 or PS5, so PS4 and PS5 players can play with "
-                       "you. Coming in a later version.",
-                       later("ps4")));
+                       open ? "Makes an update package (.pkg) of the collection for a jailbroken PS4 or PS5 from your own "
+                              "dumps, so PS4 and PS5 players can play with you. Install it like any update package."
+                            : "Makes an update package of " + game + " for a PS4 or PS5, so PS4 and PS5 players can play "
+                              "with you. Coming in a later version.",
+                       std::move(ps4)));
+    if (open) {
+        std::vector<Value> inputs;
+        for (const Ps4PkgInput &in : PS4PKG_INPUTS) {
+            const std::string key = std::string("ps4pkg:") + in.key;
+            inputs.push_back(row(p + "row:" + key, in.title, in.hint, buttons_box(p, key, {{"choose", "Choose"}, {"clear", "Clear"}})));
+            const std::string chosen = config_set(state, std::string("ps4pkg_") + in.key);
+            inputs.push_back(label(p + "line:" + key, chosen.empty() ? in.unset : chosen, DIM, CARD, 9));
+        }
+        rows.push_back(folded_group(p + "ps4pkg", "PS4 package: the folders it is made from", std::move(inputs)));
+        const Value &pkg = mp_of(state, "ps4pkg");
+        const std::string status = str_or(pkg.get("status"), "");
+        if (!status.empty()) rows.push_back(label(p + "line:ps4pkg_status", status, DIM, CARD, 9));
+    }
     return section(p + "crossplay", "Crossplay", with_separators(std::move(rows)));
 }
 
@@ -2107,7 +2144,7 @@ Value page_u3mp(const State &state) {
     page.items.push_back(std::move(set_up));
     page.items.push_back(section(p + "storage", "Storage", with_separators(std::move(storage))));
     page.items.push_back(section(p + "voice", "Voice chat", with_separators(std::move(voice))));
-    page.items.push_back(crossplay_section(p, "Uncharted 3"));
+    page.items.push_back(crossplay_section(state, p, "Uncharted 3"));
     return page;
 }
 
@@ -2207,7 +2244,7 @@ Value page_u2mp(const State &state) {
     Value set_up = section(p + "setup", "Set up multiplayer", with_separators(std::move(setup)));
     set_up.set("note", Value::text("New here? Do these four steps in order."));
     page.items.push_back(std::move(set_up));
-    page.items.push_back(crossplay_section(p, "Uncharted 2"));
+    page.items.push_back(crossplay_section(state, p, "Uncharted 2"));
     return page;
 }
 
@@ -2218,6 +2255,15 @@ bool act_mp(const char *page, const std::vector<std::string> &buttons, const std
     if (id.compare(0, p.size(), p) != 0) return false;
     const std::string key = id.substr(p.size());
     const std::string prefix = page == std::string("u3mp") ? "u3mp_" : "u2mp_";
+    // the PS4 package maker (crossplay_section), the same on both pages: "ps4pkg" (its button: the password while
+    // locked, then MAKE) and "ps4pkg_<input>_choose" / "_clear"
+    if (kind == "button" && (key == "crossplay:ps4" || key.compare(0, 7, "ps4pkg:") == 0)) {
+        std::string name = key == "crossplay:ps4" ? "ps4pkg" : key;
+        for (auto &c : name) if (c == ':') c = '_';
+        changes.call = Value::object();
+        changes.call.set("name", Value::text(name));
+        return true;
+    }
     if (kind == "button" && std::find(buttons.begin(), buttons.end(), key) != buttons.end()) {
         std::string name = prefix + key;
         for (auto &c : name) if (c == ':') c = '_';

@@ -18,9 +18,11 @@ Popup {
     background: Rectangle { radius: 20; color: Theme.panel; border.color: Theme.line }
     Overlay.modal: Rectangle { color: "#a0000000" }
 
+    property string typed: ""   // kind "password": what was typed; OK answers it (Cancel answers false)
     function ask(id, kind, title, message, detail) {
         if (visible) { queue.push([id, kind, title, message, detail]); return }
         dialogId = id; dialog.kind = kind; dialog.title = title; dialog.message = message; dialog.detail = detail
+        typed = ""
         open()
     }
     function reply(value) {
@@ -34,7 +36,7 @@ Popup {
 
     // controller / keyboard focus (navigator.cpp): the main button while open; the page's focus comes back afterwards
     focus: true
-    onOpened: navigator.dialogOpened(okButton)
+    onOpened: { navigator.dialogOpened(okButton); if (kind === "password") passwordField.navActivate() }
     onClosed: navigator.dialogClosed()
 
     contentItem: ColumnLayout {
@@ -72,6 +74,16 @@ Popup {
                 lineHeight: 1.15
             }
         }
+        InputField {
+            id: passwordField
+            visible: dialog.kind === "password"
+            Layout.fillWidth: true
+            secret: true
+            text: dialog.typed
+            navId: "dialog:password"
+            onEdited: (value) => dialog.typed = value
+            onSubmitted: dialog.reply(dialog.typed)
+        }
         RowLayout {
             Layout.alignment: Qt.AlignRight
             spacing: 10
@@ -92,9 +104,9 @@ Popup {
                 id: okButton
                 kind: "primary"
                 navId: "dialog:ok"
-                text: dialog.question ? (dialog.kind === "okcancel" ? "OK"
+                text: dialog.question ? (dialog.kind === "okcancel" || dialog.kind === "password" ? "OK"
                                          : (dialog.kind === "retrycancel" ? "Retry" : "Yes")) : "OK"
-                onClicked: dialog.reply(true)
+                onClicked: dialog.reply(dialog.kind === "password" ? dialog.typed : true)
             }
         }
     }
