@@ -174,6 +174,8 @@ UN_API int un_shortcuts(const un_path_char *root, const char *request_json, char
 #else   // Linux: the same shortcuts as freedesktop .desktop files (docs/WINDOWS-DEPENDENCIES.md §4.1)
 
 #include <cerrno>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -298,11 +300,22 @@ fs::path icon_file(const fs::path &root) {
     return copy;
 }
 
+// a text's FNV-1a 64 as 16 hex digits: which menu entry text the launcher wrote last (menu_entry)
+std::string text_hash(const std::string &text) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (unsigned char c : text) h = (h ^ c) * 0x100000001b3ull;
+    char hex[17];
+    std::snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+    return hex;
+}
+
 // The launcher's entry in the desktop's application menu ($XDG_DATA_HOME/applications/UCMR_Launcher.desktop, the name
-// the window gives itself in main.cpp, so a Wayland desktop shows its icon too). Made at the first start and written
-// again whenever it differs (the package moved, a new version's entry), but never made again once the player removed
-// it: <user>/menu-entry.txt records that it was made. 0 made or up to date, 1 not made (no package or no home folder, or
-// removed by the player), 2 couldn't be written.
+// the window gives itself in main.cpp, so a Wayland desktop shows its icon too). Made at the first start, and written
+// again when this version's entry differs (the package moved, a new version's entry) while the file is still the one
+// the launcher wrote last. <user>/menu-entry.txt records that it was made and the text written ("entry: <hash>"): once
+// the player removed the entry it isn't made again, and once the player (a menu editor hiding it: NoDisplay=true) or
+// another install changed it, it is left as it is. 0 made or up to date, 1 not made (no package or no home folder,
+// removed or changed by the player), 2 couldn't be written.
 int menu_entry(const fs::path &root, const fs::path &user) {
     const fs::path start = starter_file(root), data = data_home();
     std::error_code ec;
@@ -311,18 +324,25 @@ int menu_entry(const fs::path &root, const fs::path &user) {
     const std::string text = entry("UCMR Launcher", "Uncharted Collection Multiplayer Resurrected", {port::utf8(start)},
                                    start.parent_path(), icon_file(root),
                                    "GenericName=Game launcher\nStartupWMClass=UCMRLauncher\n");
-    std::string there;
-    const bool exists = read_file(file, there);
-    if (exists && there == text) return 0;
-    if (!exists && fs::exists(mark, ec)) return 1;
-    fs::create_directories(dir, ec);
-    if (!save_entry(file, text).empty()) return 2;
-    if (!fs::exists(mark, ec)) {
+    std::string there, record;
+    const bool exists = read_file(file, there), made = read_file(mark, record);
+    const size_t at = record.find("entry: ");
+    const std::string written = at == std::string::npos ? "" : record.substr(at + 7, 16);
+    auto remember = [&]() {   // the record of the text now in the file
         fs::create_directories(user, ec);
         std::ofstream f(mark, std::ios::binary | std::ios::trunc);
-        f << "The launcher made its menu entry (" << port::utf8(file) << ") once. It doesn't make it again after it "
-             "was removed; delete this file to have it made at the next start.\n";
+        f << "The launcher made its menu entry (" << port::utf8(file) << "). It doesn't make it again after it was "
+             "removed, and leaves it as it is once it was changed; delete this file to have it made at the next start.\n"
+             "entry: " << text_hash(text) << "\n";
+    };
+    if (exists && there == text) {
+        if (written != text_hash(text)) remember();
+        return 0;
     }
+    if (made && (!exists || written != text_hash(there))) return 1;   // removed, or no longer the launcher's
+    fs::create_directories(dir, ec);
+    if (!save_entry(file, text).empty()) return 2;
+    remember();
     return 0;
 }
 

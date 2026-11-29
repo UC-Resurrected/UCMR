@@ -33,8 +33,8 @@ Getting started
    terminal).
 3. The launcher adds itself to your desktop's application menu ("UCMR Launcher", with its icon)
    at the first start, and points it at the new folder when you start it from somewhere else. If you
-   remove the entry it stays removed (delete analysis/uncharted-user/menu-entry.txt to have it
-   made again).
+   remove, hide or edit the entry, the launcher leaves it as it is (delete
+   analysis/uncharted-user/menu-entry.txt to have it made again).
 
 What works in this preview
 - The launcher window with all its pages, settings and the game-folder choice.
