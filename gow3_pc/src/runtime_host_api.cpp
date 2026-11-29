@@ -39,14 +39,44 @@
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/socket.h>
-#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
 
 #include <asm/prctl.h>
+#endif
 
 extern char **environ;
-extern "C" void *runtime_low_map(size_t size, int prot);   // runtime_memory.c: host memory below 1 TiB
+extern "C" void *runtime_low_map(size_t size, int prot);   // runtime_memory.cpp: host memory below 1 TiB
+
+// Descriptors that no started program inherits, and sockets whose writes never raise SIGPIPE: Linux says so in each
+// call (SOCK_CLOEXEC, accept4, pipe2, MSG_NOSIGNAL), macOS once per descriptor (FD_CLOEXEC, SO_NOSIGPIPE).
+namespace {
+#ifdef __APPLE__
+#define MSG_NOSIGNAL 0
+int own_socket(int s) {
+    if (s >= 0) {
+        fcntl(s, F_SETFD, FD_CLOEXEC);
+        const int one = 1;
+        setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    }
+    return s;
+}
+int new_socket(int family, int type, int protocol) { return own_socket(::socket(family, type, protocol)); }
+int accept_socket(int s, sockaddr *a, socklen_t *n) { return own_socket(::accept(s, a, n)); }
+int new_pipe(int fd[2]) {
+    if (::pipe(fd) != 0) return -1;
+    fcntl(fd[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fd[1], F_SETFD, FD_CLOEXEC);
+    return 0;
+}
+#else
+int new_socket(int family, int type, int protocol) { return ::socket(family, type | SOCK_CLOEXEC, protocol); }
+int accept_socket(int s, sockaddr *a, socklen_t *n) { return ::accept4(s, a, n, SOCK_CLOEXEC); }
+int new_pipe(int fd[2]) { return ::pipe2(fd, O_CLOEXEC); }
+#endif
+}  // namespace
 #endif
 
 #define HOST UNCHARTED_HOST_ABI
@@ -293,7 +323,7 @@ int failed_on(int s, int r) {
 
 HOST int h_startup() { return 0; }
 HOST uint64_t h_socket(int family, int type, int protocol) {
-    const int s = ::socket(family, type | SOCK_CLOEXEC, protocol);
+    const int s = new_socket(family, type, protocol);
     if (s < 0) {
         failed(-1);
         return ~(uint64_t)0;
@@ -307,7 +337,7 @@ HOST int h_connect(uint64_t s, const void *a, int n) {
 }
 HOST uint64_t h_accept(uint64_t s, void *a, int *n) {
     socklen_t length = n ? (socklen_t)*n : 0;
-    const int r = ::accept4((int)s, (sockaddr *)a, a ? &length : nullptr, SOCK_CLOEXEC);
+    const int r = accept_socket((int)s, (sockaddr *)a, a ? &length : nullptr);
     if (r < 0) {
         failed_on((int)s, -1);
         return ~(uint64_t)0;
@@ -412,10 +442,13 @@ struct ThreadStart {
 void *thread_start(void *p) {
     const ThreadStart start = *(ThreadStart *)p;
     delete (ThreadStart *)p;
-    // A helper thread is a host thread, as on Windows: no guest TCB. Windows reads its TLS slot as 0 there; here GS
-    // points at a zeroed page, so a gs-relative read gives 0 too instead of faulting.
+    // A helper thread is a host thread, as on Windows: no guest TCB. Windows reads its TLS slot as 0 there, and so does
+    // macOS (a new thread's value of the TCB key is empty); on Linux GS points at a zeroed page, so a gs-relative read
+    // gives 0 too instead of faulting.
+#ifdef __linux__
     if (void *none = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); none != MAP_FAILED)
         syscall(SYS_arch_prctl, ARCH_SET_GS, (unsigned long)none);
+#endif
     start.fn(start.arg);
     return nullptr;
 }
@@ -454,7 +487,13 @@ HOST void h_utc(uint16_t time[8]) {   // SYSTEMTIME's fields
 }
 HOST int h_random(void *out, uint32_t n) {
     for (uint32_t done = 0; done < n;) {
+#ifdef __APPLE__
+        // getentropy: at most 256 bytes a call, all of them or none
+        const size_t part = n - done < 256 ? n - done : 256;
+        const ssize_t got = getentropy((uint8_t *)out + done, part) == 0 ? (ssize_t)part : -1;
+#else
         const ssize_t got = getrandom((uint8_t *)out + done, n - done, 0);
+#endif
         if (got < 0) {
             if (errno == EINTR) continue;
             return -1;
@@ -508,7 +547,7 @@ void *box_thread(void *p) {
     int out[2];
     bool ok = false;
     std::string text;
-    if (pipe2(out, O_CLOEXEC) == 0) {
+    if (new_pipe(out) == 0) {
         posix_spawn_file_actions_t actions;
         posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_adddup2(&actions, out[1], 1);
@@ -589,7 +628,7 @@ extern "C" int runtime_host_api_fd(void) {
         return -1;
     }
 #else
-    if (pipe2(fd, O_CLOEXEC) != 0) return -1;
+    if (new_pipe(fd) != 0) return -1;
     const bool ok = ::write(fd[1], &address, sizeof address) == (ssize_t)sizeof address;
     ::close(fd[1]);
     if (!ok) {

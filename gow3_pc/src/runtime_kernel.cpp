@@ -1,7 +1,9 @@
 /* libkernel/libScePosix process services: clocks, sleeping, errno mapping,
  * pthread once/keys, signal bookkeeping and a narrow sysctl. Guest values
  * use FreeBSD numbering; host errno values never reach the guest directly. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +23,7 @@
 #include <sys/resource.h>
 #include "host_linux.h"
 #endif
+extern "C" {
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 #define PAGE 16384
 
@@ -315,7 +318,13 @@ static ABI int32_t guest_sysctl(const int32_t *name,uint32_t namelen,void *old,u
 #ifdef _WIN32
         if (compat_random(old,(size_t)*oldlen)) return fail_posix(EIO);
 #else
+#ifdef __APPLE__
+        /* macOS: getentropy, at most 256 bytes a call */
+        for (size_t done=0,total=(size_t)*oldlen; done<total; done+=256)
+            if (getentropy((unsigned char *)old+done,total-done<256 ? total-done : 256)) return fail_posix(errno);
+#else
         if (getrandom(old,(size_t)*oldlen,0)<0) return fail_posix(errno);
+#endif
 #endif
         return 0;
     }
@@ -422,3 +431,4 @@ static const RuntimeExport exports[]={
     {"pthread_setspecific",posix_key_set}, {"pthread_getspecific",key_get},
 };
 uintptr_t runtime_kernel_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }
+}  // extern "C"

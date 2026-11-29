@@ -7,7 +7,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
-#include "../src/runtime_kernel.c"
+#include "../src/runtime_kernel.cpp"
 
 /* Neighbours of runtime_kernel.c that the clocks never call. */
 int32_t *runtime_errno(void) { static int32_t value; return &value; }

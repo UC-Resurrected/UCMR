@@ -277,7 +277,7 @@ bool Liverpool::ServiceQueuedCommands() {
         command_depth != 0) {
         return false;
     }
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
     if (static_cast<u32>(gettid()) != gpu_tid) {
         return false;
     }
@@ -362,7 +362,7 @@ void Liverpool::ProcessLoop(std::stop_token stoken) {
     }
 #endif
     gpu_id = std::this_thread::get_id();
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
     gpu_tid = gettid();
 #endif
 

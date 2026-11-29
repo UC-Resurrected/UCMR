@@ -4,7 +4,9 @@
  *   - common dialogs complete immediately (no UI is drawn yet);
  *   - the whole package is installed (PlayGo reports every chunk local).
  * Every entry here is an explicit contract; unknown functions still stop. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "runtime.h"
 #include "gpu/gow3gpu.h"
 #include <stdio.h>
@@ -20,6 +22,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+extern "C" {
 
 /* gow3 24 Oct 2026 (GitHub #66, save profiles): the PS4 user the games play as. Their saves live
  * in <user>/savedata/<user id>/, so each launcher save profile is a user of its own
@@ -924,3 +927,4 @@ uintptr_t runtime_services_resolve(const char *name) {
     if (!strcmp(name,"k1SwgkMSOM8#libSceRemoteplay")) return (uintptr_t)remoteplay_initialize;
     return RUNTIME_LOOKUP(exports,name);
 }
+}  // extern "C"

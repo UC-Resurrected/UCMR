@@ -11,6 +11,9 @@
 #else
 #include <sys/mman.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include "../host_linux.h"
+#endif
 #endif
 
 namespace u3fix {
@@ -52,6 +55,11 @@ unsigned char *stub_page_near(const unsigned char *image, uint64_t size) {
         return pool;
     }
     return nullptr;
+#elif defined(__APPLE__)
+    // macOS has no MAP_32BIT: as on Windows, free space within +-1.5 GiB of the image (host_linux.cpp's search)
+    const uintptr_t img = reinterpret_cast<uintptr_t>(image);
+    const uintptr_t lo = img > 0x60000000u ? img - 0x60000000u : 0x10000;
+    return host_linux_alloc_between(lo, img + static_cast<uintptr_t>(size) + 0x60000000u, 0x1000, PROT_READ | PROT_WRITE);
 #else
     (void)size;
     void *p = mmap(nullptr, 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);

@@ -2,7 +2,7 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <math.h>
-#include "../src/runtime_audio.c"
+#include "../src/runtime_audio.cpp"
 
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
     (void)table; (void)count; (void)name;

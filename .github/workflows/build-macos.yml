@@ -115,7 +115,7 @@ jobs:
 
       - name: Reuse the libraries
         id: deps
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/deps
           key: deps-macos13.3-vulkan1.4.350-loader-vma3.4.0-fmt12.1.0-robinmap1.4.1-zydis4.1.1-boost1.83.0-glslang14.0.0-sdl3.4.10-opus1.5.2-xxhash0.8.3-moltenvk1.3.0
@@ -175,6 +175,14 @@ jobs:
           find "$RUNNER_TEMP/MoltenVK" -name MoltenVK_icd.json -path '*dynamic*' -exec cp {} "$HOME/deps/moltenvk/" \;
           license MoltenVK "$RUNNER_TEMP/MoltenVK/LICENSE"
           ls -l "$HOME/deps/moltenvk" "$HOME/deps/lib"
+
+      # kept at once, so a later failing step does not make the next run build them again
+      - name: Keep the libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/deps
+          key: ${{ steps.deps.outputs.cache-primary-key }}
 
       - name: Use them
         run: |
