@@ -63,7 +63,7 @@ endif()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(XXHASH REQUIRED IMPORTED_TARGET libxxhash)
 pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
-if (NOT WIN32)
+if (NOT WIN32 AND NOT APPLE)
     pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
 endif()
 find_package(miniz QUIET)
@@ -173,6 +173,9 @@ if (WIN32)
     target_compile_definitions(gow3gpu PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
     target_compile_options(gow3gpu PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/shim/gow3_win_compat.h)
     target_link_libraries(gow3gpu PUBLIC Vulkan::Vulkan ws2_32 bcrypt ntdll synchronization winmm pdh)
+elseif (APPLE)
+    # macOS: SDL3 brings the window system; Vulkan is the loader the package ships beside MoltenVK
+    target_link_libraries(gow3gpu PUBLIC Vulkan::Vulkan z m -pthread)
 else()
     # z and m: what the small static FFmpeg of tools/build_ffmpeg.sh needs in turn (harmless with shared FFmpeg)
     target_link_libraries(gow3gpu PUBLIC Vulkan::Vulkan PkgConfig::X11 z m ${CMAKE_DL_LIBS} -pthread)
@@ -230,6 +233,15 @@ if (WIN32)
     # The PS4 range (64 GiB - 1 TiB) must stay free: no high-entropy ASLR for heaps and stacks.
     # The guest main thread runs on the process stack: 16 MiB, committed (no stack probes).
     target_link_options(gow3-probe PRIVATE -Wl,--disable-high-entropy-va "SHELL:-Xlinker --stack -Xlinker 16777216,16777216")
+elseif (APPLE)
+    # macOS (x86-64; Apple silicon runs it with Rosetta 2): the Windows spellings as on Linux; the host heap stays below
+    # 1 TiB through the runtime's own malloc zone (host_macos.cpp), so the program stays position-independent; the
+    # libraries the package brings are found beside the program (@executable_path). An executable's symbols
+    # (uncharted_u3_voice) are visible to dlsym without a flag.
+    target_compile_options(gow3-probe PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:-include ${CMAKE_CURRENT_SOURCE_DIR}/../src/linux_compat.h>)
+    set_target_properties(gow3-probe PROPERTIES BUILD_RPATH "@executable_path" INSTALL_RPATH "@executable_path")
+    target_link_libraries(gow3-probe PRIVATE gow3gpu atrac9 ${OPUS_STATIC} m -pthread)
 else()
     # Linux: the Windows spellings shared C++ sources use (src/linux_compat.h); a fixed-address executable, so the
     # brk heap with the host objects handed to the guest stays below 1 TiB (probe.c main; the guest packs pointers
