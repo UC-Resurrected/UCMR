@@ -107,3 +107,32 @@ Presence and invites (this branch):
 
 Everything after a room join (party forming, custom game, matchmaking match, spawning, playing) is expected to fail
 until section 3 is done; a failure there is not a regression.
+
+## 7. First step applied: a PS3 in a PC party (branch `u2-rpcs3-party`)
+
+Goal: a PS3 accepts a PC party invite, joins, and the PC and the PS3 list each other in the party for 2 minutes; the PC
+logs what the PS3 sends. No match yet.
+
+- R6 +0 only: member data +0 is written big-endian; read big-endian, little-endian only when that alone names a known
+  room (PCs of older versions). The other fields are unchanged.
+- Peer kind (`peer_rules.h`): a datagram whose first byte is a packet kind 0..5 makes the sender a PS3; one with the
+  "U2MP" magic makes it a PC for good. The party leader also takes a player who joined its party room while it led,
+  whose link is up for 3 s without a PC transport datagram, for a PS3 (not a friend known as a PC, not during a
+  migration); a later U2MP datagram makes it a PC again.
+- L1 receive side: the transport hands every non-U2MP datagram to `on_foreign` (`net.h`); the PC logs them per kind
+  (the first 8 with a hex dump, 40 with `UNCHARTED_U2MP_PS3TRACE=1`, then a summary every 10 s) and answers a PS3
+  ping (kind 4) with a pong (kind 5, the f32 echoed). Kinds 0 and 2 are not answered yet.
+- The party leader lists a PS3 member with an active link (`session.cpp ps3_member_add`): a held transport slot, the
+  net id of that slot, in the roster and the NpId list, so every PC's party list shows it; removed when it leaves the
+  room or its link goes down. No game link (gamenet record) to it yet.
+- Signaling (the online program): a link is active only when the CONNECT_ACK to our own CONNECT comes (RPCS3's rule;
+  a CONFIRM only means "peer activated"), and game datagrams no longer keep a link alive (only signaling resets the
+  60-s timer).
+
+Test T7 (RPCS3 + PC, RPCN friends, both in the multiplayer menu): the PC invites the PS3 (Invite To Party), RPCS3
+accepts. PC log, in this order: `online: invite to <ps3> (PS3 form)`, `online: party: <ps3> joined party (member data
+48 bytes: ...)`, `online: peer <ps3>: active`, `online: peer <ps3> is a PS3 (...)`, `party: PS3 member <ps3> joined
+the party (net id N, slot S)`, then `ps3 link: kind K (...) from <ps3>, N bytes: <hex>` and `ps3 link: pong to <ps3>`.
+RPCS3: its party list shows the PC and no "Couldn't talk to the party host" after 5 s. Both still together after
+2 minutes. The PC log then answers Q2 (sizes), Q9 (`online: PS3 member data of <ps3>`) and U1 (kinds seen in the
+party menu).
