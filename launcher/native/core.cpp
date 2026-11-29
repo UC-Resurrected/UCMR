@@ -2689,7 +2689,7 @@ void ps4pkg_poll() {
     if (!g.ps4pkg.proc) return;
     read_events(g.ps4pkg, join(ps4pkg_out(), "ps4pkg.log"), "@PS4PKG ", [](const Value &ev) {
         if (!text(ev, "error").empty()) g.ps4pkg.step = "Stopped: " + text(ev, "error");
-        else if (!text(ev, "pkg").empty()) g.ps4pkg.step = "Done: " + text(ev, "pkg");
+        else if (!text(ev, "pkg").empty()) g.ps4pkg.step = "Done: " + text(ev, "pkg") + " (build the update package from it with your PKG tool)";
         else if (!text(ev, "step").empty()) g.ps4pkg.step = text(ev, "step");
     });
     if (!ps4pkg_running()) {

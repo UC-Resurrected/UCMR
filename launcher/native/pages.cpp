@@ -1964,7 +1964,7 @@ const Ps4PkgInput PS4PKG_INPUTS[] = {
      "Not chosen: the multiplayer import's PS3 folders."},
     {"ps3_elf", "Decrypted PS3 EBOOT (1.19)", "The decrypted EBOOT.elf of update 1.19.",
      "Not chosen: the multiplayer import's EBOOT."},
-    {"out", "Where the package goes", "The folder the .pkg file is written to.", "Not chosen: the multiplayer data folder."},
+    {"out", "Where the update goes", "The folder the update's project (project.gp4) is written to.", "Not chosen: the multiplayer data folder."},
 };
 
 // Crossplay: the console packages that let PS3 and PS4 players play with the PC players. The PS3 one is greyed out
@@ -1981,8 +1981,8 @@ Value crossplay_section(const State &state, const std::string &p, const std::str
     Value ps4 = button(p + "crossplay:ps4", open ? "MAKE" : "IMPORT", "primary");
     if (!open) ps4.set("locked", Value::boolean(true));
     rows.push_back(row(p + "row:crossplay_ps4", "PS4 package maker",
-                       open ? "Makes an update package (.pkg) of the collection for a jailbroken PS4 or PS5 from your own "
-                              "dumps, so PS4 and PS5 players can play with you. Install it like any update package."
+                       open ? "Makes the update of the collection for a PS4 or PS5 from your own dumps (Uncharted 3 "
+                              "multiplayer): its files and a project.gp4 that your PKG tool builds the update package from."
                             : "Makes an update package of " + game + " for a PS4 or PS5, so PS4 and PS5 players can play "
                               "with you. Coming in a later version.",
                        std::move(ps4)));
