@@ -8,7 +8,7 @@
 // mode, texture cap (only for textures a retail texture dictionary streams), env (json, PS4ACTOR_*), post. A file
 // already at its sha256 is left alone; a 'base' row
 // never replaces an existing file (a later step owns it); a 'retail' row is not built (the retail PS4 pak of that name is
-// used: an older import's converted copy is backed up and removed); other statuses need --allow-equivalent. A build whose sha256
+// used: an older import's converted copy is removed); other statuses need --allow-equivalent. A build whose sha256
 // differs from an identical / base row is reported (DIFF) and not installed. Replaced files are not backed up (an older
 // import's work/backup-actor33/ is removed). Lab rows (no Lab maps on PC) and rows hidden by a higher overlay are not built.
 // Methods, all C++: ps4actor and rename (dctools/ps4actor.cpp), anim (anim.cpp), wpnmods and convert_net (ps4mats.cpp);
