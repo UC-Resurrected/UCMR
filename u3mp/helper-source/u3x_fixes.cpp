@@ -30076,8 +30076,10 @@ extern "C" U3X_FN void u3x_net_shutdown_do(uintptr_t base, void *s) {
 }
 
 // 5.4: NetShutdown when a front-end page before NetInit is on screen
+extern "C" void u3x_startup_pending_tick(uintptr_t base, void *s);   // part 3, v7.270
 extern "C" U3X_FN void u3x_net_shutdown_tick(uintptr_t base, void *s) {
     using namespace g39_part2;
+    u3x_startup_pending_tick(base, s);   // v7.270: the sign-in wait before the connecting page (part 3)
     if (base == 0 || !u3x_mp_lan_or_online(base) || shutdown_blocked(base, s)) return;
     const uint32_t page = u3h_active_page(base);
     if (page != PAGE_ROOT_TILES && page != PAGE_ROOT_MAIN && page != PAGE_MP_CHOICE && page != PAGE_COOP_CHOICE) return;
@@ -30462,8 +30464,17 @@ extern "C" U3X_FN void u3x_begin_startup(uintptr_t base, void *s) {
 }
 
 // v7.270: 1 while Play Online waits for the sign-in before opening the connecting page (G13's failure paths then have
-// no page to go back from)
+// no page to go back from; a second Play Online press is ignored meanwhile)
 extern "C" U3X_FN int u3x_startup_page_pending(void) { return g39p3::connecting_pending; }
+
+// v7.270: the startup tick normally comes from the connecting page's own data source (hook kind 3, operation 6), so it
+// runs only while that page is drawn. While the page waits for the sign-in, the helper's every-frame event (hook kind
+// 16, through u3x_net_shutdown_tick) runs it instead: the sign-in wait shows "Signing in..." and opens the page when
+// the sign-in is no longer running; from then on the page's data source drives the startup again, as before.
+extern "C" U3X_FN void u3x_startup_pending_tick(uintptr_t base, void *s) {
+    if (!base || !s || !g39p3::connecting_pending) return;
+    u3x_startup_tick(base, s);
+}
 
 // 6.2: one step of the startup per menu frame
 extern "C" U3X_FN void u3x_startup_tick(uintptr_t base, void *s) {
@@ -43217,6 +43228,9 @@ U3X_FN void u3x_play_online(uintptr_t base, void *s) {
     using namespace g13_p1;
     const uint32_t ui_state = at<uint32_t>(base + MENU_UI_STATE);
     if (ui_state == 7 || ui_state == 8) return;   // the menu is changing pages
+    // v7.270: Play Online is already starting and waits for the sign-in before its connecting page (G39): a second
+    // press changes nothing (the startup would refuse it and the profile page would open)
+    if (u3x_startup_page_pending()) return;
     if (u3h_onb_shell_route(base)) return;
 
     const int settings = u3h_online_config(s);

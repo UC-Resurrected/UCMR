@@ -479,6 +479,10 @@ startup phase is 1; or it is 2; or the match state (image offset 0x17d1868) is 2
 `u3x_signin_popup_due()` (G13) answers non-zero, else 0. With page-pending = 1, step 5 is left out: the
 "Signing in..." popup (0x64b1c3be) comes first, over the page Play Online came from, and 6.3 opens the connecting
 page. `u3x_startup_page_pending()` answers page-pending. Switch U3MP_SIGNIN_FIRST=0 (eb[3] bit 8): never pending.
+The startup tick (6.2) normally comes from hook kind 3, the connecting page's own data source, so it runs only while
+that page is drawn; while page-pending is 1, `u3x_startup_pending_tick(base, s)` runs it instead from the every-frame
+hook kind 16 (first thing in `u3x_net_shutdown_tick`, 5.4). G13 `u3x_play_online` ignores a Play Online press while
+page-pending is 1 (the startup would refuse it and open the profile page; owner test of the first v7.270 build).
 
 ### 6.2 `u3x_startup_tick(base, s)`
 
