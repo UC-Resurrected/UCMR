@@ -1532,7 +1532,7 @@ bool start_transport() {
     transport.on_message = on_transport_message;
     transport.admit = admit_peer;
     transport.on_foreign = [](const net::Address &from, const uint8_t *data, size_t size) {
-        if (online::active()) online::on_foreign(transport, from, data, size);   // PS3 peers (online link only)
+        if (online::active()) online::on_foreign(from, data, size);   // PS3 peers (online link only)
     };
     transport.on_timeout = [](uint8_t slot) {   // PS3 NpNetUpdate's silent-peer drop (spec parity-e-flow2.md 2.2)
         const char *name = slot < kSlots && members[slot].used ? members[slot].name.c_str() : "?";
@@ -3144,6 +3144,52 @@ void online_reopen(net::Link *link, const net::Address *owner) {
     }
     sent_mode = -1;
     active = true;
+}
+
+// A party whose room owner is a PS3 (crossplay-ps3.md, stretch 1b): there is no PC host to say Hello to, so the
+// transport stays closed (the online layer reads the link itself) and the party list comes from the room members
+// (ps3_party_roster). We are a member, never the host.
+void online_ps3_party() {
+    for (int s = 0; s < kSlots; ++s) gamenet::detach(uint8_t(s));
+    close_transport();
+    clear_members();
+    npids.clear();
+    kicked = host_lost = false;
+    host_id = 1;
+    rehost_pending = false;
+    hosting = false;
+    my_id = 0;
+    roster_synced = false;
+    set_session(kPartySession, kCtx, 0xfff, 1);
+    publish(kPartySession);
+    sent_mode = -1;
+    active = true;
+    log("online: transport switch: the party owner is a PS3: no PC transport, the party is listed from the room");
+}
+
+void ps3_party_roster(const std::vector<std::pair<std::string, std::string>> &players) {
+    if (!active || hosting) return;
+    for (Member &m : members) m = Member();
+    npids.clear();
+    my_id = 0;
+    const std::string me = online::my_npid_text();
+    for (size_t i = 0; i < players.size() && i < size_t(kSlots); ++i) {
+        Member &m = members[i];
+        const std::string &npid = players[i].first;
+        m = Member{true, slot_net_id(int(i)), cut(players[i].second.empty() ? npid : players[i].second, 31), "", "", 0, 0};
+        if (!me.empty() && npid == me) {
+            my_id = m.net_id;
+            m.name = my_name;
+            m.rank = uint8_t(local_rank());
+            m.team = uint8_t(local_team());
+        }
+        npids[m.net_id] = npid;
+    }
+    roster_synced = my_id != 0;
+    set_session(kPartySession, kCtx, my_id ? my_id : 0xfff, host_id);
+    refresh_sessions();
+    log("party: the PS3-led party lists %zu member(s) from the room (owner %s), our net id %u", players.size(),
+        players.empty() ? "?" : players[0].first.c_str(), my_id);
 }
 
 void online_match_member_joined() {

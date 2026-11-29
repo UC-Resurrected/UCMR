@@ -1,9 +1,11 @@
 // u2mp peer rules: small, game-free rules about the links to other players (spec parity-i-connection.md I4, I5),
 // kept here so tests/test_u2mp_peer_rules.cpp can check them without the game.
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "u2_online_abi.h"
 
@@ -99,5 +101,27 @@ struct PeerKind {
         return true;
     }
 };
+
+// ---- a party room owned by a PS3 (crossplay-ps3.md, stretch 1b) ----------------------------------------------
+// The owner is taken for a PS3 when its datagrams or its presence (the PS3 block without a PC's join hint) say so,
+// never when a PC transport datagram ever came from it.
+inline bool owner_is_ps3(const PeerKind &k, bool presence_ps3) { return !k.pc && (k.ps3 || presence_ps3); }
+
+// A PS3-led party is left after `limit` seconds when the owner's link never came up, or when the owner was taken for a
+// PS3 only by silence (not by presence) and still sent no PS3 packet: then it was a PC that turned us away.
+inline bool ps3_owner_unreachable(double since, double now, double limit, bool link_was_up, bool ps3_packet,
+                                  bool presence_ps3) {
+    return now - since > limit && (!link_was_up || (!ps3_packet && !presence_ps3));
+}
+
+// The order of a PS3-led party's list: the owner first (the host, net id 1), then the other room members by member id.
+// Every PC of the party lists it the same way.
+inline std::vector<uint16_t> party_order(uint16_t owner, std::vector<uint16_t> ids) {
+    std::vector<uint16_t> out{owner};
+    std::sort(ids.begin(), ids.end());
+    for (uint16_t id : ids)
+        if (id != owner && (out.size() < 2 || out.back() != id)) out.push_back(id);
+    return out;
+}
 
 }  // namespace u2mp::peer_rules

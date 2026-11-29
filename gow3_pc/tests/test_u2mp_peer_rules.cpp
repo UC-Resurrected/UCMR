@@ -138,6 +138,26 @@ int main() {
     for (int i = 0; i < 20; ++i) dumps += wide.note(0, 10, 0.0, c) == Trace::Dump;
     check(dumps == 8, "8 dumps per kind by default");
 
+    // A party room owned by a PS3 (stretch 1b): who counts as a PS3 owner, when its party is left, the list order.
+    using u2mp::peer_rules::owner_is_ps3;
+    using u2mp::peer_rules::party_order;
+    using u2mp::peer_rules::ps3_owner_unreachable;
+    check(!owner_is_ps3(PeerKind{}, false), "an unknown owner is no PS3");
+    check(owner_is_ps3(PeerKind{}, true), "PS3 presence: a PS3 owner");
+    check(owner_is_ps3(ps3, false), "PS3 datagrams: a PS3 owner");
+    check(!owner_is_ps3(pc, true), "a PC (U2MP heard) is never a PS3 owner, whatever its presence");
+    check(!owner_is_ps3(quiet, false), "nor one that was a PS3 by silence and then sent U2MP");
+    check(!ps3_owner_unreachable(0, 20.0, 20.0, false, false, false), "the limit itself: not yet");
+    check(ps3_owner_unreachable(0, 20.1, 20.0, false, false, true), "no link in 20 s: left, even with PS3 presence");
+    check(!ps3_owner_unreachable(0, 60.0, 20.0, true, true, false), "link up and PS3 packets: stays");
+    check(!ps3_owner_unreachable(0, 60.0, 20.0, true, false, true), "link up, PS3 presence, no packets yet: stays");
+    check(ps3_owner_unreachable(0, 20.1, 20.0, true, false, false),
+          "a silent owner taken for a PS3 by silence alone: left after the limit (a PC that turned us away)");
+    check((party_order(5, {7, 5, 2, 9}) == std::vector<uint16_t>{5, 2, 7, 9}), "owner first, then by member id");
+    check((party_order(1, {1}) == std::vector<uint16_t>{1}), "the owner alone");
+    check((party_order(3, {4, 4, 3}) == std::vector<uint16_t>{3, 4}), "no member twice");
+    check((party_order(2, {}) == std::vector<uint16_t>{2}), "an owner not yet in the member list still comes first");
+
     if (failures) return 1;
     std::printf("u2mp peer rules: all tests passed\n");
     return 0;
