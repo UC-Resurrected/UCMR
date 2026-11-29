@@ -37,8 +37,7 @@ template <typename Call> std::string text(Call call, int &status) {
 
 int main(int argc, char **argv) {
     if (argc != 4 && !(argc == 5 && std::string(argv[4]) == "read-only")) {
-        std::fprintf(stderr, "usage: update_smoke <libuncharted_native.so> <installed version> <release version> [read-only]
-");
+        std::fprintf(stderr, "usage: update_smoke <libuncharted_native.so> <installed version> <release version> [read-only]\n");
         return 2;
     }
     void *lib = port::load_library(port::path_utf8(argv[1]));
