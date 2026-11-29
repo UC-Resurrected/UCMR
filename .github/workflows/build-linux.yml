@@ -392,7 +392,9 @@ jobs:
           trap 'pkill -f UCMRLauncher || true' EXIT
           "clang++-$LLVM_VERSION" -std=c++17 -O2 -Wall -Ilauncher/native launcher/native/appimage_smoke.cpp -o "$t/appimage_smoke" -ldl
           lib=$PWD/dist/UCMR_linux/launcher/native/libuncharted_native.so
-          fail() { grep FAIL "$1" | while IFS= read -r l; do echo "::error title=AppImage install::$l"; done; ! grep -q FAIL "$1"; }
+          fail() {   # each FAIL line of a smoke test as an error; fails the step when there is one
+            if grep -q FAIL "$1"; then grep FAIL "$1" | while IFS= read -r l; do echo "::error title=AppImage install::$l"; done; return 1; fi
+          }
           # installing: from the download folder to ~/Applications, started from there
           h=$t/home1 && mkdir -p "$h/Downloads" "$h/.local/share/UCMR" && cp dist/UCMR_linux.AppImage "$h/Downloads/"
           HOME=$h XDG_DATA_HOME= APPIMAGE=$h/Downloads/UCMR_linux.AppImage UNCHARTED_DATA_ROOT=$h/.local/share/UCMR \
