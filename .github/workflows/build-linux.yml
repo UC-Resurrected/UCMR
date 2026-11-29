@@ -303,28 +303,28 @@ jobs:
             setup: >-
               apt-get update -q && apt-get install -y -q --no-install-recommends libgl1 libegl1 libglx-mesa0
               libegl-mesa0 libgl1-mesa-dri libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libfontconfig1 libfreetype6
-              libglib2.0-0 libdbus-1-3
+              libglib2.0-0 libdbus-1-3 libvulkan1
           - image: ubuntu:22.04
             setup: >-
               apt-get update -q && apt-get install -y -q --no-install-recommends libgl1 libegl1 libglx-mesa0
               libegl-mesa0 libgl1-mesa-dri libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libfontconfig1 libfreetype6
-              libglib2.0-0 libdbus-1-3
+              libglib2.0-0 libdbus-1-3 libvulkan1
           - image: ubuntu:24.04
             setup: >-
               apt-get update -q && apt-get install -y -q --no-install-recommends libgl1 libegl1 libglx-mesa0
               libegl-mesa0 libgl1-mesa-dri libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libfontconfig1 libfreetype6
-              libglib2.0-0t64 libdbus-1-3
+              libglib2.0-0t64 libdbus-1-3 libvulkan1
           - image: fedora:latest
             setup: >-
               dnf -y -q install --setopt=install_weak_deps=False mesa-libGL mesa-libEGL mesa-dri-drivers libX11
-              libX11-xcb libxcb libxkbcommon fontconfig freetype glib2 dbus-libs
+              libX11-xcb libxcb libxkbcommon fontconfig freetype glib2 dbus-libs vulkan-loader
           - image: archlinux:latest
             setup: >-
-              pacman -Sy --noconfirm --needed mesa libglvnd libx11 libxcb libxkbcommon fontconfig freetype2 glib2 dbus
+              pacman -Sy --noconfirm --needed mesa libglvnd libx11 libxcb libxkbcommon fontconfig freetype2 glib2 dbus vulkan-icd-loader
           - image: opensuse/tumbleweed
             setup: >-
               zypper -n -q in --no-recommends Mesa-libGL1 Mesa-libEGL1 Mesa-dri libX11-6 libX11-xcb1 libxcb1
-              libxkbcommon0 fontconfig libfreetype6 libglib-2_0-0 libdbus-1-3
+              libxkbcommon0 fontconfig libfreetype6 libglib-2_0-0 libdbus-1-3 libvulkan1
     steps:
       - name: The package
         uses: actions/download-artifact@v4
@@ -341,11 +341,16 @@ jobs:
           docker run --rm -v "$PWD/pkg:/pkg" -e SETUP "$IMAGE" sh -c '
             eval "$SETUP" > /tmp/setup.log 2>&1 || { cat /tmp/setup.log; exit 1; }
             echo "libOpenGL.so.0 on this system: $(ldconfig -p 2>/dev/null | grep -c "libOpenGL\.so\.0 ")"
-            cd /pkg/UCMR_linux && QT_QPA_PLATFORM=offscreen timeout 120 ./UCMR_Launcher --self-check' > selfcheck.log 2>&1 ||
+            cd /pkg/UCMR_linux && QT_QPA_PLATFORM=offscreen timeout 120 ./UCMR_Launcher --self-check || exit 1
+            # the game runtime starts here too (its usage, no game): its C library and its libraries are found
+            echo "== game runtime"
+            ./gow3_pc/out/gow3-probe > /tmp/probe.log 2>&1; s=$?; cat /tmp/probe.log
+            case "$(cat /tmp/probe.log)" in *Usage:*) [ "$s" = 1 ] || exit 3 ;; *) exit 3 ;; esac' > selfcheck.log 2>&1 ||
             { cat selfcheck.log; echo "::error title=$IMAGE::$(tail -n 3 selfcheck.log | tr '\n' ' ')"; exit 1; }
           cat selfcheck.log
           grep -q 'self-check: window and launcher core ready' selfcheck.log ||
             { echo "::error title=$IMAGE::the launcher's self-check did not finish"; exit 1; }
+          grep -q '^Usage: ' selfcheck.log || { echo "::error title=$IMAGE::the game runtime did not start"; exit 1; }
 
   # The game runtime (gow3_pc/build.sh: gow3-probe with the GPU library and every C++ subsystem, the same CMake
   # target as Windows) and the unit tests that need no game (gow3_pc/tests/run_unit_tests.sh), with lavapipe as a
