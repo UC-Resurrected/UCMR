@@ -36,8 +36,9 @@ template <typename Call> std::string text(Call call, int &status) {
 }  // namespace
 
 int main(int argc, char **argv) {
-    if (argc != 4) {
-        std::fprintf(stderr, "usage: update_smoke <libuncharted_native.so> <installed version> <release version>\n");
+    if (argc != 4 && !(argc == 5 && std::string(argv[4]) == "read-only")) {
+        std::fprintf(stderr, "usage: update_smoke <libuncharted_native.so> <installed version> <release version> [read-only]
+");
         return 2;
     }
     void *lib = port::load_library(port::path_utf8(argv[1]));
@@ -72,6 +73,14 @@ int main(int argc, char **argv) {
     if (status != 0) return failed;
 
     const std::string staged = text([&](char *o, int c) { return stage(archive.c_str(), data.c_str(), argv[3], o, c); }, status);
+    if (argc == 5) {   // the AppImage's folder can't be written to: no update, the download kept where the player sees it
+        check(status != 0, "a folder that can't be written to stops the update", staged);
+        const std::string kept = data + "/UCMR_linux-" + argv[3] + ".AppImage";
+        std::error_code ec;
+        check(std::filesystem::is_regular_file(port::path_utf8(kept), ec) && staged.find(kept) != std::string::npos,
+              "the download is kept in the data folder and named in the message", kept);
+        return failed;
+    }
     check(status == 0, "its VERSION is the release's", staged);
     if (status != 0) return failed;
 

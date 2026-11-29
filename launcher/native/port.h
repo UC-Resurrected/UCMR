@@ -341,15 +341,24 @@ inline bool env(const char *name, std::string &out) {
 }
 
 // The folder the launcher and the programs it starts write to (settings, analysis/, the default import folders, the
-// update's download): UNCHARTED_DATA_ROOT when set, else the launcher's own folder `root`. The Linux AppImage sets it
-// (its own folder is a read-only image); every other package keeps everything in the launcher's folder.
+// update's download): on Linux UNCHARTED_DATA_ROOT when it is an absolute path, else the launcher's own folder `root`.
+// Only the AppImage's start script sets it (its own folder is a read-only image); every other package, and Windows
+// always (a value from a Linux session under Wine is no Windows path), keeps everything in the launcher's folder.
 inline std::string data_root(const std::string &root) {
+#ifdef _WIN32
+    return root;
+#else
     std::string data;
-    return env("UNCHARTED_DATA_ROOT", data) && !data.empty() ? data : root;
+    return env("UNCHARTED_DATA_ROOT", data) && !data.empty() && data[0] == '/' ? data : root;
+#endif
 }
 inline std::wstring data_root(const std::wstring &root) {
+#ifdef _WIN32
+    return root;
+#else
     std::string data;
-    return env("UNCHARTED_DATA_ROOT", data) && !data.empty() ? wide(data) : root;
+    return env("UNCHARTED_DATA_ROOT", data) && !data.empty() && data[0] == '/' ? wide(data) : root;
+#endif
 }
 
 // ------------------------------------------------------------------------------------------------ the program and its libraries

@@ -353,6 +353,13 @@ jobs:
           trap 'kill $server 2>/dev/null; pkill -f UCMRLauncher || true' EXIT
           cp dist/UCMR_linux.AppImage "$t/UCMR_linux.AppImage"   # the AppImage that "runs"
           "clang++-$LLVM_VERSION" -std=c++17 -O2 -Wall -Ilauncher/native launcher/native/update_smoke.cpp -o "$t/update_smoke" -ldl
+          # an AppImage in a folder the player can't write to: the update stops and keeps the download in the data folder
+          mkdir -p "$t/read-only" "$t/data-ro" && cp dist/UCMR_linux.AppImage "$t/read-only/" && chmod 555 "$t/read-only"
+          APPIMAGE=$t/read-only/UCMR_linux.AppImage UNCHARTED_DATA_ROOT=$t/data-ro UNCHARTED_UPDATE_API=http://127.0.0.1:8765/releases.json \
+            "$t/update_smoke" dist/UCMR_linux/launcher/native/libuncharted_native.so "$(tr -d '[:space:]' < tools/VERSION)" 99.0.0 \
+            read-only | tee update-ro.log
+          chmod 755 "$t/read-only"
+          ! grep -q FAIL update-ro.log || { grep FAIL update-ro.log | while IFS= read -r l; do echo "::error title=AppImage update::$l"; done; exit 1; }
           APPIMAGE=$t/UCMR_linux.AppImage UNCHARTED_DATA_ROOT=$t/data UNCHARTED_UPDATE_API=http://127.0.0.1:8765/releases.json \
             QT_QPA_PLATFORM=offscreen "$t/update_smoke" dist/UCMR_linux/launcher/native/libuncharted_native.so \
             "$(tr -d '[:space:]' < tools/VERSION)" 99.0.0 | tee update.log

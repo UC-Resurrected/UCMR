@@ -271,7 +271,11 @@ Value open_logs(const Request &q) {
         }
     }
 #endif
+#ifdef _WIN32
     open_folder(best.empty() ? q.data_root + "\\analysis" : parent_of(best));
+#else
+    open_folder(best.empty() ? q.data_root + "/analysis" : parent_of(best));
+#endif
     return done();
 }
 
@@ -312,7 +316,7 @@ Value game_folder_change(const Request &q, const std::string &folder) {
 Value choose_game_dir(const Request &q) {
     if (q.step == 0)
         return file_dialog("directory", "Pick the game folder (it contains eboot.bin and sce_sys)",
-                           exists(q.game_dir) ? q.game_dir : q.root, 1);
+                           exists(q.game_dir) ? q.game_dir : q.data_root, 1);
     if (q.step == 1) {
         const std::string folder = answered_path(q);
         if (folder.empty()) return with(done(), "result", Value::boolean(false));

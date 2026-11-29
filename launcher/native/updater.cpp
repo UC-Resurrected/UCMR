@@ -76,15 +76,23 @@ const char *const APPIMAGE_ASSET = "UCMR_linux.AppImage";
 const char *asset_name() { return ASSET; }
 const char *old_asset_name() { return OLD_ASSET; }
 #else
-// The AppImage the launcher runs from: $APPIMAGE (set by the AppImage's runtime) when the AppImage's start script gave
-// the launcher a data folder of its own (UNCHARTED_DATA_ROOT, tools/linux_starter); else "" (the tarball's folder)
+// The AppImage the launcher runs from: $APPIMAGE (set by the AppImage's runtime; the file itself when it is reached
+// through a link) when the AppImage's start script gave the launcher a data folder of its own (UNCHARTED_DATA_ROOT,
+// tools/linux_starter); else "" (the tarball's folder)
 std::string running_appimage() {
     std::string image, data;
     std::error_code ec;
     if (!port::env("APPIMAGE", image) || image.empty() || image[0] != '/' || !port::env("UNCHARTED_DATA_ROOT", data) ||
-        data.empty() || !std::filesystem::is_regular_file(port::path_utf8(image), ec))
+        data.empty() || data[0] != '/' || !std::filesystem::is_regular_file(port::path_utf8(image), ec))
         return "";
-    return image;
+    const std::filesystem::path real = std::filesystem::canonical(port::path_utf8(image), ec);
+    return ec ? image : real.string();
+}
+
+// where the new AppImage waits beside the running one until it replaces it (stage_appimage, install_appimage)
+std::filesystem::path appimage_part(const std::string &image) {
+    const std::filesystem::path target = port::path_utf8(image);
+    return target.parent_path() / ("." + target.filename().string() + ".part");
 }
 const char *asset_name() { return running_appimage().empty() ? ASSET : APPIMAGE_ASSET; }
 const char *old_asset_name() { return asset_name(); }   // an AppImage never takes the tarball
@@ -935,6 +943,7 @@ namespace fs = std::filesystem;
 void cleanup(const std::wstring &root) {   // links go, their targets are not entered (std::filesystem::remove_all)
     std::error_code ignored;
     fs::remove_all(port::path(join(root, L"update")), ignored);
+    if (const std::string image = running_appimage(); !image.empty()) fs::remove(appimage_part(image), ignored);
 }
 
 // The gzip stream of the download, read through zlib a piece at a time (the package is far too big to inflate in
@@ -1110,50 +1119,69 @@ void untar(Gunzip &gz, const fs::path &into) {
     }
 }
 
-// The downloaded AppImage (its SHA-256 is the release's already), made executable; its VERSION, which the AppImage's own
-// runtime takes out (--appimage-extract, no FUSE needed) into update/check, must be the release's. Returns its path.
+// The downloaded AppImage (its SHA-256 is the release's already), moved beside the running one (appimage_part: on its
+// file system, which runs programs, so the swap is one rename) and made executable; its VERSION, which the AppImage's
+// own runtime takes out (--appimage-extract, no FUSE needed) into update/check, must be the release's. Returns the
+// staged file. When the running AppImage's folder can't be written to, the download is kept in the data folder (out of
+// update/, which the next start clears) and the player is told where it is.
 std::wstring stage_appimage(const std::wstring &file, const std::wstring &data, const std::vector<long long> &version) {
-    const fs::path image = port::path(file), check = port::path(join(data, L"update")) / "check";
+    const std::string image = running_appimage();
+    const fs::path download = port::path(file), part = appimage_part(image),
+                   check = port::path(join(data, L"update")) / "check";
     std::error_code ec;
-    fs::permissions(image, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read |
-                               fs::perms::others_exec, fs::perm_options::replace, ec);
-    if (ec) throw UpdateError{os_error(ec.value()) + ": '" + image.string() + "'"};
+    fs::remove(part, ec);
+    fs::rename(download, part, ec);
+    if (ec) {   // another file system: a copy
+        ec.clear();
+        if (fs::copy_file(download, part, fs::copy_options::overwrite_existing, ec)) fs::remove(download, ec);
+    }
+    if (ec) {
+        const std::string why = os_error(ec.value());
+        fs::remove(part, ec);
+        const fs::path kept = port::path(data) / ("UCMR_linux-" + version_text(version) + ".AppImage");
+        fs::rename(download, kept, ec);
+        throw UpdateError{why + ": '" + part.parent_path().string() + "'\n\nThe new version is downloaded (" +
+                          (ec ? download : kept).string() + "). Put it in place of " + image + " yourself, or move the "
+                          "AppImage to a folder you can write to."};
+    }
+    fs::permissions(part, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read |
+                              fs::perms::others_exec, fs::perm_options::replace, ec);
     fs::remove_all(check, ec);
     fs::create_directories(check, ec);
     if (ec) throw UpdateError{os_error(ec.value()) + ": '" + check.string() + "'"};
     port::Spawn s;
-    s.argv = {image.string(), "--appimage-extract", "VERSION"};
+    s.argv = {part.string(), "--appimage-extract", "VERSION"};
     s.cwd = check.string();
     s.out = port::Spawn::null;
     port::Child child;
     std::string error;
-    if (!port::spawn(s, child, error)) throw UpdateError{"The new AppImage doesn't start: " + error};
+    if (!port::spawn(s, child, error)) {
+        fs::remove(part, ec);
+        throw UpdateError{"The new AppImage doesn't start: " + error};
+    }
     if (port::wait(child, 120000) < 0 && !child.done) port::kill(child);
     const std::wstring extracted = port::wide((check / "squashfs-root").string());
     const bool same = child.done && child.code == 0 && installed_version(extracted) == version;
     fs::remove_all(check, ec);
-    if (!same) throw UpdateError{"The downloaded AppImage doesn't hold the release's version."};
-    return file;
+    if (!same) {
+        fs::remove(part, ec);
+        throw UpdateError{"The downloaded AppImage doesn't hold the release's version."};
+    }
+    return port::wide(part.string());
 }
 
-// Puts the new AppImage in place of the running one (a copy beside it, renamed over it: the running launcher keeps the
-// old file it has open) and starts it once this launcher has ended. A folder the player can't write to stops it.
+// Puts the staged AppImage (beside the running one) in its place with one rename (the running launcher keeps the old
+// file it has open) and starts it once this launcher has ended.
 void install_appimage(const std::string &image, const std::wstring &staged) {
-    const fs::path target = port::path_utf8(image), from = port::path(staged);
-    fs::path part = target.parent_path() / ("." + target.filename().string() + ".part");
-    std::error_code ec;
-    fs::remove(part, ec);
-    fs::copy_file(from, part, fs::copy_options::overwrite_existing, ec);
-    if (!ec)
-        fs::permissions(part, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read |
-                                  fs::perms::others_exec, fs::perm_options::replace, ec);
-    if (ec || !port::replace(part, target)) {
-        const std::string why = ec ? os_error(ec.value()) : os_error(errno);
-        fs::remove(part, ec);
-        throw UpdateError{why + ": '" + image + "'\n\nThe new version is downloaded (" + from.string() + "). Put it in "
-                          "place of " + image + " yourself, or move the AppImage to a folder you can write to."};
+    const fs::path target = port::path_utf8(image), part = port::path(staged);
+    if (!port::replace(part, target)) {
+        const std::string why = os_error(errno);
+        std::error_code ec;   // kept under a name the player sees, which the next start's cleanup leaves alone
+        const fs::path kept = target.parent_path() / "UCMR_linux-new.AppImage";
+        fs::rename(part, kept, ec);
+        throw UpdateError{why + ": '" + image + "'\n\nThe new version is downloaded (" + (ec ? part : kept).string() +
+                          "). Put it in place of " + image + " yourself."};
     }
-    fs::remove(from, ec);
     // the new AppImage once this process is gone; the old image's library folders leave its library path
     std::string appdir, paths, kept;
     port::env("APPDIR", appdir);

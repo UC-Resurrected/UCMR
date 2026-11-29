@@ -96,8 +96,14 @@ void Backend::start()
         emit readyChanged();
         return;
     }
-    // where the launcher writes: its own folder, or UNCHARTED_DATA_ROOT (the AppImage; launcher/native/port.h data_root)
-    const QString data = qEnvironmentVariable("UNCHARTED_DATA_ROOT").isEmpty() ? root : qEnvironmentVariable("UNCHARTED_DATA_ROOT");
+    // where the launcher writes: its own folder, or on Linux an absolute UNCHARTED_DATA_ROOT (the AppImage), as the
+    // core decides (launcher/native/port.h data_root)
+    QString data = root;
+#ifndef _WIN32
+    const QString given = qEnvironmentVariable("UNCHARTED_DATA_ROOT");
+    if (given.startsWith(QLatin1Char('/')))
+        data = given;
+#endif
     QDir(data).mkpath("analysis/uncharted-user");
     // The launcher is portable (GitHub #66): Qt's compiled-QML cache goes into the launcher's folder, not into
     // %LOCALAPPDATA%\Uncharted Launcher\Uncharted Launcher, and the cache earlier versions left there is removed (Qt
