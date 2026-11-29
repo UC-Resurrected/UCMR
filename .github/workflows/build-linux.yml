@@ -385,7 +385,8 @@ jobs:
           dep fmtlib/fmt 12.1.0 -DFMT_DOC=OFF -DFMT_TEST=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
           license fmt "$RUNNER_TEMP/dep-fmt/LICENSE"
           dep zyantific/zydis v4.1.1 -DZYDIS_BUILD_SHARED_LIB=OFF -DZYDIS_BUILD_TOOLS=OFF -DZYDIS_BUILD_EXAMPLES=OFF \
-            -DZYDIS_BUILD_DOXYGEN=OFF -DZYDIS_BUILD_MAN=OFF -DZYAN_SYSTEM_ZYCORE=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+            -DZYDIS_BUILD_DOXYGEN=OFF -DZYDIS_BUILD_MAN=OFF -DZYAN_SYSTEM_ZYCORE=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_C_FLAGS="-I$HOME/deps/include"   # 4.1.1 links a plain "Zycore" (no include path from the package)
           license Zydis "$RUNNER_TEMP/dep-zydis/LICENSE"
           license Zycore "$RUNNER_TEMP/dep-zydis/dependencies/zycore/LICENSE"
           dep KhronosGroup/glslang 14.0.0 -DENABLE_OPT=OFF -DGLSLANG_TESTS=OFF -DENABLE_GLSLANG_BINARIES=ON
@@ -408,6 +409,7 @@ jobs:
           echo "CMAKE_PREFIX_PATH=$HOME/deps" >> "$GITHUB_ENV"
           echo "BOOST_ROOT=$HOME/deps" >> "$GITHUB_ENV"
           echo "DEPS_PREFIX=$HOME/deps" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$HOME/deps/lib" >> "$GITHUB_ENV"   # Zydis's plain "Zycore" link
           echo "$HOME/deps/bin" >> "$GITHUB_PATH"
 
       - name: Build the runtime
