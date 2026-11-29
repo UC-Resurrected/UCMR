@@ -447,6 +447,8 @@ shows at once instead of after the "still coming" wait. In 9 and in the v7.254 "
 back page is shown only when G39's `u3x_startup_page_pending()` is 0 (with the connecting page not opened yet the
 player is still on that page). New: `int u3x_signin_popup_due(void)`: 1 when the switch is on, `u3h_onb_mode_get()` is
 1, matchmaking is on (eb[0] bit 4), `u3h_rc_signing_in()` is non-zero and ea[151] (the sub-38 popup stub) is non-zero.
+Item 5 (profile sync hold) writes step 0 instead of 8 + min(E′ / 900, 10) unless U3MP_CONNECT_WORK=0 (eb[3] bit 9):
+PS3 shows its server contact before NetInit at step 0; 8..18 are the live-data level list (G39 6.3 stages).
 
 ### 4.4 `u3x_online_netinit(base, s)`
 
