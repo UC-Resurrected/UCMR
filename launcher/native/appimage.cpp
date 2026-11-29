@@ -1,8 +1,8 @@
 // appimage.cpp - the AppImage (tools/package_appimage.sh) installing itself, Linux only. At its first start from a
 // download folder the launcher offers two things (core.cpp appimage_questions):
 //   - taking over a tar.gz install of the launcher that is already there (the folder its menu entry starts): the
-//     AppImage's data folder becomes a link to that folder, so its imports, games and settings are used as they are
-//     (nothing is copied, no path in them changes);
+//     AppImage uses that folder as its data folder from then on, so its imports, games and settings are used as they
+//     are (nothing is copied or deleted, no path in them changes);
 //   - installing: the AppImage moves to ~/Applications/UCMR_linux.AppImage (where AppImage tools look for them) and
 //     starts from there, so its menu entry (shortcuts.cpp menu_entry, which follows $APPIMAGE) doesn't depend on the
 //     download folder. Asked once (<user>/appimage-install.txt).
@@ -15,7 +15,6 @@
 #include "port.h"
 
 #include <cerrno>
-#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -61,6 +60,7 @@ bool restart(const std::string &image, std::string &error) {
         if (v.compare(0, 16, "LD_LIBRARY_PATH=") != 0) s.env.push_back(v);
     }
     if (!kept.empty()) s.env.push_back("LD_LIBRARY_PATH=" + kept);
+    s.cwd = "/";   // not the data folder it was started in
     s.out = port::Spawn::null;
     s.own_group = true;
     port::Child child;
@@ -138,10 +138,10 @@ std::string entry_value(const std::string &v) {
 
 // A tar.gz install of the launcher whose data this AppImage can use: the folder the launcher's menu entry starts in
 // (Path=), when it holds the package's start script and a launcher.json, and only while the AppImage's data folder
-// is new (no launcher.json in it yet, and not a link already). "" otherwise.
+// is new (no launcher.json in it yet). "" otherwise.
 fs::path other_install(const fs::path &data) {
     std::error_code ec;
-    if (fs::exists(data / "launcher.json", ec) || fs::is_symlink(data, ec)) return {};
+    if (fs::exists(data / "launcher.json", ec)) return {};
     const fs::path dh = data_home();
     std::string text;
     if (dh.empty() || !read_file(dh / "applications" / "UCMR_Launcher.desktop", text)) return {};
@@ -159,6 +159,7 @@ fs::path other_install(const fs::path &data) {
 }
 
 const char *const ASKED = "appimage-install.txt";
+const char *const USES = "uses-install.txt";   // in the data folder: the tar.gz install used instead (takeover)
 
 Value offer(const fs::path &data, const fs::path &user) {
     Value out = Value::object();
@@ -172,6 +173,9 @@ Value offer(const fs::path &data, const fs::path &user) {
     if (!fs::exists(user / ASKED, ec) && !target.empty() && offer_install(port::path_utf8(image))) {
         out.set("install", Value::text(target.string()));
         out.set("replaces", Value::boolean(fs::exists(target, ec)));
+        // a folder UCMR_data beside it keeps the installed one's data (tools/linux_starter)
+        const fs::path portable = target.parent_path() / "UCMR_data";
+        out.set("data", Value::text(fs::is_directory(portable, ec) ? portable.string() : data.string()));
     }
     return out;
 }
@@ -196,20 +200,21 @@ std::string install(const fs::path &user) {
     std::error_code ec;
     fs::create_directories(target.parent_path(), ec);
     if (ec) return error_text(ec, target.parent_path());
-    if (fs::equivalent(image, target, ec)) return "";
-    ec.clear();
-    fs::rename(image, target, ec);   // the running launcher keeps the file it has open
-    if (ec) {
-        const fs::path part = target.parent_path() / ("." + target.filename().string() + ".part");
+    if (!fs::equivalent(image, target, ec)) {   // else ~/Applications holds a link to it already: started from there
         ec.clear();
-        fs::copy_file(image, part, fs::copy_options::overwrite_existing, ec);
-        if (!ec) fs::rename(part, target, ec);
+        fs::rename(image, target, ec);   // the running launcher keeps the file it has open
         if (ec) {
-            const std::string why = error_text(ec, target);
-            fs::remove(part, ec);
-            return why;
+            const fs::path part = target.parent_path() / ("." + target.filename().string() + ".part");
+            ec.clear();
+            fs::copy_file(image, part, fs::copy_options::overwrite_existing, ec);
+            if (!ec) fs::rename(part, target, ec);
+            if (ec) {
+                const std::string why = error_text(ec, target);
+                fs::remove(part, ec);
+                return why;
+            }
+            fs::remove(image, ec);   // a download folder the player can't write to keeps its copy
         }
-        fs::remove(image, ec);   // a download folder the player can't write to keeps its copy
     }
     fs::permissions(target, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read |
                                 fs::perms::others_exec, fs::perm_options::replace, ec);
@@ -219,55 +224,29 @@ std::string install(const fs::path &user) {
     return "";
 }
 
-// What a new data folder holds after the first start at most (settings, the QML cache, logs): a bigger one has the
-// player's own files and is never removed.
-const uintmax_t NEW_DATA_MAX = 64u << 20;
-
-// Whether the data folder can become a link to the tar.gz install `folder` (the one the offer named): "" yes, else
-// why not. The first start has written its settings into the data folder by now, so other_install no longer applies.
-std::string can_take_over(const fs::path &data, const fs::path &folder) {
+// The tar.gz install `folder` becomes this AppImage's data folder from its next start: the start script reads its
+// path from <data>/uses-install.txt (tools/linux_starter) and uses it while it holds a launcher.json. The data folder
+// itself stays as it is and nothing is deleted, so what still runs (this launcher until it has closed, another
+// window of it, the online program, a download) keeps writing there and never into the tar.gz install. The AppImage
+// starts again once the launcher has closed. "" when done, else why not.
+std::string takeover(const fs::path &data, const fs::path &folder) {
+    const std::string image = appimage::running();
     std::error_code ec;
-    if (appimage::running().empty()) return "This launcher doesn't run from an AppImage.";
+    if (image.empty()) return "This launcher doesn't run from an AppImage.";
     if (!folder.is_absolute() || !fs::is_regular_file(folder / "UCMR_Launcher", ec) ||
         !fs::is_regular_file(folder / "launcher.json", ec))
         return "UCMR is no longer in " + folder.string() + ".";
-    if (fs::is_symlink(data, ec) || !fs::is_directory(data, ec) || fs::equivalent(folder, data, ec))
-        return "The data folder " + data.string() + " is not a new one.";
-    uintmax_t size = 0;
-    for (fs::recursive_directory_iterator it(data, ec), end; !ec && it != end; it.increment(ec))
-        if (it->is_regular_file(ec)) size += it->file_size(ec);
-    if (ec) return error_text(ec, data);
-    if (size > NEW_DATA_MAX) return "The data folder " + data.string() + " holds files already, so it stays as it is.";
-    return "";
-}
-
-// The data folder becomes a link to the tar.gz install `folder` (what the first start wrote into it goes), and the
-// AppImage starts again once the launcher has closed: its start script then takes that folder as the data folder.
-// The launcher must have stopped using the data folder first (core.cpp closes before). It starts again in any case,
-// with the data folder as it was when the link can't be made. "" when done, else why not.
-std::string takeover(const fs::path &data, const fs::path &folder) {
-    std::string why = can_take_over(data, folder);
-    if (!why.empty()) return why;
-    const std::string image = appimage::running();
-    const fs::path aside = data.parent_path() / ("." + data.filename().string() + ".first-start");
-    std::error_code ec;
-    fs::remove_all(aside, ec);
-    fs::rename(data, aside, ec);
-    if (ec) {
-        why = error_text(ec, data);
-    } else {
-        fs::create_directory_symlink(folder, data, ec);
-        if (ec) {
-            why = error_text(ec, data);
-            std::error_code back;
-            fs::rename(aside, data, back);
-        } else {
-            fs::remove_all(aside, ec);   // links in it are removed, never followed
-        }
+    const fs::path file = data / USES;
+    {
+        std::ofstream f(file, std::ios::binary | std::ios::trunc);
+        f << folder.string() << "\nThe AppImage uses the folder above (a tar.gz install of UCMR) as its data folder; "
+             "delete this file to have it use this folder again.\n";
+        if (!f.flush()) return std::string(std::strerror(errno)) + ": '" + file.string() + "'";
     }
     std::string error;
-    if (!appimage::restart(image, error)) why += (why.empty() ? "" : "\n") + ("The launcher couldn't be started again: " + error);
-    return why;
+    if (!appimage::restart(image, error))
+        return "The launcher uses " + folder.string() + " from its next start, but it couldn't be started again: " + error;
+    return "";
 }
 
 }  // namespace
@@ -275,7 +254,8 @@ std::string takeover(const fs::path &data, const fs::path &folder) {
 extern "C" {
 
 // What the AppImage's first start asks (JSON): {"takeover": "<tar.gz install>", "install": "<~/Applications/...>",
-// "replaces": true when a file is there already}; a key is left out when there is nothing to ask. {} outside an AppImage.
+// "replaces": true when a file is there already, "data": the data folder the installed AppImage uses}; a key is
+// left out when there is nothing to ask. {} outside an AppImage.
 UN_API int un_appimage_offer(const char *data, const char *user_dir, char *out, int cap) {
     if (!data || !*data || !user_dir || !*user_dir) return give("{}", out, cap);
     return give(json::dump(offer(data, user_dir), false), out, cap);
@@ -292,12 +272,10 @@ UN_API int un_appimage_install(const char *user_dir, int yes, char *out, int cap
     return give(install(user_dir), out, cap);
 }
 
-// Taking over the tar.gz install `folder`: now 0 only checks that it can be done (can_take_over), now 1 does it
-// (takeover above, once the launcher stopped using the data folder). The text is "" when it can be or was done, else
-// why not.
-UN_API int un_appimage_takeover(const char *data, const char *folder, int now, char *out, int cap) {
+// Using the tar.gz install `folder` as the data folder (takeover above). The text is "" when done, else why not.
+UN_API int un_appimage_takeover(const char *data, const char *folder, char *out, int cap) {
     if (!data || !*data || !folder) return give("no data folder", out, cap);
-    return give(now ? takeover(data, folder) : can_take_over(data, folder), out, cap);
+    return give(takeover(data, folder), out, cap);
 }
 
 }  // extern "C"

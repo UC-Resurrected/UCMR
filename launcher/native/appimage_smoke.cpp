@@ -55,7 +55,7 @@ int main(int argc, char **argv) {
     }
     auto offer = (int (*)(const char *, const char *, char *, int))port::symbol(lib, "un_appimage_offer");
     auto install = (int (*)(const char *, int, char *, int))port::symbol(lib, "un_appimage_install");
-    auto takeover = (int (*)(const char *, const char *, int, char *, int))port::symbol(lib, "un_appimage_takeover");
+    auto takeover = (int (*)(const char *, const char *, char *, int))port::symbol(lib, "un_appimage_takeover");
     check(offer && install && takeover, "the installer's functions are there");
     if (failed) return failed;
     std::string data, image;
@@ -82,11 +82,15 @@ int main(int argc, char **argv) {
         std::ofstream f(data + "/launcher.json");
         f << "{}\n";
     }
-    std::string why = text([&](char *o, int c) { return takeover(data.c_str(), path.c_str(), 0, o, c); });
-    check(why.empty(), "it can be taken over", why);
-    why = text([&](char *o, int c) { return takeover(data.c_str(), path.c_str(), 1, o, c); });
+    const std::string why = text([&](char *o, int c) { return takeover(data.c_str(), path.c_str(), o, c); });
     check(why.empty(), "taken over, restart waiting for this program", why);
-    check(fs::is_symlink(data, ec) && fs::read_symlink(data, ec) == fs::path(path), "the data folder is a link to it", data);
-    check(fs::is_regular_file(path + "/launcher.json", ec), "its settings are still there");
+    std::string first;
+    {
+        std::ifstream f(data + "/uses-install.txt");
+        std::getline(f, first);
+    }
+    check(first == path, "the data folder names it for the start script", first);
+    check(fs::is_directory(data, ec) && !fs::is_symlink(data, ec) && fs::is_regular_file(data + "/launcher.json", ec),
+          "the data folder itself stays as it is");
     return failed;
 }

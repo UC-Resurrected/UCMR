@@ -386,6 +386,7 @@ jobs:
       # start the AppImage again, which then writes its menu entry from its new place or into that install's folder.
       - name: Install of the AppImage
         run: |
+          set -o pipefail   # a smoke test that crashes fails the step, not only one that prints FAIL
           t=$RUNNER_TEMP/install-test
           rm -rf "$t" && mkdir -p "$t"
           trap 'pkill -f UCMRLauncher || true' EXIT
@@ -404,7 +405,7 @@ jobs:
           grep -qxF "TryExec=$h/Applications/UCMR_linux.AppImage" "$entry"
           desktop-file-validate "$entry"
           pkill -f UCMRLauncher || true
-          # a tar.gz install there already: the AppImage uses its folder as its data folder
+          # a tar.gz install there already: the AppImage uses its folder as its data folder from its next start
           h=$t/home2 old=$t/home2/Games/UCMR_linux
           mkdir -p "$h/Downloads" "$h/.local/share/UCMR/analysis" "$h/.local/share/applications" "$h/Games"
           cp -a dist/UCMR_linux "$old" && echo '{}' > "$old/launcher.json" && cp dist/UCMR_linux.AppImage "$h/Downloads/"

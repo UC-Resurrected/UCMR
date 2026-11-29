@@ -49,8 +49,9 @@ cp launcher-qt/linux/UCMR_Launcher.desktop "$appdir/"
 cp launcher/assets/icon.png "$appdir/ucmr-launcher.png"
 ln -s ucmr-launcher.png "$appdir/.DirIcon"
 mkdir -p "$appdir/usr/share/metainfo"
-version=$(tr -d '[:space:]' < "$pkg/VERSION")   # the metadata names this version
-sed "s|</component>|  <releases>\n    <release version=\"$version\"/>\n  </releases>\n</component>|" \
+version=$(tr -d '[:space:]' < "$pkg/VERSION")   # the metadata names this version and the day of its commit
+day=$(git log -1 --format=%cs 2> /dev/null || date -u +%F)
+sed "s|</component>|  <releases>\n    <release version=\"$version\" date=\"$day\"/>\n  </releases>\n</component>|" \
     launcher-qt/linux/io.github.uc_resurrected.UCMR.metainfo.xml > "$appdir/usr/share/metainfo/io.github.uc_resurrected.UCMR.metainfo.xml"
 cp -p "$appdir/gow3_pc/out/gow3-probe" "$appdir/gow3_pc/out/Uncharted"   # same size and time: used as it is
 mkdir -p "$appdir/licenses/appimage-runtime"

@@ -7,9 +7,7 @@
   <summary>Uncharted Collection Multiplayer Resurrected</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-2.0-or-later</project_license>
-  <developer id="io.github.uc_resurrected">
-    <name>UC-Resurrected</name>
-  </developer>
+  <developer_name>UC-Resurrected</developer_name>
   <description>
     <p>
       An unofficial launcher for a PC port of the Uncharted Collection, with restored online multiplayer for

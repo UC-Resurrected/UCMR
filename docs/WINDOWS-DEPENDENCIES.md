@@ -563,7 +563,7 @@ The launcher writes into its own install folder (`analysis/` with `uncharted-use
     running file, and start the new one once the launcher has closed.
   - **The first start** (`appimage.cpp`, asked by `core.cpp`): installing moves the AppImage to
     `~/Applications/UCMR_linux.AppImage` and starts it from there (asked once); with a tarball install already there
-    (the folder its menu entry starts in), the new data root can become a link to that folder, so its imports stay.
+    (the folder its menu entry starts in), the AppImage can use that folder as its data root (`uses-install.txt`, read by the start script), so its imports stay.
   - **AppImage tools:** the runtime's `.upd_info` names this project's releases and each release carries
     `UCMR_linux.AppImage.zsync`, for AppImageUpdate, Gear Lever and AppImageLauncher; AppStream metadata in
     `usr/share/metainfo`. The menu entry's `TryExec` hides it once the AppImage is deleted.

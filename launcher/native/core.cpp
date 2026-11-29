@@ -66,7 +66,7 @@ UN_API int un_shortcuts(const un_path_char *root, const char *request_json, char
 UN_API int un_menu_entry(const un_path_char *root, const un_path_char *user_dir);
 UN_API int un_appimage_offer(const char *data, const char *user_dir, char *out, int cap);
 UN_API int un_appimage_install(const char *user_dir, int yes, char *out, int cap);
-UN_API int un_appimage_takeover(const char *data, const char *folder, int now, char *out, int cap);
+UN_API int un_appimage_takeover(const char *data, const char *folder, char *out, int cap);
 #endif
 }
 
@@ -2828,7 +2828,7 @@ void appimage_install_question() {
     ask("yesno",
         "Install UCMR Launcher?\n\nThis AppImage moves to " + target + " and starts from there; the application menu "
         "starts it from there too." + (truthy(g.appimage.get("replaces")) ? " The file there now is replaced." : "") +
-        "\n\nYour games and settings stay in " + g.data + ".",
+        "\n\nYour games and settings stay in " + text(g.appimage, "data") + ".",
         [](const Value &yes) {
             const std::string why =
                 text_call([&](char *o, int c) { return un_appimage_install(g.user_dir.c_str(), yes.truthy() ? 1 : 0, o, c); }).second;
@@ -2837,27 +2837,24 @@ void appimage_install_question() {
         });
 }
 
-// Asked once the window is up: whether to use a tar.gz install's data (the AppImage's data folder becomes a link to
-// it, appimage.cpp takeover), then whether to install the AppImage in ~/Applications.
+// Asked once the window is up: whether to use a tar.gz install's data (the AppImage uses that folder as its data
+// folder from its next start, appimage.cpp takeover), then whether to install the AppImage in ~/Applications.
 void appimage_questions() {
     const std::string folder = text(g.appimage, "takeover");
     if (folder.empty() || g.playing) return appimage_install_question();
     ask("yesno",
         "UCMR is installed in " + folder + " already.\n\nShould this AppImage use its games, imports and settings? They "
-        "stay in that folder (nothing is copied) and the AppImage keeps them up to date from now on; the launcher starts "
-        "again.\n\nNo: this AppImage starts with its own data in " + g.data + ".",
+        "stay in that folder (nothing is copied or moved); the launcher starts again with them.\n\nNo: this AppImage "
+        "starts with its own data in " + g.data + ".",
         [folder](const Value &yes) {
             if (!yes.truthy()) return appimage_install_question();
-            auto takeover = [&](int now) {
-                return text_call([&](char *o, int c) { return un_appimage_takeover(g.data.c_str(), folder.c_str(), now, o, c); }).second;
-            };
-            const std::string why = takeover(0);
+            const std::string why =
+                text_call([&](char *o, int c) { return un_appimage_takeover(g.data.c_str(), folder.c_str(), o, c); }).second;
             if (!why.empty()) {
                 tell("error", why);
                 return appimage_install_question();
             }
-            close_launcher();   // nothing of this launcher touches the data folder from here on (the core is told to close)
-            takeover(1);        // the link, and the AppImage starts again (with the old data folder if the link failed)
+            close_launcher();   // it starts again with that folder as its data folder
         });
 }
 #endif
