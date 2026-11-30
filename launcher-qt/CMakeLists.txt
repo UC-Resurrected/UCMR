@@ -81,4 +81,4 @@ qt_add_qml_module(UCMRLauncher
 target_link_libraries(UCMRLauncher PRIVATE
     Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Widgets)
 
-install(TARGETS UCMRLauncher RUNTIME DESTINATION .)
+install(TARGETS UCMRLauncher RUNTIME DESTINATION . BUNDLE DESTINATION .)   # (BUNDLE: the macOS app)
