@@ -10,6 +10,11 @@ if (NOT CMAKE_BUILD_TYPE)
 endif()
 # Frame pointers keep the loader's thread dumps (watchdog, SIGUSR2 sampling) walkable.
 add_compile_options(-fno-omit-frame-pointer)
+# macOS: gettid, std::jthread (Apple's C++ library lacks it) and <exception> for every C++ file: the GPU library, the
+# runtime and the tests that include their headers (shim/gow3_mac_compat.h)
+if (APPLE)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/shim/gow3_mac_compat.h>")
+endif()
 
 # gow3: link-time optimization (GOW3_LTO, default on) and profile-guided optimization
 # (GOW3_PGO: off, generate = instrumented build writing into GOW3_PGO_DIR, use = build with that
@@ -174,9 +179,7 @@ if (WIN32)
     target_compile_options(gow3gpu PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/shim/gow3_win_compat.h)
     target_link_libraries(gow3gpu PUBLIC Vulkan::Vulkan ws2_32 bcrypt ntdll synchronization winmm pdh)
 elseif (APPLE)
-    # macOS: SDL3 brings the window system; Vulkan is the loader the package ships beside MoltenVK; gettid as on the
-    # other systems (shim/gow3_mac_compat.h)
-    target_compile_options(gow3gpu PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/shim/gow3_mac_compat.h)
+    # macOS: SDL3 brings the window system; Vulkan is the loader the package ships beside MoltenVK
     target_link_libraries(gow3gpu PUBLIC Vulkan::Vulkan z m -pthread)
 else()
     # z and m: what the small static FFmpeg of tools/build_ffmpeg.sh needs in turn (harmless with shared FFmpeg)
@@ -383,7 +386,7 @@ add_executable(shared-handles-test EXCLUDE_FROM_ALL ../tests/test_shared_handles
 target_compile_options(shared-handles-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_link_libraries(shared-handles-test PRIVATE -pthread)
 add_executable(pad-buffer-test EXCLUDE_FROM_ALL ../tests/test_pad_buffer.cpp ../src/runtime_split.cpp ${GOW3_TEST_HOST})
-target_compile_options(pad-buffer-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_compile_options(pad-buffer-test PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wno-missing-field-initializers)
 target_include_directories(pad-buffer-test PRIVATE .. ../src)
 target_link_libraries(pad-buffer-test PRIVATE PkgConfig::SDL3 ${GOW3_TEST_LIBS} -pthread)
 foreach(test mp3-test videodec-test services-test)
@@ -394,7 +397,7 @@ foreach(test mp3-test videodec-test services-test)
 endforeach()
 add_executable(pad-map-test EXCLUDE_FROM_ALL ../tests/test_pad_map.cpp ../src/runtime_split.cpp ${GOW3_TEST_HOST})
 set_target_properties(pad-map-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
-target_compile_options(pad-map-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_compile_options(pad-map-test PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wno-missing-field-initializers)
 target_include_directories(pad-map-test PRIVATE .. ../src)
 target_link_libraries(pad-map-test PRIVATE PkgConfig::SDL3 ${GOW3_TEST_LIBS} -pthread)
 # the second player's pad devices (src/runtime_split.cpp, issue 31): ninja -C out/gpu split-pad-test
