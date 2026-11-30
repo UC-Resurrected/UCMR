@@ -16,3 +16,8 @@ static inline int gettid(void) { return (int)pthread_mach_thread_np(pthread_self
 }
 #endif
 #endif
+// std::jthread and std::stop_token: Apple's C++ library does not have them yet; shadPS4's polyfill gives them (it
+// uses the library's own when there is one)
+#if defined(__APPLE__) && defined(__cplusplus)
+#include "common/polyfill_thread.h"
+#endif

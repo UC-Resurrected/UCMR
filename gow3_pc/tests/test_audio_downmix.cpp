@@ -1,5 +1,7 @@
 /* 7.1 to stereo fold (src/runtime_audio.c). */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <assert.h>
 #include <math.h>
 #include "../src/runtime_audio.cpp"

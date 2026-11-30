@@ -1,5 +1,7 @@
 /* The guest's TSC: sceKernelReadTsc and sceKernelGetTscFrequency (src/runtime_kernel.c). */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

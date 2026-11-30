@@ -1235,9 +1235,7 @@ std::wstring stage_app(const std::wstring &archive, const std::wstring &data, co
         const fs::path kept = port::path(data) / ("UCMR-" + version_text(version) + ".app");
         fs::remove_all(kept, ec);
         fs::rename(got, kept, ec);
-        throw UpdateError{why + ": '" + app.parent_path().string() + "'
-
-The new version is downloaded (" +
+        throw UpdateError{why + ": '" + app.parent_path().string() + "'\n\nThe new version is downloaded (" +
                           (ec ? got : kept).string() + "). Put it in place of " + app.string() + " yourself, or move "
                           "UCMR to a folder you can write to (Applications)."};
     }
@@ -1259,9 +1257,7 @@ void install_app(const std::wstring &staged) {
             fs::rename(old, app, ignored);
         }
     }
-    if (ec) throw UpdateError{os_error(ec.value()) + ": '" + app.string() + "'
-
-The new version is downloaded (" +
+    if (ec) throw UpdateError{os_error(ec.value()) + ": '" + app.string() + "'\n\nThe new version is downloaded (" +
                               next.string() + "). Put it in place of " + app.string() + " yourself."};
     // a waiter in its own session: once this process has ended, the new app opens and the old one goes
     port::Spawn s;
