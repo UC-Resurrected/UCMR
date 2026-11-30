@@ -147,6 +147,13 @@ qt_window() {
     iconutil -c icns "$set" -o "$app/Contents/Resources/UCMR.icns"
     "$qt_bins/macdeployqt" "$app" -qmldir=launcher-qt/qml -verbose=1 > "$obj/macdeployqt.log" 2>&1 ||
         { cat "$obj/macdeployqt.log" >&2; exit 1; }
+    # the offscreen platform plugin too (checks without a screen, as the Linux package has it), finding the app's Qt
+    local plugins
+    plugins=$("$qtpaths" --query QT_INSTALL_PLUGINS)
+    if [[ -f $plugins/platforms/libqoffscreen.dylib ]]; then
+        cp "$plugins/platforms/libqoffscreen.dylib" "$app/Contents/PlugIns/platforms/"
+        install_name_tool -add_rpath @loader_path/../../Frameworks "$app/Contents/PlugIns/platforms/libqoffscreen.dylib" 2>/dev/null || true
+    fi
     # the QML the window does not use (as on Windows and Linux)
     local qml=$app/Contents/Resources/qml style module
     for style in FluentWinUI3 Fusion Imagine Material Universal Windows iOS; do rm -rf "$qml/QtQuick/Controls/$style"; done
