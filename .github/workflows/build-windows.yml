@@ -121,6 +121,9 @@ jobs:
           small_ffmpeg_pc=$(tools/build_ffmpeg.sh) || exit 1
           export PKG_CONFIG_PATH=$small_ffmpeg_pc
           export CMAKE_PREFIX_PATH=$(cygpath -m "$PWD/downloads/zydis-4.1.1-static")   # the static Zydis above
+          # its CMake package names Zycore by its plain name (-lZycore), so the linker gets the folder too (the Linux
+          # build does the same with LIBRARY_PATH)
+          export LDFLAGS="-L$CMAKE_PREFIX_PATH/lib"
           gow3_pc/build.sh
           ! llvm-objdump -p gow3_pc/out/gow3-probe.exe | grep -i 'DLL Name: libZy' ||
             { echo "::error::gow3-probe.exe still loads a Zydis DLL"; exit 1; }
