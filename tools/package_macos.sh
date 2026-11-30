@@ -27,6 +27,9 @@ ffmpeg=downloads/ffmpeg-8.1.1-min-macos   # tools/build_ffmpeg.sh
 need() {   # need <file> <how to make it>
     [[ -e $1 ]] || { echo "Missing $1: $2" >&2; exit 1; }
 }
+be32() {   # be32 <n>: n as 4 big-endian bytes
+    printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $(($1 >> 24 & 255)) $(($1 >> 16 & 255)) $(($1 >> 8 & 255)) $(($1 & 255)))"
+}
 need "$ffmpeg/bin/ffmpeg" 'build the small FFmpeg first (tools/build_ffmpeg.sh)'
 deps=${DEPS_PREFIX:-$HOME/deps}
 
@@ -137,14 +140,17 @@ qt_window() {
         -DCMAKE_OSX_ARCHITECTURES=x86_64 > "$build.log" 2>&1 || { cat "$build.log" >&2; exit 1; }
     ninja -C "$build" UCMRLauncher >> "$build.log" 2>&1 || { tail -40 "$build.log" >&2; exit 1; }
     cp -R "$build/UCMRLauncher.app" "$app"
-    # the app's icon, from the launcher's PNG
-    local set=$obj/UCMR.iconset size
+    # the app's icon, from the launcher's PNG: an .icns is "icns" + its size, then per entry a type, its size and a
+    # PNG (written here, as iconutil refuses scaled sets on some macOS versions)
+    local set=$obj/UCMR.icon entry type size body=$obj/UCMR.icns.body
     mkdir -p "$set"
-    for size in 16 32 128 256 512; do
-        sips -z $size $size launcher/assets/icon.png --out "$set/icon_${size}x${size}.png" > /dev/null
-        sips -z $((size * 2)) $((size * 2)) launcher/assets/icon.png --out "$set/icon_${size}x${size}@2x.png" > /dev/null
+    : > "$body"
+    for entry in icp4:16 icp5:32 ic07:128 ic08:256 ic09:512 ic10:1024; do
+        type=${entry%%:*} size=${entry##*:}
+        sips -z "$size" "$size" -s format png launcher/assets/icon.png --out "$set/$size.png" > /dev/null
+        { printf '%s' "$type"; be32 $(( $(wc -c < "$set/$size.png") + 8 )); cat "$set/$size.png"; } >> "$body"
     done
-    iconutil -c icns "$set" -o "$app/Contents/Resources/UCMR.icns"
+    { printf 'icns'; be32 $(( $(wc -c < "$body") + 8 )); cat "$body"; } > "$app/Contents/Resources/UCMR.icns"
     "$qt_bins/macdeployqt" "$app" -qmldir=launcher-qt/qml -verbose=1 > "$obj/macdeployqt.log" 2>&1 ||
         { cat "$obj/macdeployqt.log" >&2; exit 1; }
     # the offscreen platform plugin too (checks without a screen, as the Linux package has it), finding the app's Qt
