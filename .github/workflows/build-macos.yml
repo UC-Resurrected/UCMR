@@ -255,6 +255,14 @@ jobs:
       - name: Unit tests
         run: bash gow3_pc/tests/run_unit_tests.sh out/gpu
 
+      # a test that ended with a signal: where (the first Vulkan one, under lldb, with MoltenVK's own log)
+      - name: Where a Vulkan test stopped
+        if: failure()
+        run: |
+          cd gow3_pc/gpu
+          MVK_CONFIG_LOG_LEVEL=4 lldb --batch -o run -o "thread backtrace all" -k "thread backtrace" -k quit \
+            -- ../out/gpu/async-pipeline-cache-test 2>&1 | grep -v '^	VK_' | tail -120
+
       - name: Stage the runtime for the package
         run: |
           export PKG_CONFIG_PATH="$HOME/deps/lib/pkgconfig:$PWD/downloads/ffmpeg-8.1.1-min-macos/lib/pkgconfig"
