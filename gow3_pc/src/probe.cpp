@@ -14,14 +14,17 @@
 #include "pokes.h"
 #include "debug_menus.h"
 #include "sid_names.h"
-#include "cpu_check.h"
 #include "orb_hook.h"
 #include "cheat_hook.h"
 #include "actor_hook.h"
 #include "damage_hook.h"
+#include "gpu/gow3gpu.h"
+/* the C files' headers without a C++ guard of their own: their functions keep C names */
+extern "C" {
+#include "cpu_check.h"
 #include "runtime_mouselook.h"
 #include "runtime_gamesettings.h"
-#include "gpu/gow3gpu.h"
+}
 #if !defined(__x86_64__) || !defined(__GNUC__)
 #error This prototype requires x86-64 GCC or Clang (including MinGW).
 #endif
@@ -50,6 +53,9 @@
 #include "host_linux.h"
 #endif
 extern "C" {
+#ifdef _WIN32
+void runtime_thread_widen_stack_limit(void);   /* runtime_thread.cpp: fiber stacks inside the thread stack bounds */
+#endif
 
 typedef struct { uint64_t address, size, flags; } Segment;
 typedef struct { uint64_t target, kind, value, addend; } Reloc;
@@ -1568,7 +1574,6 @@ int main(int argc, char **argv) {
     }
 #ifdef _WIN32
     typedef void (ABI *Entry)(void *, void (ABI *)(void));
-    extern void runtime_thread_widen_stack_limit(void);
     runtime_thread_widen_stack_limit();   /* the guest main thread runs fibers too */
     ((Entry)(image + entry))(&params, guest_exit);
 #else
