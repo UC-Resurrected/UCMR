@@ -54,7 +54,9 @@ extern "C" void *runtime_low_map(size_t size, int prot);   // runtime_memory.cpp
 // call (SOCK_CLOEXEC, accept4, pipe2, MSG_NOSIGNAL), macOS once per descriptor (FD_CLOEXEC, SO_NOSIGPIPE).
 namespace {
 #ifdef __APPLE__
+#ifndef MSG_NOSIGNAL   // (newer macOS SDKs have it; older ones rely on SO_NOSIGPIPE below alone)
 #define MSG_NOSIGNAL 0
+#endif
 int own_socket(int s) {
     if (s >= 0) {
         fcntl(s, F_SETFD, FD_CLOEXEC);
