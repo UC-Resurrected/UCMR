@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #else
 #include <cerrno>
+#include <cstring>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -78,6 +79,56 @@ int new_socket(int family, int type, int protocol) { return ::socket(family, typ
 int accept_socket(int s, sockaddr *a, socklen_t *n) { return ::accept4(s, a, n, SOCK_CLOEXEC); }
 int new_pipe(int fd[2]) { return ::pipe2(fd, O_CLOEXEC); }
 #endif
+
+// The table's socket addresses are Winsock's (and Linux's) layout: a 16-bit family first. macOS's start with a length
+// byte and an 8-bit family; AddressIn / AddressOut turn one into the other there and pass addresses through elsewhere.
+struct AddressIn {
+    const sockaddr *p;
+    socklen_t n;
+#ifdef __APPLE__
+    sockaddr_storage bsd{};
+    AddressIn(const void *a, int length) : p(nullptr), n(0) {
+        if (!a || length < 2 || length > (int)sizeof bsd) return;
+        std::memcpy(&bsd, a, (size_t)length);
+        uint16_t family;
+        std::memcpy(&family, a, 2);
+        bsd.ss_len = (uint8_t)length;
+        bsd.ss_family = (sa_family_t)family;
+        p = (const sockaddr *)&bsd;
+        n = (socklen_t)length;
+    }
+#else
+    AddressIn(const void *a, int length) : p((const sockaddr *)a), n((socklen_t)length) {}
+#endif
+};
+struct AddressOut {
+    void *guest;
+    int *guest_length;
+    socklen_t n;
+#ifdef __APPLE__
+    sockaddr_storage bsd{};
+    AddressOut(void *a, int *length) : guest(a), guest_length(length), n(sizeof bsd) {}
+    sockaddr *p() { return guest ? (sockaddr *)&bsd : nullptr; }
+    // the address the call gave, in the table's layout (no longer than the caller's room)
+    void done() {
+        if (!guest || !guest_length) return;
+        const uint16_t family = bsd.ss_family;
+        const int room = *guest_length, size = (int)(n < sizeof bsd ? n : sizeof bsd);
+        uint8_t out[sizeof(sockaddr_storage)];
+        std::memcpy(out, &bsd, (size_t)size);
+        std::memcpy(out, &family, 2);
+        std::memcpy(guest, out, (size_t)(size < room ? size : room));
+        *guest_length = size;
+    }
+#else
+    AddressOut(void *a, int *length) : guest(a), guest_length(length), n(length ? (socklen_t)*length : 0) {}
+    sockaddr *p() { return (sockaddr *)guest; }
+    void done() {
+        if (guest_length) *guest_length = (int)n;
+    }
+#endif
+    socklen_t *length() { return guest ? &n : nullptr; }
+};
 }  // namespace
 #endif
 
@@ -333,18 +384,22 @@ HOST uint64_t h_socket(int family, int type, int protocol) {
     return (uint64_t)s;
 }
 HOST int h_close(uint64_t s) { return ::close((int)s) == 0 ? 0 : failed(-1); }
-HOST int h_bind(uint64_t s, const void *a, int n) { return ::bind((int)s, (const sockaddr *)a, (socklen_t)n) == 0 ? 0 : failed(-1); }
+HOST int h_bind(uint64_t s, const void *a, int n) {
+    const AddressIn to(a, n);
+    return ::bind((int)s, to.p, to.n) == 0 ? 0 : failed(-1);
+}
 HOST int h_connect(uint64_t s, const void *a, int n) {
-    return ::connect((int)s, (const sockaddr *)a, (socklen_t)n) == 0 ? 0 : failed_on((int)s, -1);
+    const AddressIn to(a, n);
+    return ::connect((int)s, to.p, to.n) == 0 ? 0 : failed_on((int)s, -1);
 }
 HOST uint64_t h_accept(uint64_t s, void *a, int *n) {
-    socklen_t length = n ? (socklen_t)*n : 0;
-    const int r = accept_socket((int)s, (sockaddr *)a, a ? &length : nullptr);
+    AddressOut from(a, n);
+    const int r = accept_socket((int)s, from.p(), from.length());
     if (r < 0) {
         failed_on((int)s, -1);
         return ~(uint64_t)0;
     }
-    if (n) *n = (int)length;
+    from.done();
     return (uint64_t)r;
 }
 HOST int h_listen(uint64_t s, int backlog) { return ::listen((int)s, backlog) == 0 ? 0 : failed(-1); }
@@ -357,14 +412,15 @@ HOST int h_recv(uint64_t s, void *d, int n, int flags) {
     return r < 0 ? failed_on((int)s, -1) : (int)r;
 }
 HOST int h_sendto(uint64_t s, const void *d, int n, int flags, const void *to, int tn) {
-    const ssize_t r = ::sendto((int)s, d, (size_t)n, flags | MSG_NOSIGNAL, (const sockaddr *)to, (socklen_t)tn);
+    const AddressIn address(to, tn);
+    const ssize_t r = ::sendto((int)s, d, (size_t)n, flags | MSG_NOSIGNAL, address.p, address.n);
     return r < 0 ? failed_on((int)s, -1) : (int)r;
 }
 HOST int h_recvfrom(uint64_t s, void *d, int n, int flags, void *from, int *fn) {
-    socklen_t length = fn ? (socklen_t)*fn : 0;
-    const ssize_t r = ::recvfrom((int)s, d, (size_t)n, flags, (sockaddr *)from, from ? &length : nullptr);
+    AddressOut sender(from, fn);
+    const ssize_t r = ::recvfrom((int)s, d, (size_t)n, flags, sender.p(), sender.length());
     if (r < 0) return failed_on((int)s, -1);
-    if (fn) *fn = (int)length;
+    sender.done();
     return (int)r;
 }
 // Winsock's (= FreeBSD's) option numbers to Linux's; the timeouts take milliseconds as on Winsock
@@ -421,9 +477,9 @@ HOST int h_nonblocking(uint64_t s, uint32_t *on) {
     return fcntl((int)s, F_SETFL, (on && *on) ? flags | O_NONBLOCK : flags & ~O_NONBLOCK) == 0 ? 0 : failed(-1);
 }
 HOST int h_getsockname(uint64_t s, void *a, int *n) {
-    socklen_t length = n ? (socklen_t)*n : 0;
-    if (::getsockname((int)s, (sockaddr *)a, &length) != 0) return failed(-1);
-    if (n) *n = (int)length;
+    AddressOut self(a, n);
+    if (::getsockname((int)s, self.p(), self.length()) != 0) return failed(-1);
+    self.done();
     return 0;
 }
 HOST int h_last_error() { return t_error; }

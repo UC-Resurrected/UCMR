@@ -109,7 +109,7 @@ jobs:
     timeout-minutes: 150
     env:
       SDL3_VERSION: release-3.4.10
-      MOLTENVK_VERSION: v1.3.0
+      MOLTENVK_VERSION: v1.4.2
     steps:
       - name: Check out (with submodules)
         uses: actions/checkout@v4
@@ -126,7 +126,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/deps
-          key: deps-macos13.3-vulkan1.4.350-loader-vma3.4.0-fmt12.1.0-robinmap1.4.1-zydis4.1.1-boost1.83.0-glslang14.0.0-sdl3.4.10-opus1.5.2-xxhash0.8.3-moltenvk1.3.0
+          key: deps-macos13.3-vulkan1.4.350-loader-vma3.4.0-fmt12.1.0-robinmap1.4.1-zydis4.1.1-boost1.83.0-glslang14.0.0-sdl3.4.10-opus1.5.2-xxhash0.8.3-moltenvk1.4.2
 
       - name: Libraries
         if: steps.deps.outputs.cache-hit != 'true'
