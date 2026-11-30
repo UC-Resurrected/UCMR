@@ -30,12 +30,20 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+      - name: Tools
+        run: brew install vulkan-headers > /dev/null   # the launcher core's GPU list (display.cpp): headers only
+
       - name: Build
         run: |
           clang++ --version | head -1
           if ! bash launcher/native/build.sh > build.log 2>&1; then
             cat build.log
-            grep -E "error|Undefined symbols|undefined" build.log | head -20 | while IFS= read -r l; do echo "::error::$l"; done
+            # every file's errors at once (build.sh stops at the first)
+            for s in launcher/native/*.cpp; do
+              case $s in *_smoke.cpp) continue ;; esac
+              clang++ -std=c++17 -fsyntax-only -Wno-everything -I/usr/local/include "$s" 2>&1 | grep -E ': error: ' | head -8 |
+                while IFS= read -r l; do echo "::error::$l"; done
+            done
             exit 1
           fi
           cat build.log
@@ -246,3 +254,217 @@ jobs:
 
       - name: Unit tests
         run: bash gow3_pc/tests/run_unit_tests.sh out/gpu
+
+      - name: Stage the runtime for the package
+        run: |
+          export PKG_CONFIG_PATH="$HOME/deps/lib/pkgconfig:$PWD/downloads/ffmpeg-8.1.1-min-macos/lib/pkgconfig"
+          bash tools/package_macos.sh runtime
+          ls -l dist/runtime/gow3_pc/out; find dist/runtime/licenses -maxdepth 2 | sort
+
+      - name: Keep the runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-macos
+          path: dist/runtime
+
+  # The macOS package (tools/package_macos.sh): UCMR.app as UCMR_macos.dmg (for players) and UCMR_macos.zip (for the
+  # launcher's update), with Qt from download.qt.io (aqtinstall) and GNU objdump built from binutils. The check starts
+  # the launcher without a screen until its core is ready, with a home folder of its own, and runs the importers'
+  # checks on the app's files. A pushed tag vX.Y.Z adds the package to that release.
+  macos-package:
+    name: macOS package
+    needs: runtime
+    runs-on: macos-15-intel
+    timeout-minutes: ${{ startsWith(github.ref, 'refs/tags/v') && 240 || 75 }}
+    permissions:
+      contents: write   # adding the package to a tag's release
+    env:
+      QT_VERSION: 6.8.3
+      BINUTILS_VERSION: '2.43'
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Tools
+        run: brew install ninja nasm vulkan-headers > /dev/null
+
+      - name: Reuse Qt
+        id: qt
+        uses: actions/cache@v4
+        with:
+          path: ~/Qt
+          key: qt-${{ env.QT_VERSION }}-macos
+
+      - name: Qt
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install -q --break-system-packages aqtinstall 2>/dev/null || python3 -m pip install -q aqtinstall
+          python3 -m aqt install-qt -O "$HOME/Qt" mac desktop "$QT_VERSION" clang_64
+          ls "$HOME/Qt/$QT_VERSION"
+
+      - name: Reuse GNU objdump
+        id: binutils
+        uses: actions/cache@v4
+        with:
+          path: ~/deps/binutils
+          key: binutils-${{ env.BINUTILS_VERSION }}-macos13.3
+
+      - name: GNU objdump
+        if: steps.binutils.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/binutils.tar.xz" "https://ftp.gnu.org/gnu/binutils/binutils-$BINUTILS_VERSION.tar.xz"
+          tar -C "$RUNNER_TEMP" -xJf "$RUNNER_TEMP/binutils.tar.xz"
+          cd "$RUNNER_TEMP/binutils-$BINUTILS_VERSION"
+          ./configure --enable-targets=x86_64-elf,x86_64-pe --disable-nls --disable-werror --disable-gdb --disable-gprof \
+            --disable-ld --disable-gold --disable-gas --without-zstd > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
+          make -j"$(sysctl -n hw.ncpu)" all-binutils > make.log 2>&1 || { tail -40 make.log; exit 1; }
+          mkdir -p ~/deps/binutils
+          cp binutils/objdump ~/deps/binutils/objdump
+          strip ~/deps/binutils/objdump
+          cp COPYING COPYING3 ~/deps/binutils/
+          echo "binutils $BINUTILS_VERSION" > ~/deps/binutils/VERSION
+          ~/deps/binutils/objdump --version | head -1
+
+      - name: Reuse the small FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: downloads/ffmpeg-8.1.1-min-macos
+          key: ffmpeg-min-macos13.3-${{ hashFiles('tools/build_ffmpeg.sh') }}
+
+      - name: Small FFmpeg
+        run: bash tools/build_ffmpeg.sh
+
+      - name: The runtime (from the runtime job)
+        uses: actions/download-artifact@v4
+        with:
+          name: runtime-macos
+          path: dist/runtime
+
+      # The private package files, as in the other builds: a release needs them, other builds go on without them. The
+      # online programs are built from their source here, so they run on macOS; nothing of that source reaches this
+      # public log.
+      - name: Private package files
+        env:
+          EXTRA_REPO: ${{ vars.PACKAGE_EXTRA_REPO || secrets.PACKAGE_EXTRA_REPO }}
+          EXTRA_TOKEN: ${{ secrets.PACKAGE_EXTRA_TOKEN }}
+        run: |
+          if [[ -z $EXTRA_REPO || -z $EXTRA_TOKEN ]]; then
+            [[ $IS_RELEASE == true ]] && { echo "::error::the private package files are not set up"; exit 1; }
+            echo "no private package files: building without them"
+            echo "PACKAGE_WITHOUT_HELPER=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          files=$RUNNER_TEMP/private-files
+          git clone -q --depth 1 "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
+            { echo "::error::the private package files could not be fetched"; exit 1; }
+          if ! grep -q '^macos ' "$files/private-files.txt"; then
+            [[ $IS_RELEASE == true ]] && { echo "::error::the private package files have no macOS part yet"; exit 1; }
+            echo "the private package files have no macOS part yet: a test package without them"
+            echo "PACKAGE_WITHOUT_HELPER=1" >> "$GITHUB_ENV"
+            rm -rf "$files"
+            exit 0
+          fi
+          CC=clang CXX=clang++ bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
+            { echo "::error::the online programs did not build"; exit 1; }
+          install -m 755 "$files/online-source/build/uncharted_online" "$files/online-source/build/u2_online" \
+            "$files/launcher-files/u3mp/patcher/online/"
+          clang++ -std=c++20 -O2 "$files/apply.cpp" -o "$files/apply" > /dev/null 2>&1 ||
+            { echo "::error::the private package files' apply program did not build"; exit 1; }
+          APPLY_FILES="$files" "$files/apply" "$GITHUB_WORKSPACE"
+          rm -rf "$files"
+
+      - name: Package
+        run: |
+          export QT_DIR=$(ls -d "$HOME/Qt/$QT_VERSION"/macos "$HOME/Qt/$QT_VERSION"/clang_64 2>/dev/null | head -1)
+          bash tools/package_macos.sh
+
+      - name: Contents
+        run: |
+          (cd dist/UCMR.app/Contents/Resources/UCMR && find . -maxdepth 3 -not -path './u3mp/patcher/*' | sort)
+          du -sh dist/UCMR.app/Contents/*
+
+      - name: Check the package
+        run: |
+          app=dist/UCMR.app
+          # a home folder of its own: the launcher's data goes to ~/Library/Application Support/UCMR there
+          export HOME=$RUNNER_TEMP/home
+          mkdir -p "$HOME"
+          status=0
+          QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/UCMRLauncher" --self-check > self-check.log 2>&1 || status=$?
+          cat self-check.log
+          [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
+            { echo "::error title=launcher::the self-check failed ($status)"; exit 1; }
+          [[ -f "$HOME/Library/Application Support/UCMR/launcher.json" ]] ||
+            { echo "::error title=launcher::no launcher.json in the data folder"; ls -R "$HOME/Library" | head -40; exit 1; }
+          res=$app/Contents/Resources/UCMR
+          status=0; "$res/gow3_pc/out/gow3-probe" > usage.log 2>&1 || status=$?
+          cat usage.log
+          [[ $status == 1 ]] && grep -q '^Usage: ' usage.log || { echo "::error title=gow3-probe::usage check failed ($status)"; exit 1; }
+          otool -L "$res/gow3_pc/out/gow3-probe"
+          OUT=$res bash tools/importer_smoke.sh
+
+      - name: Keep the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: UCMR_macos
+          path: |
+            dist/UCMR_macos.dmg
+            dist/UCMR_macos.zip
+          compression-level: 0
+
+      # A release: the Windows build makes it (build-windows.yml, with the tag's notes); this adds the macOS package
+      # once it is there. GitHub records each file's SHA-256, which the launcher's update checks before installing.
+      - name: Release
+        if: env.IS_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(tr -d '[:space:]' < tools/VERSION)
+          [[ $TAG == "v$version" ]] || { echo "::error::the tag $TAG is not tools/VERSION ($version)"; exit 1; }
+          for i in $(seq 1 170); do
+            gh release view "$TAG" > /dev/null 2>&1 && break
+            sleep 60
+          done
+          gh release view "$TAG" > /dev/null 2>&1 || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
+          gh release upload "$TAG" dist/UCMR_macos.dmg dist/UCMR_macos.zip
+
+  # Apple silicon: the same x86-64 app under Rosetta 2 (the runner's arm64 Mac); the launcher must start and the game
+  # runtime must answer, as on the Intel runner.
+  rosetta-check:
+    name: The app on Apple silicon (Rosetta 2)
+    needs: macos-package
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: The package
+        uses: actions/download-artifact@v4
+        with:
+          name: UCMR_macos
+
+      - name: Rosetta 2
+        run: |
+          uname -m
+          arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
+
+      - name: Start the launcher
+        run: |
+          ditto -x -k UCMR_macos.zip .
+          app=UCMR.app
+          export HOME=$RUNNER_TEMP/home
+          mkdir -p "$HOME"
+          status=0
+          QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/UCMRLauncher" --self-check > self-check.log 2>&1 || status=$?
+          cat self-check.log
+          [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
+            { echo "::error title=launcher::the self-check failed under Rosetta 2 ($status)"; exit 1; }
+          res=$app/Contents/Resources/UCMR
+          status=0; "$res/gow3_pc/out/gow3-probe" > usage.log 2>&1 || status=$?
+          cat usage.log
+          [[ $status == 1 ]] && grep -q '^Usage: ' usage.log ||
+            { echo "::error title=gow3-probe::usage check failed under Rosetta 2 ($status)"; exit 1; }
+          status=0; "$res/gow3_pc/out/gow3-probe" --vulkan-only > vulkan.log 2>&1 || status=$?
+          cat vulkan.log
+          grep -q 'readback PASS' vulkan.log && echo "Vulkan on Metal under Rosetta 2: PASS" ||
+            echo "::warning title=gow3-probe::no Vulkan device on this runner ($status)"
