@@ -21,7 +21,9 @@
 #endif
 #include "runtime.h"
 #include "gpu/gow3gpu.h"
+extern "C" {   /* a C file's header without a C++ guard: its functions keep C names */
 #include "runtime_gamesettings.h"
+}
 #include "runtime_split.h"
 #include <stdio.h>
 #include <stdlib.h>

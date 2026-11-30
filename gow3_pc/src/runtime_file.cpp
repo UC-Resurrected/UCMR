@@ -27,7 +27,6 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <io.h>
-extern "C" {
 /* 64-bit sizes and times; directories are never opened as CRT descriptors. */
 typedef struct _stat64 HostStat;
 /* gow3 24 Oct 2026 (GitHub #43, #73, #139, #151, #153, #165 ...): the UCRT of Windows 11 24H2
@@ -59,6 +58,7 @@ typedef struct stat HostStat;
 #define host_fstat(fd,s) fstat(fd,s)
 #define host_lseek lseek
 #endif
+extern "C" {
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 #define MAX_FILES 1024
 #define MAX_MOUNTS 32 /* 5 fixed + 16 save slots, with room */
