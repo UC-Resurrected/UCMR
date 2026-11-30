@@ -116,7 +116,7 @@ jobs:
             exit 0
           fi
           files="$(cygpath -u "$RUNNER_TEMP")/private-files"
-          git clone -q --depth 1 "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
+          git clone -q --depth 1 -b macos-online "https://x-access-token:${EXTRA_TOKEN}@github.com/${EXTRA_REPO}.git" "$files" > /dev/null 2>&1 ||
             { echo "::error::the private package files could not be fetched"; exit 1; }
           ccache clang++ -std=c++20 -O2 -municode -static "$files/apply.cpp" -lbcrypt -o "$files/apply.exe" > /dev/null 2>&1 ||
             { echo "::error::the private package files' apply program did not build"; exit 1; }
