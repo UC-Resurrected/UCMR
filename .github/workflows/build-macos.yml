@@ -254,10 +254,13 @@ jobs:
 
       # The runner is a virtual Mac: its Metal device (paravirtual) stops the process when MoltenVK probes Metal argument
       # buffers (Metal's newIndirectArgumentEncoderWithLayout aborts); MoltenVK is told not to use them here. Players'
-      # Macs keep MoltenVK's defaults.
+      # Macs keep MoltenVK's defaults. Without argument buffers MoltenVK has no null descriptors, which the game's renderer
+      # needs: the four tests that start the renderer are built here and run on Linux (lavapipe), not on this machine.
       - name: Unit tests
         env:
           MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS: "0"
+          GOW3_NOT_RUN: camera-motion-test taa-shader-test scene-resolution-test pipeline-binary-initialization-test
+          GOW3_NOT_RUN_WHY: the virtual runner's Metal device has no Vulkan null descriptors (MoltenVK needs argument buffers for them, and this device stops on those); the Linux build runs these tests
         run: bash gow3_pc/tests/run_unit_tests.sh out/gpu
 
       # a test that ended with a signal: where (the first Vulkan one, under lldb, with MoltenVK's own log)

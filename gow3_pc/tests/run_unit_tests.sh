@@ -45,9 +45,23 @@ args_of() {
 }
 annotate() { [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::error title=$1::$(tr '\n' ' ' < "$2" | cut -c1-900)"; }
 failed=()
+# GOW3_NOT_RUN: tests this machine cannot run, named by whoever starts the script, with GOW3_NOT_RUN_WHY (the macOS
+# CI's virtual Mac has no Vulkan device with the renderer's features). They are built, named as not run, and the
+# summary counts them.
+not_run=()
 for t in "${tests[@]}"; do
     [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::group::$t"
     log="$build/$t.log"
+    if [[ " ${GOW3_NOT_RUN:-} " == *" $t "* ]]; then
+        if ! cmake --build "$build" --target "$t" > "$log" 2>&1; then
+            cat "$log"; [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::"
+            grep -m4 'error' "$log" > "$log.short"; annotate "$t (build)" "$log.short"
+            failed+=("$t (build)"); continue
+        fi
+        echo "$t: built, not run here: ${GOW3_NOT_RUN_WHY:-not runnable on this machine}"
+        [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::" && echo "::warning title=$t::built, not run here: ${GOW3_NOT_RUN_WHY:-}"
+        not_run+=("$t"); continue
+    fi
     if ! cmake --build "$build" --target "$t" > "$log" 2>&1; then
         cat "$log"; [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::"
         grep -m4 'error' "$log" > "$log.short"; annotate "$t (build)" "$log.short"
@@ -61,5 +75,5 @@ for t in "${tests[@]}"; do
     fi
     cat "$build/$t.run"; [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::"
 done
-echo "${#tests[@]} tests, ${#failed[@]} failed${failed:+: ${failed[*]}}"
+echo "${#tests[@]} tests, ${#failed[@]} failed${failed:+: ${failed[*]}}${not_run:+, ${#not_run[@]} built but not run here: ${not_run[*]}}"
 (( ${#failed[@]} == 0 ))
