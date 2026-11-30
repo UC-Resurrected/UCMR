@@ -12,6 +12,9 @@ given=$build
 build=$(cd -- "$given" && pwd) || { echo "no build folder $given in gow3_pc" >&2; exit 1; }
 exe=
 case $(uname -s) in MINGW*|MSYS*) exe=.exe ;; esac
+# a time limit per test where the system has one (macOS: GNU coreutils' gtimeout, else none)
+limit=()
+if command -v timeout > /dev/null; then limit=(timeout 300); elif command -v gtimeout > /dev/null; then limit=(gtimeout 300); fi
 tests=("$@")
 if (( ${#tests[@]} == 0 )); then
     tests=(
@@ -51,7 +54,7 @@ for t in "${tests[@]}"; do
         failed+=("$t (build)"); continue
     fi
     # shellcheck disable=SC2046
-    if ! (cd gpu && timeout 300 "$build/$t$exe" $(args_of "$t")) > "$build/$t.run" 2>&1; then
+    if ! (cd gpu && ${limit[@]+"${limit[@]}"} "$build/$t$exe" $(args_of "$t")) > "$build/$t.run" 2>&1; then
         cat "$build/$t.run"; [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::"
         tail -n 4 "$build/$t.run" > "$log.short"; annotate "$t (run)" "$log.short"
         failed+=("$t (run)"); continue

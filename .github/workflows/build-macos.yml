@@ -118,7 +118,7 @@ jobs:
 
       - name: Tools
         run: |
-          brew install ninja nasm pkg-config > /dev/null
+          brew install ninja nasm pkg-config coreutils > /dev/null   # coreutils: gtimeout for the unit tests
           clang++ --version | head -1; cmake --version | head -1
 
       - name: Reuse the libraries
