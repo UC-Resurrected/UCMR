@@ -435,6 +435,10 @@ bool Instance::CreateDevice() {
         return false;
     };
 
+#if defined(__APPLE__)
+    // gow3: a portability device (MoltenVK) must have its subset extension enabled
+    add_extension("VK_KHR_portability_subset");
+#endif
     // Required
     ASSERT_MSG(add_extension(VK_KHR_SWAPCHAIN_EXTENSION_NAME),
                "Required Vulkan extension unavailable: {}", VK_KHR_SWAPCHAIN_EXTENSION_NAME);

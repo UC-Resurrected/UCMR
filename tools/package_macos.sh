@@ -66,22 +66,28 @@ bundle_libs() {
 
 # The game runtime (gow3_pc/build.sh) staged in dist/runtime: gow3-probe without debug information, the libraries it
 # loads beside it (SDL3, the Vulkan loader), MoltenVK with the manifest the Vulkan loader reads it from
-# (gow3_pc/out/vulkan/icd.d; the launcher points VK_DRIVER_FILES at it) and their licenses.
+# (gow3_pc/out/MoltenVK_icd.json, beside gow3-probe; the launcher points VK_DRIVER_FILES at it) and their licenses.
 runtime_stage=dist/runtime
 stage_runtime() {
     PKG_CONFIG_PATH="$PWD/$ffmpeg/lib/pkgconfig:$deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" bash gow3_pc/build.sh
     local dest=$runtime_stage/gow3_pc/out rlic=$runtime_stage/licenses
     rm -rf -- "$runtime_stage"
-    mkdir -p "$dest/vulkan/icd.d" "$rlic/runtime"
+    mkdir -p "$dest" "$rlic/runtime"
     cp gow3_pc/out/gow3-probe "$dest/gow3-probe"
     strip -S "$dest/gow3-probe"
+    # only @executable_path: the build folder's library paths go (they name the build machine)
+    local rp
+    for rp in $(otool -l "$dest/gow3-probe" | awk '/cmd LC_RPATH/ {r=1} r && $1 == "path" {print $2; r=0}'); do
+        [[ $rp == @* ]] || install_name_tool -delete_rpath "$rp" "$dest/gow3-probe"
+    done
     bundle_libs "$dest" "$dest/gow3-probe"
     [[ -f $dest/libvulkan.1.dylib ]] || cp -L "$deps/lib/libvulkan.1.dylib" "$dest/"
     cp -L "$deps/moltenvk/libMoltenVK.dylib" "$dest/"
     install_name_tool -id @rpath/libMoltenVK.dylib "$dest/libMoltenVK.dylib"
-    # the driver's manifest, its library next to the folder it is in (a path relative to the manifest)
-    sed 's|"library_path": *"[^"]*"|"library_path": "../../libMoltenVK.dylib"|' "$deps/moltenvk/MoltenVK_icd.json" \
-        > "$dest/vulkan/icd.d/MoltenVK_icd.json"
+    # the driver's manifest beside the runtime, where the renderer points the Vulkan loader (vk_platform.cpp: the
+    # program's own folder), its library next to it
+    sed 's|"library_path": *"[^"]*"|"library_path": "./libMoltenVK.dylib"|' "$deps/moltenvk/MoltenVK_icd.json" \
+        > "$dest/MoltenVK_icd.json"
     echo "runtime: $(du -sh "$dest" | cut -f1) with $(cd "$dest" && ls | grep -c '\.dylib$') bundled libraries"
     mkdir -p "$rlic/runtime/LibAtrac9"
     cp gow3_pc/third_party/LibAtrac9/LICENSE* "$rlic/runtime/LibAtrac9/" 2>/dev/null || true

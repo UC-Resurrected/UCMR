@@ -64,7 +64,7 @@ static void bundleEnvironment()
         setenv("UNCHARTED_DATA_ROOT", real.c_str(), 1);
     }
     if (chdir(std::getenv("UNCHARTED_DATA_ROOT")) != 0) {}
-    const fs::path icd = root / "gow3_pc" / "out" / "vulkan" / "icd.d" / "MoltenVK_icd.json";
+    const fs::path icd = root / "gow3_pc" / "out" / "MoltenVK_icd.json";
     if (fs::is_regular_file(icd, ec))
         setenv("VK_DRIVER_FILES", icd.c_str(), 0);
 }
