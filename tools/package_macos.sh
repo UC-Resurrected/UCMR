@@ -69,7 +69,10 @@ bundle_libs() {
 # (gow3_pc/out/MoltenVK_icd.json, beside gow3-probe; the launcher points VK_DRIVER_FILES at it) and their licenses.
 runtime_stage=dist/runtime
 stage_runtime() {
-    PKG_CONFIG_PATH="$PWD/$ffmpeg/lib/pkgconfig:$deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" bash gow3_pc/build.sh
+    # the runtime as gow3_pc/build.sh made it (the CI's runtime job just did); built now when it is not there
+    if [[ ! -x gow3_pc/out/gow3-probe ]]; then
+        PKG_CONFIG_PATH="$deps/lib/pkgconfig:$PWD/$ffmpeg/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" bash gow3_pc/build.sh
+    fi
     local dest=$runtime_stage/gow3_pc/out rlic=$runtime_stage/licenses
     rm -rf -- "$runtime_stage"
     mkdir -p "$dest" "$rlic/runtime"
