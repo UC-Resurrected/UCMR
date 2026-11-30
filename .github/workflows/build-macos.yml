@@ -333,7 +333,7 @@ jobs:
           tar -C "$RUNNER_TEMP" -xJf "$RUNNER_TEMP/binutils.tar.xz"
           cd "$RUNNER_TEMP/binutils-$BINUTILS_VERSION"
           ./configure --enable-targets=x86_64-elf,x86_64-pe --disable-nls --disable-werror --disable-gdb --disable-gprof \
-            --disable-ld --disable-gold --disable-gas --without-zstd > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
+            --disable-ld --disable-gold --disable-gas --without-zstd --with-system-zlib > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
           # MAKEINFO=true: no manuals (the runner has no texinfo; the package ships the program only)
           make -j"$(sysctl -n hw.ncpu)" MAKEINFO=true all-binutils > make.log 2>&1 ||
             { grep -n -i -E 'error|\*\*\*' make.log | head -30; tail -20 make.log; exit 1; }
