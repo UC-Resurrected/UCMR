@@ -20,4 +20,7 @@ static inline int gettid(void) { return (int)pthread_mach_thread_np(pthread_self
 // uses the library's own when there is one)
 #if defined(__APPLE__) && defined(__cplusplus)
 #include "common/polyfill_thread.h"
+// Boost.Asio's execution headers use std::nested_exception without naming <exception>; Apple's C++23 library headers
+// do not bring it along as GCC's do
+#include <exception>
 #endif

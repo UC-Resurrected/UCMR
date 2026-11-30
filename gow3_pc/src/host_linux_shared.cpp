@@ -3,8 +3,12 @@
 // keeps its own bodies (runtime_kernel.c, compat_win.c) and does not build this file.
 #include "host_linux.h"
 
+#include <cerrno>
 #include <ctime>
 #include <filesystem>
+#ifdef __APPLE__
+#include <sched.h>
+#endif
 #include <system_error>
 
 #include <x86intrin.h>
@@ -23,6 +27,28 @@ extern "C" uint64_t host_linux_tsc_hz(void) {
         static_cast<long double>(end.tv_sec - begin.tv_sec) + static_cast<long double>(end.tv_nsec - begin.tv_nsec) / 1e9L;
     return static_cast<uint64_t>(static_cast<long double>(stop - start) / seconds);
 }
+
+#ifdef __APPLE__
+// macOS has no pthread_mutex_timedlock / pthread_rwlock_timed*lock: the lock is tried until the deadline (CLOCK_REALTIME,
+// as those calls take it) passes, yielding at first and then pausing 0.2 ms between tries. The try's own answer when
+// it is not "busy"; ETIMEDOUT once the deadline has passed.
+extern "C" int host_macos_timed(int (*attempt)(void *), void *lock, const struct timespec *deadline) {
+    for (unsigned tries = 0;; ++tries) {
+        const int e = attempt(lock);
+        if (e != EBUSY) return e;
+        timespec now{};
+        clock_gettime(CLOCK_REALTIME, &now);
+        if (now.tv_sec > deadline->tv_sec || (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec))
+            return ETIMEDOUT;
+        if (tries < 64) {
+            sched_yield();
+        } else {
+            timespec pause{0, 200000};
+            nanosleep(&pause, nullptr);
+        }
+    }
+}
+#endif
 
 // A folder and everything in it, or a single file (save data folders, test folders).
 extern "C" int compat_remove_tree(const char *path) {

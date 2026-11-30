@@ -163,6 +163,8 @@ static ABI int32_t posix_fcntl(int32_t fd,int32_t cmd,int64_t arg) {
 static ABI int32_t pthread_thread_id(void) {
 #ifdef _WIN32
     return (int32_t)GetCurrentThreadId();
+#elif defined(__APPLE__)
+    return (int32_t)pthread_mach_thread_np(pthread_self());   /* pthread_t is a pointer on macOS */
 #else
     return (int32_t)pthread_self();
 #endif
