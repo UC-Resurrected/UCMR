@@ -10,6 +10,7 @@ extern "C" {
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 
 extern "C" int runtime_isa_configure(uint32_t leaf1_ecx, uint32_t leaf7_ebx, uint32_t ext1_ecx, char *missing,
                                      size_t size);
@@ -74,6 +75,8 @@ const Set sets[] = {   // the bits cpu_check.c checks
 // 1: a reported set gave a wrong answer
 extern "C" int cpu_check_only(void) {
     const CpuFeatureWords words = cpu_feature_words();
+    if (const char *rosetta = std::getenv("ROSETTA_ADVERTISE_AVX"))   // (macOS: host_macos_rosetta_avx sets it)
+        std::printf("CPU: ROSETTA_ADVERTISE_AVX=%s\n", rosetta);
     int wrong = 0;
     for (const Set &s : sets) {
         if (!(words.*s.word & s.bit)) {

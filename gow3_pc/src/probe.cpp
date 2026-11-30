@@ -1184,6 +1184,7 @@ int main(int argc, char **argv) {
 #ifdef __APPLE__
     /* macOS: the same through the runtime's own malloc zone (host_macos.cpp), from a heap below 32 GiB; and writes to
        a closed socket or pipe fail with EPIPE instead of ending the process (MSG_NOSIGNAL, src/linux_compat.h) */
+    host_macos_rosetta_avx(argv);   /* Apple silicon: Rosetta 2 names AVX only when asked (before anything else) */
     host_macos_low_heap();
     signal(SIGPIPE,SIG_IGN);
 #else
