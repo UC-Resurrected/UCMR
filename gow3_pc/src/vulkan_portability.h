@@ -2,16 +2,32 @@
 // tools/gpu_capabilities.cpp) need on macOS, where the Vulkan driver is MoltenVK, a "portability" driver: the loader
 // lists such drivers only to an instance that enables VK_KHR_portability_enumeration and sets its flag, and a device
 // that names VK_KHR_portability_subset must have it enabled. Nothing on the other systems. (The game's renderer does
-// the same in vk_platform.cpp / vk_instance.cpp.)
+// the same in vk_platform.cpp / vk_instance.cpp.) The package's MoltenVK is the manifest MoltenVK_icd.json next to the
+// program; a driver the caller named (the launcher, the tests) is kept.
 #pragma once
 #include <vulkan/vulkan.h>
 
 #include <cstring>
 #include <vector>
+#ifdef __APPLE__
+#include <climits>
+#include <cstdlib>
+#include <mach-o/dyld.h>   // _NSGetExecutablePath
+#include <string>
+#include <unistd.h>
+#endif
 
 // adds the instance extension and flag where the loader offers them; `names` must outlive vkCreateInstance
 inline void vulkan_portability_instance(VkInstanceCreateInfo &create, std::vector<const char *> &names) {
 #ifdef __APPLE__
+    char self[PATH_MAX], real[PATH_MAX];
+    uint32_t size = sizeof self;
+    if (!std::getenv("VK_DRIVER_FILES") && !std::getenv("VK_ICD_FILENAMES") && _NSGetExecutablePath(self, &size) == 0 &&
+        ::realpath(self, real)) {
+        std::string manifest(real);
+        manifest = manifest.substr(0, manifest.find_last_of('/') + 1) + "MoltenVK_icd.json";
+        if (::access(manifest.c_str(), R_OK) == 0) ::setenv("VK_DRIVER_FILES", manifest.c_str(), 0);
+    }
     uint32_t count = 0;
     vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
     std::vector<VkExtensionProperties> offered(count);
