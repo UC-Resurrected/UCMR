@@ -687,7 +687,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/deps
-          key: arm64-binutils-${{ env.BINUTILS_VERSION }}-box64-${{ env.BOX64_TAG }}-sdl3-${{ env.SDL3_VERSION }}-ubuntu-24.04
+          key: arm64-binutils-${{ env.BINUTILS_VERSION }}-box64-${{ env.BOX64_TAG }}-x64lib-sdl3-${{ env.SDL3_VERSION }}-ubuntu-24.04
 
       - name: GNU objdump, box64 and SDL3
         if: steps.deps.outputs.cache-hit != 'true'
@@ -713,6 +713,8 @@ jobs:
             ninja -C "$RUNNER_TEMP/box64/build" >> "$RUNNER_TEMP/box64.log" 2>&1 || { tail -40 "$RUNNER_TEMP/box64.log"; exit 1; }
           mkdir -p ~/deps/box64/bin
           cp "$RUNNER_TEMP/box64/build/box64" ~/deps/box64/bin/
+          # its own x86-64 libgcc_s and libstdc++ (x64lib), which a box64 install puts in /usr/lib/box64-x86_64-linux-gnu
+          cp -R "$RUNNER_TEMP/box64/x64lib" ~/deps/box64/x64lib
           ~/deps/box64/bin/box64 --version
           # SDL3 for the launcher's Controls page (the game runtime's is x86-64): the runtime's version, with its license;
           # the launcher uses only its gamepads, so it is built without windows (no X11 or Wayland)
@@ -832,6 +834,9 @@ jobs:
         run: |
           pkg=$RUNNER_TEMP/unpacked/UCMR_linux
           export PATH=$HOME/deps/box64/bin:$PATH BOX64_LOG=0 BOX64_NOBANNER=1
+          # as a box64 install (a distribution package) sets it up: its x86-64 libraries where box64 looks for them
+          sudo mkdir -p /usr/lib/box64-x86_64-linux-gnu
+          sudo cp ~/deps/box64/x64lib/* /usr/lib/box64-x86_64-linux-gnu/
           probe=$pkg/gow3_pc/out/gow3-probe
           failed=0
           status=0; box64 "$probe" > usage.log 2>&1 || status=$?
