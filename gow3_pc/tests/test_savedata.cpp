@@ -20,8 +20,10 @@ uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *n
     return 0;
 }
 
-typedef int32_t (ABI *Fn)();
-static Fn get(const char *name) { Fn f=(Fn)runtime_savedata_resolve(name); assert(f); return f; }
+// the export's address; each call casts it to the function's own type (a cast between function types would be one
+// C++ warns about)
+typedef uintptr_t Fn;
+static Fn get(const char *name) { Fn f=runtime_savedata_resolve(name); assert(f); return f; }
 
 typedef struct { char data[32]; } DirName;
 typedef struct { int32_t user; int32_t pad; const void *dir; uint64_t blocks; uint32_t mode;
