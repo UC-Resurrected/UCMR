@@ -19,7 +19,8 @@ void gow3gpu_register_kernel(void);
 /* Creates window, Vulkan device, presenter and GPU command processor. */
 int gow3gpu_init(const Gow3GpuConfig *config);
 /* --window-check: SDL's video and a hidden window, started where gow3gpu_init starts the game window (on macOS the main
- * thread); prints "Window check: PASS (<video driver>)" and returns 0, or why it failed and 1. */
+ * thread); prints "Window check: PASS (<video driver>)" and returns 0, or why it failed and 1. The window is not a
+ * Vulkan one: started on its own, the runtime has no MoltenVK set up (the launcher does that for the game). */
 int gow3gpu_window_check(void);
 #ifdef __APPLE__
 /* macOS: Cocoa allows windows, their views and their events only on the process's main thread (SDL's video does not
