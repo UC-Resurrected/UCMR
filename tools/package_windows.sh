@@ -111,7 +111,7 @@ u2_import() {   # Uncharted 2's importer and its list of what it makes (it reads
     # u2import.exe (u2mp/patcher/importer): the import, the menu overlay and the launcher's version check; it links the
     # Uncharted 3 importer's helpers and converters (from u3mp/patcher: the bank envelope table; u3mp/bin: ffmpeg, objdump)
     local fx=u3mp/patcher/tools/fixes im=u3mp/patcher/importer u2=u2mp/patcher/importer
-    local flags=(-std=c++20 -O2 -municode -I"$u2" -I"$im" -I"$fx/dctools" -Ilauncher/native)
+    local flags=(-std=c++20 -O2 -municode -I"$u2" -I"$im" -I"$fx/dctools" -Ilauncher-qt/native)
     local dir=$obj/u2import s o objs=()
     mkdir -p "$dir"
     for s in "$u2/u2import.cpp" "$u2/sources.cpp" "$u2/sound.cpp" "$u2/registry.cpp" "$u2/texts.cpp" "$u2/levels.cpp" "$u2/stage.cpp" \
@@ -156,7 +156,7 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     # u3fix.exe: the recipe steps written in C++ (the list is in tools/fixes/dctools/u3fix.cpp); the steps run it from
     # u3mp/bin, which the importer puts on PATH. Static, no DLL of ours. Without it those steps fail: stop here.
     local fx=u3mp/patcher/tools/fixes
-    local flags=(-std=c++20 -O2 -municode -I"$fx/dctools" -Ilauncher/native)
+    local flags=(-std=c++20 -O2 -municode -I"$fx/dctools" -Ilauncher-qt/native)
     local dir=$obj/u3fix s o objs=()
     mkdir -p "$dir"
     : > "$dir/objects.txt"
@@ -193,12 +193,12 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     # u3import.exe: the import the launcher runs (u3mp/patcher/importer: the image, the recipe driver, staged updates);
     # it links the launcher's own prepare / module link code for the base image
     local im=u3mp/patcher/importer
-    flags=(-std=c++20 -O2 -municode -I"$im" -I"$fx/dctools" -Ilauncher/native)
+    flags=(-std=c++20 -O2 -municode -I"$im" -I"$fx/dctools" -Ilauncher-qt/native)
     dir=$obj/u3import
     objs=()
     mkdir -p "$dir"
     for s in "$im/u3import.cpp" "$im/recipe.cpp" "$im/net18adapt.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" "$fx/dctools/psarc.cpp" "$fx/dctools/dc.cpp" "$fx/dctools/fixlib.cpp" \
-        launcher/native/prepare.cpp launcher/native/link.cpp launcher/native/system.cpp; do
+        launcher-qt/native/prepare.cpp launcher-qt/native/link.cpp launcher-qt/native/system.cpp; do
         o=$dir/${s//\//_}.o
         "${CXX[@]}" "${flags[@]}" -c "$s" -o "$o"
         objs+=("$o")
@@ -226,15 +226,15 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
 }
 
 launcher_core() {   # the launcher's native code: its core, the game starter, the update installer
-    CLANG64="$msys/clang64" bash launcher/native/build.sh
-    cp launcher/native/uncharted_native.dll launcher/native/game_starter.exe "$out/launcher/native/"
-    cp launcher/native/apply_update.exe "$out/tools/"
+    CLANG64="$msys/clang64" bash launcher-qt/native/build.sh
+    cp launcher-qt/native/uncharted_native.dll launcher-qt/native/game_starter.exe "$out/launcher/native/"
+    cp launcher-qt/native/apply_update.exe "$out/tools/"
     cp tools/game_files_102.json.gz "$out/tools/"
-    cp launcher/assets/UCMR.ico launcher/assets/icon.png launcher/assets/window_icon.bmp "$out/launcher/assets/"
+    cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }
 
 starter() {   # UCMR_Launcher.exe with the launcher's icon
-    winres dist/stage/starter.res.o UCMR_Launcher.exe "UCMR Launcher" 100 launcher/assets/UCMR.ico
+    winres dist/stage/starter.res.o UCMR_Launcher.exe "UCMR Launcher" 100 launcher-qt/assets/UCMR.ico
     "${CXX[@]}" -O2 -std=c++17 -municode -c tools/windows_starter/starter.cpp -o dist/stage/starter.o
     "${CXX[@]}" -municode -mwindows -static -s dist/stage/starter.o dist/stage/starter.res.o \
         -o "$out/UCMR_Launcher.exe"

@@ -1,5 +1,5 @@
 // Uncharted Launcher, Qt window. The look is in qml/ (edit in Qt Creator or Qt Design Studio); the launcher itself is
-// uncharted_native.dll's core (launcher/native/core.cpp), which Backend runs in this process.
+// uncharted_native.dll's core (launcher-qt/native/core.cpp), which Backend runs in this process.
 // --play u1 | u2 | u3 (or 1 / 2 / 3): that game starts at once; the window stays hidden unless the launcher asks
 // something, and the program ends with the game.
 // --self-check: the window's QML and the launcher core load, the core says it is ready, then the launcher closes as
@@ -29,7 +29,7 @@
 
 #ifdef __APPLE__
 // The app (UCMR.app): the package's files are in Contents/Resources/UCMR and stay as they were signed, so the launcher
-// writes to a data folder of its own, as the AppImage does (launcher/native/port.h data_root): a folder UCMR_data next
+// writes to a data folder of its own, as the AppImage does (launcher-qt/native/port.h data_root): a folder UCMR_data next
 // to UCMR.app when the player made one (everything kept beside it), else ~/Library/Application Support/UCMR. The game's
 // Vulkan driver (MoltenVK, Vulkan on Metal) is the package's. A value the caller set is kept.
 static void bundleEnvironment()

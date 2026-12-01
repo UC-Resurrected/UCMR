@@ -17,7 +17,7 @@
 
 namespace {
 
-// The launcher core's file (launcher/native/build.sh builds it for each system)
+// The launcher core's file (launcher-qt/native/build.sh builds it for each system)
 #ifdef _WIN32
 const QString CoreFile = QStringLiteral("launcher/native/uncharted_native.dll");
 #elif defined(__APPLE__)
@@ -77,7 +77,7 @@ Backend::~Backend()
         m_coreClose();
 }
 
-// The launcher itself is uncharted_native.dll's core (launcher/native/core.cpp), run here: this window sends it the
+// The launcher itself is uncharted_native.dll's core (launcher-qt/native/core.cpp), run here: this window sends it the
 // player's requests and shows its model, dialogs and events.
 void Backend::start()
 {
@@ -99,7 +99,7 @@ void Backend::start()
         return;
     }
     // where the launcher writes: its own folder, or on Linux an absolute UNCHARTED_DATA_ROOT (the AppImage), as the
-    // core decides (launcher/native/port.h data_root)
+    // core decides (launcher-qt/native/port.h data_root)
     QString data = root;
 #ifndef _WIN32
     const QString given = qEnvironmentVariable("UNCHARTED_DATA_ROOT");

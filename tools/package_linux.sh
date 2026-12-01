@@ -157,11 +157,11 @@ u3_patcher() {   # the Uncharted 3 recipe and tools, and the newest multiplayer 
 }
 
 launcher_core() {   # the launcher's native code: its core and the game starter
-    bash launcher/native/build.sh
-    cp launcher/native/libuncharted_native.so launcher/native/game_starter "$out/launcher/native/"
-    cp launcher/native/apply_update "$out/tools/"   # the launcher update's installer (as tools\apply_update.exe on Windows)
+    bash launcher-qt/native/build.sh
+    cp launcher-qt/native/libuncharted_native.so launcher-qt/native/game_starter "$out/launcher/native/"
+    cp launcher-qt/native/apply_update "$out/tools/"   # the launcher update's installer (as tools\apply_update.exe on Windows)
     cp tools/game_files_102.json.gz "$out/tools/"
-    cp launcher/assets/UCMR.ico launcher/assets/icon.png launcher/assets/window_icon.bmp "$out/launcher/assets/"
+    cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }
 
 # ship_libs <folder> <elf files...>: the libraries they load that are Qt's own (Qt and its ICU) or that desktop

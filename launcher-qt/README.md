@@ -1,7 +1,7 @@
 # Uncharted Launcher: Qt window
 
 The launcher's window in Qt 6 (C++ and QML). The launcher itself is the native core in
-`launcher/native/uncharted_native.dll` (`core.cpp`), which this program loads and runs in its own process; there is
+`launcher-qt/native/uncharted_native.dll` (`core.cpp`), which this program loads and runs in its own process; there is
 no Python part.
 
 ## How it works
@@ -19,7 +19,7 @@ no Python part.
 ## Controller
 
 The window works with a game controller alone (Steam Deck, a TV PC). `src/backend.cpp` reads the controllers every
-30 ms through `un_pad_nav` (`launcher/native/gamepads.cpp`, the same SDL3 the game uses) and only while the launcher is
+30 ms through `un_pad_nav` (`launcher-qt/native/gamepads.cpp`, the same SDL3 the game uses) and only while the launcher is
 the active window, so a running game keeps its controller. A yellow outline shows the focused control while a
 controller or the keyboard is in use; moving the mouse hides it.
 
@@ -49,7 +49,7 @@ scrolls the page and runs the actions, and `qml/FocusRing.qml` draws the outline
   `ProgressLine`, `PresetCard`, `PadIcon`, `MessageDialog`; `FocusRing` (the controller / keyboard focus outline).
 
 Open `CMakeLists.txt` in Qt Creator with the Qt 6 kit. The QML files also open in Qt Design Studio. A page's
-sections and rows are written in `launcher/native/pages.cpp`.
+sections and rows are written in `launcher-qt/native/pages.cpp`.
 
 ## Building (Windows)
 

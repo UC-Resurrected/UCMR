@@ -103,7 +103,7 @@ reasons.
 
 ## Where C++ goes
 
-- Launcher: `launcher/native/` (the core, pages, updates, game setup). The window is `launcher-qt/` (Qt/QML).
+- Launcher: `launcher-qt/native/` (the core, pages, updates, game setup); the window is the rest of `launcher-qt/` (Qt).
 - Game runtime and tests: `gow3_pc/` (build with ninja; see its README).
 - New import or recipe steps: a C++ tool built with the launcher, run by the recipe like any other step.
 

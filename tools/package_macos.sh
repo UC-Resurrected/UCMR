@@ -147,7 +147,7 @@ qt_window() {
     : > "$body"
     for entry in icp4:16 icp5:32 ic07:128 ic08:256 ic09:512 ic10:1024; do
         type=${entry%%:*} size=${entry##*:}
-        sips -z "$size" "$size" -s format png launcher/assets/icon.png --out "$set/$size.png" > /dev/null
+        sips -z "$size" "$size" -s format png launcher-qt/assets/icon.png --out "$set/$size.png" > /dev/null
         { printf '%s' "$type"; be32 $(( $(wc -c < "$set/$size.png") + 8 )); cat "$set/$size.png"; } >> "$body"
     done
     { printf 'icns'; be32 $(( $(wc -c < "$body") + 8 )); cat "$body"; } > "$app/Contents/Resources/UCMR.icns"
@@ -222,12 +222,12 @@ u3_patcher() {   # the Uncharted 3 recipe and tools, and the newest multiplayer 
 }
 
 launcher_core() {   # the launcher's native code: its core and the game starter
-    bash launcher/native/build.sh
+    bash launcher-qt/native/build.sh
     mkdir -p "$out/launcher/native" "$out/launcher/assets" "$out/tools" "$out/analysis/uncharted-user"
-    cp launcher/native/libuncharted_native.dylib launcher/native/game_starter "$out/launcher/native/"
-    cp launcher/native/apply_update "$out/tools/"   # the launcher update's installer
+    cp launcher-qt/native/libuncharted_native.dylib launcher-qt/native/game_starter "$out/launcher/native/"
+    cp launcher-qt/native/apply_update "$out/tools/"   # the launcher update's installer
     cp tools/game_files_102.json.gz "$out/tools/"
-    cp launcher/assets/UCMR.ico launcher/assets/icon.png launcher/assets/window_icon.bmp "$out/launcher/assets/"
+    cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }
 
 texts() {

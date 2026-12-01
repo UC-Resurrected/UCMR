@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 # The launcher's window in Qt 6 (C++ + QML). Open this folder in Qt Creator (or the QML files in Qt Design
-# Studio) to edit it. The launcher itself is launcher/native/uncharted_native.dll's core, which this program runs
+# Studio) to edit it. The launcher itself is native/uncharted_native.dll's core, which this program runs
 # (see README.md).
 project(UCMRLauncherQt VERSION 1.0 LANGUAGES CXX)
 
@@ -19,7 +19,7 @@ qt_add_executable(UCMRLauncher
     src/effects.cpp
     src/effects.h
 )
-target_include_directories(UCMRLauncher PRIVATE ../launcher/native)   # native.h: the core's API types
+target_include_directories(UCMRLauncher PRIVATE native)   # native.h: the core's API types
 target_include_directories(UCMRLauncher PRIVATE src)   # effects.h, for the QML type registration
 if (WIN32)
     set_target_properties(UCMRLauncher PROPERTIES WIN32_EXECUTABLE ON)   # a window program, no console
@@ -36,7 +36,7 @@ elseif (APPLE)
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${UCMR_VERSION}" MACOSX_BUNDLE_BUNDLE_VERSION "${UCMR_VERSION}")
 else()
     # the package's own Qt libraries first (launcher-qt/lib, tools/package_linux.sh), so no LD_LIBRARY_PATH is needed;
-    # the menu entry is written by the launcher core at its first start (launcher/native/shortcuts.cpp menu_entry)
+    # the menu entry is written by the launcher core at its first start (native/shortcuts.cpp menu_entry)
     set_target_properties(UCMRLauncher PROPERTIES BUILD_RPATH "\$ORIGIN/lib" INSTALL_RPATH "\$ORIGIN/lib")
 endif()
 
