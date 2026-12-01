@@ -346,7 +346,7 @@ game; it is not a Windows program. Two parts depend on the **host** OS:
 | `helper-source/plat_pc.inc` (277 lines) | PC backend of `plat.h`: PEB walk + PE export lookup of `ws2_32.dll`, `kernel32.dll`, `kernelbase.dll`, `user32.dll`, `gdi32.dll`, `advapi32.dll`, `ucrtbase.dll`; `ms_abi` thunks (`WSF`); Winsock sockets, `VirtualAlloc`, `CreateThread`, `Sleep`, `GetSystemTime`, `RtlGenRandom`, a Win32 one-line text box, `Get/SetEnvironmentVariableA` hand-off (`U3MP_HANDOFF`, `U3MP_RELAY`) | Either a third backend (`plat_linux.inc`) that finds libc through the runtime, or **one PC backend for both systems**: the runtime exports a small table of host functions in the SysV ABI (sockets, alloc, thread, sleep, time, random, env, text box via SDL3), found the way `uncharted_u3_voice` is found today. The second keeps one backend and removes the PEB walk; it is a normal helper version. **Done** that way (v7.267, below) | L — **done** |
 | `helper-source/plat.h` | `PLAT_THREAD_ATTR __attribute__((ms_abi,force_align_arg_pointer))` for threads on PC | **done** (v7.267): System V threads started by the host table; `PLAT_BIND` reads the table at kind 44 | S — **done** |
 | `helper-source/u3_bearssl.inc` | BearSSL's own `_WIN32` autodetection (third-party) | unchanged | none |
-| `helper/u3_pool_init.c` | `movq %gs:0` (guest TCB through the runtime's GS setup) | same on Linux (GS base = guest TCB there) | none |
+| `helper/u3_pool_init.cpp` | `movq %gs:0` (guest TCB through the runtime's GS setup) | same on Linux (GS base = guest TCB there) | none |
 
 The runtime makes `sceNetSocket` answer `ENETUNREACH` on PC so the helper uses host sockets (`plat_net_pick`); on
 Linux the same switch applies with the new backend.
