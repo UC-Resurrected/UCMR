@@ -6,6 +6,7 @@
 // --self-check: the window and the launcher core load, the core says it is ready, then the launcher closes as it does
 // for the player; exit code 0 (the package checks in CI start it with QT_QPA_PLATFORM=offscreen).
 // --screenshots <folder>: a maintainer check (shots.cpp): the window saved as PNG files for every game and tab.
+// Linux: the Qt platform under gamescope (SteamOS's Gaming Mode), the renderer and the start log are startup.cpp's.
 #include <QApplication>
 #include <QDir>
 #include <QFont>
@@ -110,14 +111,16 @@ int main(int argc, char *argv[])
     Navigator navigator(&backend);   // controller and keyboard navigation (navigator.cpp)
     ui::LauncherWindow window(&backend, &navigator);
     startup::windowMade(&window);
-    QObject::connect(&backend, &Backend::readyChanged, &app, [&backend] {   // the core's state into the start log
+    const auto coreState = [&backend] {   // the core's state into the start log
         static QString last;
         const QString state = !backend.error().isEmpty() ? "launcher core: " + backend.error()
                               : backend.ready()          ? QString("launcher core ready")
                                                          : QString();
         if (!state.isEmpty() && state != last)
             startup::note(last = state);
-    });
+    };
+    QObject::connect(&backend, &Backend::readyChanged, &app, coreState);
+    coreState();   // (ready already)
     QObject::connect(&backend, &Backend::finished, &app, &QCoreApplication::quit);
     // at the last size and place; with --play no window unless a question needs one
     window.restoreGeometry(direct.isEmpty() && shots.isEmpty());
