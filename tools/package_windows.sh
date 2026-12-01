@@ -32,7 +32,8 @@ if [[ ${MSYSTEM:-} == CLANGARM64 ]]; then arch=arm64 env=clangarm64; else arch=x
 [[ -d $msys/$env/bin ]] && export PATH="$msys/$env/bin:$PATH"
 small_ffmpeg=downloads/ffmpeg-8.1.1-min/bin   # tools/build_ffmpeg.sh: the decoders the port uses, nothing else
 # ccache is optional: the CI installs it and restores .ccache, a local build without it compiles as before. The C++
-# programs compile one source at a time, so ccache can reuse the objects that did not change.
+# programs compile one object per source (several at once, compile_bg), so ccache can reuse the objects that did not
+# change.
 CXX=(clang++)
 CMAKE_CACHE=()
 if command -v ccache >/dev/null; then
@@ -42,6 +43,21 @@ fi
 # the importers compute the same bytes on every processor: no fused multiply-add (arm64 would round a*b+c once, x86-64
 # twice) and a signed char, as on x86-64 (Linux on arm64 makes it unsigned); on x86-64 both change nothing
 EXACT=(-ffp-contract=off -fsigned-char)
+# compile_bg <object> <source> <flags...>: compiles in the background, one compile per processor at once;
+# compiled_all waits for them all and stops when any failed. The callers keep their object lists in source order, so
+# each program links exactly as when they compiled one after another.
+compile_max=$(nproc 2> /dev/null || echo 4)
+compile_bg() {
+    local o=$1 s=$2
+    shift 2
+    "${CXX[@]}" "$@" -c "$s" -o "$o" &
+    while (( $(jobs -rp | wc -l) >= compile_max )); do sleep 0.1; done
+}
+compiled_all() {
+    local p failed=0
+    for p in $(jobs -p); do wait "$p" || failed=$((failed + 1)); done
+    (( failed == 0 )) || { echo "$failed sources did not compile" >&2; exit 1; }
+}
 obj=dist/stage/obj
 source tools/winres/winres.sh   # winres: every program and DLL built here gets version information and a manifest
 
@@ -141,9 +157,10 @@ u2_import() {   # Uncharted 2's importer and its list of what it makes (it reads
         "$fx/dctools/texcodec.cpp" "$fx/dctools/hkconvert.cpp" "$fx/dctools/ps3fp.cpp" "$fx/dctools/ps4mats.cpp" "$fx/dctools/ps4actor.cpp" \
         "$fx/dctools/anim.cpp" "$fx/dctools/skel.cpp" "$fx/dctools/fgcoll.cpp" "$fx/dctools/dcconv.cpp" "$fx/dctools/normal_blend.cpp"; do
         o=$dir/${s//\//_}.o
-        "${CXX[@]}" "${flags[@]}" -c "$s" -o "$o"
+        compile_bg "$o" "$s" "${flags[@]}"
         objs+=("$o")
     done
+    compiled_all
     winres "$dir/winres.o" u2import.exe "UCMR Uncharted 2 multiplayer import"
     "${CXX[@]}" -municode -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp "${objs[@]}" "$dir/winres.o" \
         -lbcrypt -lshell32 -lole32 -luuid -ladvapi32 -o "$out/u2mp/bin/u2import.exe"
@@ -195,10 +212,11 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
         "$fx/coop-voice2/apply_coop_vox.cpp" "$fx/dctools/net_edits.cpp" \
         "$fx/eula-batch/make_eula.cpp" "$fx/wall-emblem/make_emblem.cpp" "$fx/dctools/lab_reg.cpp" "$fx/world-levels/world_levels.cpp" "$fx/dctools/normal_blend.cpp"; do
         o=$dir/${s//\//_}.o
-        "${CXX[@]}" "${flags[@]}" -MMD -MF "$o.d" -c "$s" -o "$o"
+        compile_bg "$o" "$s" "${flags[@]}" -MMD -MF "$o.d"
         objs+=("$o")
         echo "$o $s" >> "$dir/objects.txt"
     done
+    compiled_all
     # the code id of every u3fix step (tools/code_ids.cpp: a hash of the compiled code that step runs, written into
     # u3fix.exe): the import reruns a recipe step only when its own code changed, not when any of u3fix.exe changed
     "${CXX[@]}" -std=c++20 -O2 -municode -static -s -o "$obj/code_ids.exe" tools/code_ids.cpp -lbcrypt
@@ -219,9 +237,10 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     for s in "$im/u3import.cpp" "$im/recipe.cpp" "$im/net18adapt.cpp" "$im/mpimage.cpp" "$im/ps3keep.cpp" "$im/ps3values.cpp" "$im/common.cpp" "$fx/dctools/psarc.cpp" "$fx/dctools/dc.cpp" "$fx/dctools/fixlib.cpp" \
         launcher-qt/native/prepare.cpp launcher-qt/native/link.cpp launcher-qt/native/system.cpp; do
         o=$dir/${s//\//_}.o
-        "${CXX[@]}" "${flags[@]}" -c "$s" -o "$o"
+        compile_bg "$o" "$s" "${flags[@]}"
         objs+=("$o")
     done
+    compiled_all
     winres "$dir/winres.o" u3import.exe "UCMR Uncharted 3 multiplayer import"
     "${CXX[@]}" -municode -static -s -Wl,--gc-sections -Wl,--no-insert-timestamp "${objs[@]}" "$dir/winres.o" \
         -lbcrypt -lshell32 -lole32 -luuid -ladvapi32 -o "$out/u3mp/bin/u3import.exe"
