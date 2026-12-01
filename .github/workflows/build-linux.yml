@@ -364,8 +364,7 @@ jobs:
           PKG=$t/UCMR_linux IMAGE=$t/www/UCMR_linux.AppImage bash tools/package_appimage.sh
           cp dist/UCMR_linux.tar.gz "$t/www/"
           mv "$t/www/UCMR_linux.AppImage" "$t/www/UCMR_linux_x64.AppImage"
-          printf 'not the AppImage
-' > "$t/www/UCMR_linux.AppImage"   # taken over the x64 name, the update would fail
+          echo 'not the AppImage' > "$t/www/UCMR_linux.AppImage"   # taken over the x64 name, the update would fail
           asset() { echo "{\"name\": \"$1\", \"size\": $(stat -c %s "$t/www/$1"), \"digest\": \"sha256:$(sha256sum "$t/www/$1" | cut -d' ' -f1)\", \"browser_download_url\": \"http://127.0.0.1:8765/$1\"}"; }
           echo "[{\"tag_name\": \"v99.0.0\", \"draft\": false, \"body\": \"\", \"assets\": [$(asset UCMR_linux.tar.gz), $(asset UCMR_linux.AppImage), $(asset UCMR_linux_x64.AppImage)]}]" > "$t/www/releases.json"
           busybox httpd -f -p 127.0.0.1:8765 -h "$t/www" & server=$!
@@ -461,7 +460,8 @@ jobs:
           # the x64 names, and the names launchers and AppImages made before look for (the same files; each AppImage
           # name has its own .zsync, tools/package_appimage.sh)
           cp dist/UCMR_linux.tar.gz dist/UCMR_linux_x64.tar.gz && cp dist/UCMR_linux.AppImage dist/UCMR_linux_x64.AppImage
-          gh release upload "$TAG" dist/UCMR_linux_x64.tar.gz dist/UCMR_linux_x64.AppImage dist/UCMR_linux_x64.AppImage.zsync \n            dist/UCMR_linux.tar.gz dist/UCMR_linux.AppImage dist/UCMR_linux.AppImage.zsync
+          gh release upload "$TAG" dist/UCMR_linux_x64.tar.gz dist/UCMR_linux_x64.AppImage dist/UCMR_linux_x64.AppImage.zsync \
+            dist/UCMR_linux.tar.gz dist/UCMR_linux.AppImage dist/UCMR_linux.AppImage.zsync
 
   # The package on other distributions: each container gets only what a desktop install of that system has for sure
   # (its GL / EGL stack with Mesa, X11 / xcb, xkbcommon, fontconfig / freetype, GLib, D-Bus), not the rarer libraries
