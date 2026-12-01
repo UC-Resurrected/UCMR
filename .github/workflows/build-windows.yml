@@ -179,9 +179,12 @@ jobs:
         run: |
           clang++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Ilauncher-qt/native launcher-qt/native/ps4save_smoke.cpp \
             -o ps4save_smoke.exe
-          ./ps4save_smoke.exe "$(cygpath -w "$PWD/launcher-qt/native/uncharted_native.dll")" | tee ps4save.log
-          grep FAIL ps4save.log | while IFS= read -r l; do echo "::error::ps4save_smoke: $l"; done
-          ! grep -q FAIL ps4save.log
+          # the program's exit code is the number of failed checks (no grep pipeline: this shell runs with pipefail)
+          status=0
+          ./ps4save_smoke.exe "$(cygpath -w "$PWD/launcher-qt/native/uncharted_native.dll")" > ps4save.log || status=$?
+          cat ps4save.log
+          while IFS= read -r l; do if [[ $l == FAIL* ]]; then echo "::error::ps4save_smoke: $l"; fi; done < ps4save.log
+          exit $status
 
       - name: Compiler cache after the build
         if: always()
