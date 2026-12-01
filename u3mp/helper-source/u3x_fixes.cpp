@@ -12561,6 +12561,7 @@ uint8_t *u3h_handle_obj(uint8_t *h);
 uint8_t *u3h_cam_mgr(uintptr_t base, int32_t screen);
 uint8_t *u3h_anim_cmd_buffer(void);
 void u3h_loop_src119(uint8_t *buf, uint32_t n);
+int u3x_xp_ps3_present(void);   // v7.280: a PS3 player is in the party or match session (xp)
 
 uint32_t u3x_anim_pack_body(uintptr_t base, uint8_t *msg, uint8_t *bs, uint8_t *actor, uint8_t **tabs, int32_t param5,
                             int32_t param6, uint8_t **buf);
@@ -12606,6 +12607,9 @@ struct Notes {
     uint32_t index[MAX_NOTES];     // table: index in the art group's animation table
     uint32_t group[MAX_NOTES];     // table: art group code
     uint32_t use[MAX_NOTES];       // entry number of each animation use, in order
+    uint32_t sid[MAX_NOTES];       // table: the animation's name id (wide form)
+    uint32_t gsid[MAX_NOTES];      // table: the art group's name id (wide form)
+    bool wide;                     // the wide form: ids and groups by name, every phase in 16 bits
     uint32_t entries;              // E
     uint32_t uses;                 // R
     int32_t total[MAX_LAYERS];     // counted commands per layer
@@ -12708,19 +12712,28 @@ U3X_FN bool pack_camera(uintptr_t base, uint8_t *bs, uint8_t *actor) {
 }
 
 // notes one use of the pair (index, art group code)
-U3X_FN void note(Notes *t, uint32_t index, uint32_t group) {
+U3X_FN void note(Notes *t, uint32_t index, uint32_t group, uint32_t sid, uint32_t gsid) {
     uint32_t e = 0;
     while (e < t->entries && !(t->index[e] == index && t->group[e] == group)) e++;
     if (e == t->entries) {
         if (t->entries < MAX_NOTES) {
             t->index[e] = index;
             t->group[e] = group;
+            t->sid[e] = sid;
+            t->gsid[e] = gsid;
             t->entries += 1;
         } else {
             e = MAX_NOTES;
         }
     }
     if (t->uses < MAX_NOTES) t->use[t->uses++] = e;
+}
+
+// v7.280: the name id of an art group code: one of the actor's 8 groups (its +0x18, as u3x_anim_lookup compares), or a
+// code that already is a name id (a group outside the 8)
+U3X_FN uint32_t group_sid(uint8_t **tabs, uint32_t code) {
+    if (code >= 8) return code;
+    return tabs[code] ? rd<uint32_t>(tabs[code], 0x18) : 0;
 }
 
 U3X_FN bool not_found(uint32_t id) {
@@ -12755,13 +12768,13 @@ U3X_FN [[clang::minsize]] bool collect(uintptr_t base, List list, uint8_t **tabs
             if (!u3x_anim_lookup(base, &group, &index, id, whole, tabs) || index == -1 ||
                 (static_cast<uint32_t>(index) & ~0xfffu))
                 return not_found(id);
-            note(t, static_cast<uint32_t>(index), group);
+            note(t, static_cast<uint32_t>(index), group, id, group_sid(tabs, group));
         } else if (kind == K_SNAPSHOT && !dropped) {
             const uint32_t pose = param5 ? ANIM_TENSE_IDLE : ANIM_BINDPOSE;
             uint8_t *table = u3x_art_tab(tabs[0]);
             const int32_t index = table ? u3x_tab_find(table, pose) : -1;
             if (index == -1) return not_found(pose);
-            note(t, static_cast<uint32_t>(index), 0);
+            note(t, static_cast<uint32_t>(index), 0, pose, group_sid(tabs, 0));
         }
     }
     return true;
@@ -12781,16 +12794,24 @@ U3X_FN void write_table(uint8_t *bs, const Notes *t) {
     const uint32_t e = t->entries;
     u3x_bsw(bs, e, 5);
     u3x_bsw(bs, e == t->uses ? 1 : 0, 1);
-    for (uint32_t i = 0; i < e; i++) u3x_bsw(bs, t->index[i], 12);
+    // v7.280: the wide form names each animation by its name id (32 bits) and each art group by its name id (escape 7
+    // and 32 bits), so the receiver needs no slot numbering of its own. PS3 1.19 numbers a remote character's 8 art
+    // groups its own way, and reads a code of 7 or more as a group name id: slot numbers from this PC's actor put it on a
+    // missing group, a fatal assert (RPCS3 trap at PS3 0x386f84). Both readers (PS3 0x3869cc, u3x_decode_anim) take it.
+    const uint32_t *code = t->wide ? t->gsid : t->group;
+    for (uint32_t i = 0; i < e; i++) {
+        if (t->wide) u3x_bsw(bs, t->sid[i], 32);
+        else u3x_bsw(bs, t->index[i], 12);
+    }
 
     bool same = true;
     for (uint32_t i = 1; i < e; i++)
-        if (t->group[i] != t->group[0]) same = false;
+        if (code[i] != code[0]) same = false;
     u3x_bsw(bs, same ? 1 : 0, 1);
     if (same) {
-        write_group_code(bs, e ? t->group[0] : 0);
+        write_group_code(bs, e ? code[0] : 0);
     } else {
-        for (uint32_t i = 0; i < e; i++) write_group_code(bs, t->group[i]);
+        for (uint32_t i = 0; i < e; i++) write_group_code(bs, code[i]);
     }
 }
 
@@ -12830,8 +12851,9 @@ U3X_FN void write_phase(Out *o, const uint8_t *cmd) {
         whole = anim;
 
     const uint32_t frames = frame_count(whole);
-    const uint32_t bits = frames < 9 ? 4 : frames > 64 ? 16 : 8;
-    const uint32_t scale = frames < 9 ? F_15 : frames > 64 ? F_65535 : F_255;
+    // the wide form: every phase in 16 bits, as both readers take it
+    const uint32_t bits = o->t->wide ? 16 : frames < 9 ? 4 : frames > 64 ? 16 : 8;
+    const uint32_t scale = o->t->wide ? F_65535 : frames < 9 ? F_15 : frames > 64 ? F_65535 : F_255;
     const uint32_t q =
         u3x_ppc_ctiwz(f_div(f_mul(phase, scale), f_sub(f_from_int(static_cast<int32_t>(frames)), F_ONE)));
     o->depth += 1;
@@ -12916,7 +12938,7 @@ U3X_FN [[clang::minsize]] void write_commands(uintptr_t base, uint8_t *bs, List 
             const uint32_t e = o.use < MAX_NOTES ? t->use[o.use] : MAX_NOTES;
             const uint8_t *pose = e < t->entries && t->group[e] < 7 ? u3x_anim_by_index(tabs[t->group[e]], static_cast<int32_t>(t->index[e])) : nullptr;
             const uint32_t frames = pose ? u3x_v_frames(pose) : 0;
-            u3x_bsw(bs, 0, frames > 64 ? 16 : frames > 8 ? 8 : 4);
+            u3x_bsw(bs, 0, t->wide || frames > 64 ? 16 : frames > 8 ? 8 : 4);
             o.use += 1;
         } else if (kind == K_EMPTY_POSE) {
             depth_check(&o);
@@ -12962,12 +12984,15 @@ U3X_FN uint32_t pack(uintptr_t base, uint8_t *msg, uint8_t *bs, uint8_t *actor, 
     const uint32_t n = block.written < CMD_CAPACITY ? block.written : CMD_CAPACITY;
     if (ec()[0] & 0x1000) u3h_loop_src119(words, n);
 
-    u3x_bsw(bs, 0, 1);     // animation indexes are 12 bits wide
+    // v7.280: the wide form while a PS3 player is in the session (see write_table), else 12-bit indexes
+    const bool wide = u3x_xp_ps3_present() != 0;
+    u3x_bsw(bs, wide ? 1 : 0, 1);
     pack_actor_frame(base, bs, actor);
     if ((rd<uint32_t>(msg, 0x148) & 1) && !pack_camera(base, bs, actor)) return 0;
 
     Notes notes;
-    for (uint32_t i = 0; i < MAX_NOTES; i++) notes.index[i] = notes.group[i] = notes.use[i] = 0;
+    for (uint32_t i = 0; i < MAX_NOTES; i++) notes.index[i] = notes.group[i] = notes.use[i] = notes.sid[i] = notes.gsid[i] = 0;
+    notes.wide = wide;
     for (int32_t i = 0; i < MAX_LAYERS; i++) notes.total[i] = 0;
     notes.entries = 0;
     notes.uses = 0;
@@ -46517,7 +46542,7 @@ XP_RO const char xt_sent[] = "to PS3 member ";
 XP_RO const char xt_sent2[] = " over the game link: ";
 XP_RO const char xt_hooks[] = "event hooks in this image (bit per sub 10..25): ";
 XP_RO const char xt_nohook[] = "no type 58 tail hooks in this image: Message events keep the PC layout";
-U3X_RO const char xt_md_ps3[] = "a PS3 member is in the session: this PC's member data sent again, its three fields in PS3 order (flagged), ";
+U3X_RO const char xt_md_ps3[] = "a PS3 member is in the session: animation states in the wide form (v7.280), this PC's member data sent again, its three fields in PS3 order (flagged), ";
 U3X_RO const char xt_md_pc[] = "no PS3 member left in the session: this PC's member data sent again as before, ";
 XP_RO const char xt_s_match[] = "match session";
 XP_RO const char xt_s_party[] = "party session";
@@ -46867,6 +46892,10 @@ XP_FN bool session_ps3(const uint8_t *session) {
     return false;
 }
 }  // namespace xp
+
+// v7.280: 1 while the party or the match session has a PS3 player (u3x_xp_member_tick keeps st.md_ps3 every frame): the
+// animation packer then sends its wide form (g49c::write_table)
+extern "C" XP_FN int u3x_xp_ps3_present(void) { return xp::st.md_ps3[0] || xp::st.md_ps3[1] ? 1 : 0; }
 
 // ===== v7.253 A0: net diagnostics baseline (ps3net/NETCODE-MAP 24, row A0) =====
 // "U3MP net:" lines in boot.log, readable without tools, for every peer (PC or PS3):
@@ -52260,6 +52289,9 @@ JP_RO const char t_lock[] = "318 out room 0x", t_lock2[] = " value ", t_lock3[] 
 JP_RO const char t_why[] = "a late-join slot is in use\0the rules refuse a late join\0the match room is full\0the party does not fit the playlist\0matchmaking";
 JP_RO const char t_rp[] = ")";
 JP_RO const char t_resv[] = "reserved ", t_resv2[] = " ids for 0x11b (10 s, the owner's table)", t_resv_no[] = ": slot reservation refused (all or nothing, ids ";
+// v7.279: the 0x11b waits for the game link to the joiner (sent before it, the message was lost: the joiner never started)
+JP_RO const char t_held_link[] = ": its game link is not up yet", t_link_gone[] = "0x11b not sent to ",
+                 t_link_gone2[] = ": its game link did not come up in 30 s";
 JP_RO const char t_late103[] = "late-join page: 0x103 in: match room left, net state 0x26, party kept";
 JP_RO const char t_fwd[] = "0x103 forwarded to the party (party owner), room ";
 JP_RO const char t_hold[] = "LoadLevels: late joiner of a PS3-order owner: no ReadyToStart here (x023 not applied), the game's step to Playing";
@@ -52500,9 +52532,24 @@ JP_FN void owner_tick(uintptr_t base, uint32_t ns, uint32_t t) {
             put(base, l.s(t_noplay));
             continue;
         }
-        const int a = owner_step(level, pmsg::in_session(ms, name), busy, refused, t - st.due_since[i]);
+        int a = owner_step(level, pmsg::in_session(ms, name), busy, refused, t - st.due_since[i]);
         Line l;
         l.s(t_pre);
+        if (a == O_SEND) {   // v7.279: only over an active game link (a message to a pending connection is dropped)
+            const uint8_t *e = u3h_gt_entry_by_id(base, rd<int32_t>(m, 0x34));
+            if (!e || u3h_gt_conn_state(base, rd<int32_t>(e, 0)) != 2) {
+                if (t - st.due_since[i] > LAST_WAIT) {
+                    st.due[i] = 0;
+                    xp::name16(l.s(t_link_gone), name);
+                    put(base, l.s(t_link_gone2));
+                } else if (st.noted[i] != 4) {
+                    st.noted[i] = 4;
+                    xp::name16(l.s(t_held), name);
+                    put(base, l.s(t_held_link));
+                }
+                continue;
+            }
+        }
         if (a == O_DROP) {
             st.due[i] = 0;
             if (level > 0 && level < LEVEL_V2) {
@@ -56302,3 +56349,14 @@ U3X_FN int u3x_host_bind(uintptr_t open, uintptr_t read, uintptr_t close) {
 U3X_FN const void *u3x_host(void) { return g_host; }
 }  // extern "C"
 // ===== v7.267 host table end =====
+
+// ===== v7.279 friends: our presence again when the friend list changes =====
+// RPCN gives a new friend none of our presence, and the presence tick (G18) sends only changes: a new friend saw us
+// without a lobby or match until something changed here. The C part (so_notify) marks FriendNew / FriendLost; its
+// friend tick then calls this before the presence tick, which sends the presence again, even unchanged.
+extern "C" U3X_FN void u3x_presence_force(uintptr_t base) {
+    using namespace r2_G18::g18;
+    zero(published(base), DATA_SIZE);
+    friends<uint32_t>(base, 0xc0) = 0;
+}
+// ===== v7.279 friends end =====
