@@ -29,6 +29,7 @@ constexpr uint32_t T_MAP = 0x24, T_RANK = 0x29, T_TAB = 0x2d, T_NEW = 0x2f, T_PR
 
 constexpr uint32_t NONE = 0xffffffffu;
 constexpr uint32_t GRADIENT_ICON = 0x6e9d9193u;   // gradient bar texture, the tab box art
+constexpr uint32_t TAB_GRADIENT = 0x81;           // icon flag: laid out at the box, drawn over all of it, turned
 constexpr uint32_t TAB_COLOUR = 0xa09ca4aeu;      // own colour of a flat tab box
 constexpr uint32_t TRACK_COLOUR = 0xff000000u;    // opaque black
 constexpr uint32_t EMBLEM_PAGE = 0x85d761b5u;
@@ -62,13 +63,22 @@ using TextureByName = void *(*)(uintptr_t dictionary, const char *name);
     item[10] = F_ONE;
 }
 
-// tab box (type 0x2d)
+// the launcher's multiplayer image patch "tab boxes" (patch_tables.cpp tab_gradient_box) is in the image: its stub's
+// first bytes, cmp dword [r10+0x10], 0x81, in the dead assert branch at 0x640662
+U3X_FN bool gradient_stub(uintptr_t base) {
+    return at<uint32_t>(base + 0x640662) == 0x107a8141u && at<uint32_t>(base + 0x640666) == 0x81u;
+}
+
+// tab box (type 0x2d). v7.275: PS3's box, the gradient-bar texture over the whole box turned 180 degrees in the tab's
+// colour (PS3 f_25d740 case 0x2d): a type-3 icon of that texture with flag 0x81, which the launcher's image patch lays
+// out at the box and draws that way. Without the patch or the texture, or with ec[1] bit 12, PS4's flat box as before.
 U3X_FN void tab_box(uintptr_t base, uint32_t *item, const uint64_t *r) {
     const uint32_t mode = u3h_h13_mode();   // always called: it records the mode
     if (mode != 2 || !(ext_ea()[240] & 4)) return;
     uint32_t *ec = ext_ec();
-    if (ec[1] & (1u << 12)) {
-        u3x_tab_icon_item(base, item, reinterpret_cast<const uint32_t *>(r[7]));
+    if (!(ec[1] & (1u << 12)) && gradient_stub(base) &&
+        u3x_tab_icon_item(base, item, reinterpret_cast<const uint32_t *>(r[7]))) {
+        item[4] = TAB_GRADIENT;
         return;
     }
     item[0] = T_BOX;

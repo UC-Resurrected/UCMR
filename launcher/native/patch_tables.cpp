@@ -330,6 +330,38 @@ Patch dropdown_value_column() {
                       B("eb3e") + cc(6))});
 }
 
+// Uncharted 3 multiplayer tab boxes, 1 Dec 2026: PS3 draws the box behind each tab (menu item 0x2d: the Profile,
+// Stats, Loadouts, Emblem, Missions, ... tab bars) as the gradient-bar texture stretched over the whole box and turned
+// 180 degrees (strongest at the bottom), in the tab's colour (PS3 f_25d740 case 0x2d). PS4 has no 0x2d draw. The
+// helper (v7.275, G61 tab_box) turns the item into a type-3 icon of that texture with flags 0x81 when it finds the stub
+// below. Two changes make PS4's icon code draw it the PS3 way:
+// - layout (0x6413c9): an icon with flag 0x81 is laid out at its box like the stretched 0x80 icon (was: 0x80 only; no
+//   other flag value sets bit 7);
+// - draw (0x64231b): a 0x81 icon goes to a stub in a dead assert branch of 0x6405c0 (0x640662: the count it asserts was
+//   already checked to be above 0 at 0x64062a). The stub keeps the box as laid out (no clamp to the texture's own size
+//   and no aspect fit, which made v6.41's boxes small) and continues at the stretched icon's quad (0x6429c1) with UV
+//   fractions -1: the whole texture, turned 180 degrees. Every other icon takes its old path.
+// Offsets count from the draw site's pattern (0x64230f in the 1.02 executable). UNCHARTED_TAB_GRADIENT=0 skips it; the
+// helper then keeps PS4's flat box.
+Patch tab_gradient_box() {
+    const long long draw = 0x64231b - 0x64230f, cave = 0x640662 - 0x64230f, layout = 0x6413c9 - 0x64230f;
+    const long long plain = 0x6424f8 - 0x64230f, quad = 0x6429c1 - 0x64230f;
+    std::string stub = B("41817a1081000000")                            // cmp dword [r10+0x10], 0x81
+                     + B("0f85") + i32(plain - (cave + 14))              // jne: the plain icon path, as before
+                     + B("c5f8298da0dfffff")                             // vmovaps [rbp-0x2060], xmm1 (the colour)
+                     + B("4c89d3 4c89d0")                                // mov rbx, r10; mov rax, r10 (the item)
+                     + B("c5fa108558e1ffff c5fa108d5ce1ffff")            // vmovss xmm0 / xmm1 = box width / height
+                     + B("b9000080bf c5f96ed9")                          // mov ecx, -1.0f; vmovd xmm3, ecx
+                     + B("e9") + i32(quad - (cave + 58));                // jmp: xmm6 = xmm3, then the quad
+    return patch("Uncharted 3 multiplayer tab boxes: PS3's gradient box (helper item flag 0x81)",
+                 {several("c5d015e7 c5c815c0 c5d815c8 41817a1080000000 0f85cf010000 c5f8298da0dfffff 4c89d3",
+                          {{draw + 8, B("0f85cf010000"), B("0f85") + i32(cave - (draw + 14))},
+                           {cave, B("488b054f215b01 4885c0 7427 488d3d5db0e400 488d35ffafe400 488d1578b0e400"
+                                    " 488d0dc6bbd600 41b8cd000000 4531c9 ffd0 cd41 418b442418"),
+                            stub},
+                           {layout, B("817b1080000000 7519"), B("f6431080 741c 0f1f00")}})});
+}
+
 // Uncharted 2, chapter 21 (the convoy) above 60 FPS, 28 Nov 2026: a vehicle's speed controller counts its frame time in
 // ticks of the game clock (1/300 s) and divides by that count. A frame shorter than one tick (8 ms at 120 FPS) counts 0
 // ticks, the target speed comes out infinite or NaN, and SetTargetSpeed_mps stops the game on its
@@ -905,6 +937,7 @@ Patches mp_image_patches(const std::string &exe) {
     if (exe != "big3-ps4_Shipping.elf") return patches;
     if (env("UNCHARTED_DROPDOWN_HIDDEN_ROWS", "1") != "0") patches.push_back(dropdown_hidden_rows());
     if (env("UNCHARTED_DROPDOWN_VALUE_COLUMN", "1") != "0") patches.push_back(dropdown_value_column());
+    if (env("UNCHARTED_TAB_GRADIENT", "1") != "0") patches.push_back(tab_gradient_box());
     return patches;
 }
 

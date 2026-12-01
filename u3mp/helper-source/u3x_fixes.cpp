@@ -14385,6 +14385,7 @@ constexpr uint32_t T_MAP = 0x24, T_RANK = 0x29, T_TAB = 0x2d, T_NEW = 0x2f, T_PR
 
 constexpr uint32_t NONE = 0xffffffffu;
 constexpr uint32_t GRADIENT_ICON = 0x6e9d9193u;   // gradient bar texture, the tab box art
+constexpr uint32_t TAB_GRADIENT = 0x81;           // icon flag: laid out at the box, drawn over all of it, turned
 constexpr uint32_t TAB_COLOUR = 0xa09ca4aeu;      // own colour of a flat tab box
 constexpr uint32_t TRACK_COLOUR = 0xff000000u;    // opaque black
 constexpr uint32_t EMBLEM_PAGE = 0x85d761b5u;
@@ -14418,13 +14419,22 @@ using TextureByName = void *(*)(uintptr_t dictionary, const char *name);
     item[10] = F_ONE;
 }
 
-// tab box (type 0x2d)
+// the launcher's multiplayer image patch "tab boxes" (patch_tables.cpp tab_gradient_box) is in the image: its stub's
+// first bytes, cmp dword [r10+0x10], 0x81, in the dead assert branch at 0x640662
+U3X_FN bool gradient_stub(uintptr_t base) {
+    return at<uint32_t>(base + 0x640662) == 0x107a8141u && at<uint32_t>(base + 0x640666) == 0x81u;
+}
+
+// tab box (type 0x2d). v7.275: PS3's box, the gradient-bar texture over the whole box turned 180 degrees in the tab's
+// colour (PS3 f_25d740 case 0x2d): a type-3 icon of that texture with flag 0x81, which the launcher's image patch lays
+// out at the box and draws that way. Without the patch or the texture, or with ec[1] bit 12, PS4's flat box as before.
 U3X_FN void tab_box(uintptr_t base, uint32_t *item, const uint64_t *r) {
     const uint32_t mode = u3h_h13_mode();   // always called: it records the mode
     if (mode != 2 || !(ext_ea()[240] & 4)) return;
     uint32_t *ec = ext_ec();
-    if (ec[1] & (1u << 12)) {
-        u3x_tab_icon_item(base, item, reinterpret_cast<const uint32_t *>(r[7]));
+    if (!(ec[1] & (1u << 12)) && gradient_stub(base) &&
+        u3x_tab_icon_item(base, item, reinterpret_cast<const uint32_t *>(r[7]))) {
+        item[4] = TAB_GRADIENT;
         return;
     }
     item[0] = T_BOX;
@@ -29879,6 +29889,7 @@ void u3x_emblem_shutdown(uintptr_t base);
 void u3x_lan_shutdown(uintptr_t base);
 void u3x_friend_shutdown(uintptr_t base, void *s);
 void u3x_lobby_scene_shutdown(uintptr_t base);
+const char *u3x_random_stage(uintptr_t base, void *s);
 // this part
 void u3x_stage_tick(uintptr_t base, void *s);
 void u3x_net_shutdown_parts(uintptr_t base, void *s);
@@ -30016,9 +30027,14 @@ U3X_FN void stage_keep(uintptr_t base, void *s, void *find) {
     }
     u3x_title_unwant(base, s);
 
-    // no stage named: the helper's default
+    // no stage named (a new multiplayer start): a random map's lobby stage as on PS3 (v7.275), else the helper's default
     if (stage[0] == 0) {
-        for (unsigned i = 0; i < sizeof default_stage; i++) stage[i] = default_stage[i];
+        const char *pick = u3x_random_stage(base, s);
+        if (!pick) pick = default_stage;
+        for (unsigned i = 0; i < 32; i++) {
+            stage[i] = pick[i];
+            if (pick[i] == 0) break;
+        }
         st[0] |= ST_DEFAULT_NAMED;
     }
 
@@ -31146,7 +31162,60 @@ U3X_FN uint8_t *map_entries(void *s, int32_t &count) {
     return map_entries(s, count, v);
 }
 
+// v7.275: the competitive lobby stages are the map table's "...multi-stage" names (the co-op maps have their own)
+U3X_FN bool multi_stage(const char *name) {
+    static constexpr char tail[] = "multi-stage";
+    uint32_t n = 0;
+    while (n < 32 && name[n]) n++;
+    if (n >= 32 || n < sizeof tail - 1) return false;   // the stage name buffer holds 31 characters
+    for (uint32_t i = 0; i < sizeof tail - 1; i++)
+        if (name[n - (sizeof tail - 1) + i] != tail[i]) return false;
+    return true;
+}
+
+U3X_BSS uint32_t last_random_stage;   // the id of the stage picked at the last multiplayer start
+
 }  // namespace s03_part2
+
+// v7.275: PS3 shows a different map behind the lobby at every multiplayer start. A random one of the map table's
+// competitive lobby stages, leaving out the ones that failed this session (the stage guard's list) and, when there is
+// another one, the one picked last time; null when there is none (the caller keeps its default).
+extern "C" U3X_FN const char *u3x_random_stage(uintptr_t base, void *s) {
+    using namespace s03_part2;
+    int32_t count = 0;
+    uint8_t *e = map_entries(s, count);
+    if (!e) return nullptr;
+    const char *names[64];
+    uint32_t ids[64];
+    int n = 0;
+    const uint32_t *b = bad();
+    for (int32_t i = 0; i < count && n < 64; ++i) {
+        const char *name = rd<const char *>(e + static_cast<uintptr_t>(i) * MAP_ENTRY, 0x80);
+        if (!ptr_ok(name) || !multi_stage(name)) continue;
+        const uint32_t sid = u3h_crc_sid(name);
+        bool skip = false;
+        for (int k = 0; k < 16; ++k) if (b[k] == sid) skip = true;
+        for (int k = 0; k < n; ++k) if (ids[k] == sid) skip = true;
+        if (skip) continue;
+        names[n] = name;
+        ids[n] = sid;
+        n++;
+    }
+    if (n == 0) return nullptr;
+    if (n > 1) {   // not the same stage twice in a row
+        for (int k = 0; k < n; ++k) {
+            if (ids[k] != last_random_stage) continue;
+            names[k] = names[n - 1];
+            ids[k] = ids[n - 1];
+            n--;
+            break;
+        }
+    }
+    const uint32_t mix = static_cast<uint32_t>(u3x_loc_now(base)) * 0x9e3779b1u;
+    const int k = static_cast<int>((mix >> 16) % static_cast<uint32_t>(n));
+    last_random_stage = ids[k];
+    return names[k];
+}
 
 // 4.13
 extern "C" U3X_FN int u3x_stage_unwant(uintptr_t base, uint32_t sid) {
