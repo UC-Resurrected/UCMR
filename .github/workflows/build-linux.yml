@@ -714,10 +714,12 @@ jobs:
           mkdir -p ~/deps/box64/bin
           cp "$RUNNER_TEMP/box64/build/box64" ~/deps/box64/bin/
           ~/deps/box64/bin/box64 --version
-          # SDL3 for the launcher's Controls page (the game runtime's is x86-64): the runtime's version, with its license
+          # SDL3 for the launcher's Controls page (the game runtime's is x86-64): the runtime's version, with its license;
+          # the launcher uses only its gamepads, so it is built without windows (no X11 or Wayland)
           git clone -q --depth 1 -b "$SDL3_VERSION" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/sdl"
           cmake -S "$RUNNER_TEMP/sdl" -B "$RUNNER_TEMP/sdl/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$HOME/deps/sdl3" -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF > "$RUNNER_TEMP/sdl.log" 2>&1 &&
+            -DCMAKE_INSTALL_PREFIX="$HOME/deps/sdl3" -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_UNIX_CONSOLE_BUILD=ON \
+            > "$RUNNER_TEMP/sdl.log" 2>&1 &&
             cmake --build "$RUNNER_TEMP/sdl/build" >> "$RUNNER_TEMP/sdl.log" 2>&1 &&
             cmake --install "$RUNNER_TEMP/sdl/build" >> "$RUNNER_TEMP/sdl.log" 2>&1 || { tail -40 "$RUNNER_TEMP/sdl.log"; exit 1; }
           mkdir -p ~/deps/sdl3/share/licenses/SDL3

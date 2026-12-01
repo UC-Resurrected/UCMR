@@ -679,7 +679,9 @@ jobs:
           cp COPYING COPYING3 ~/deps/binutils/
           echo "binutils $BINUTILS_VERSION" > ~/deps/binutils/VERSION
           ~/deps/binutils/objdump -i | grep -q 'elf64-x86-64' || { echo "::error::objdump does not read x86-64 files"; exit 1; }
-          lipo -archs ~/deps/lib/libvulkan.1.dylib ~/deps/lib/libSDL3.0.dylib ~/deps/binutils/objdump
+          for f in ~/deps/lib/libvulkan.1.dylib ~/deps/lib/libSDL3.0.dylib ~/deps/binutils/objdump; do
+            lipo -archs "$f" | grep -qw arm64 || { echo "::error::$f is not arm64"; exit 1; }
+          done
 
       - name: The x64 package (from the macOS package job)
         uses: actions/download-artifact@v4
