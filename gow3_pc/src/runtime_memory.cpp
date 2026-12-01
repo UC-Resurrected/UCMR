@@ -424,7 +424,6 @@ static int pool(void) {
     backing_base=(unsigned char *)view;
     return 0;
 }
-}
 /* The first mapping that overlaps [lo, hi) (host_linux.h); mach_vm_region_recurse walks the task's map upwards from lo */
 extern "C" void host_macos_first_mapping(uintptr_t lo, uintptr_t hi, char *text, size_t size) {
     mach_vm_address_t address = lo;
