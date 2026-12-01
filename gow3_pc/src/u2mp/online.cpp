@@ -51,9 +51,7 @@
 #include "session_api.h"
 #include "u2_online_abi.h"
 #include "u2mp_internal.h"
-
-// the runtime's notification at the top right of the game window (friend online / added)
-extern "C" void uncharted_toast(const char *utf8_text);
+#include "uncharted_toast.h"   // the runtime's notification at the top right (friend online / added)
 
 namespace u2mp::online {
 namespace {
