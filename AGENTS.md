@@ -86,6 +86,8 @@ reasons.
   (Rosetta 2 on Apple silicon, Windows on Arm's x64 emulation, FEX-Emu or box64 on Linux); keep it free of anything
   those cannot run. Everything else ships as arm64 in the arm64 packages (`UCMR_<system>_arm64`, made from the x64
   package's runtime by `tools/package_*.sh` on an arm64 machine; CI jobs `windows-arm64`, `linux-arm64`, `macos-arm64`).
+  A library takes the processor of the program that loads it: `u3_online` (launcher, importers) is arm64 there,
+  `u2_online` (loaded by the game runtime) stays x86-64.
 - Results that must be the same bytes on every processor (the imports, the launcher core's image preparation) are
   built with `-ffp-contract=off -fsigned-char` (no fused multiply-add, signed `char` as on x86-64); FFmpeg stays the
   x64 build in every package, because the import checks its output against fixed checksums.

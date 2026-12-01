@@ -415,15 +415,16 @@ nothing_from_games() {
     fi
 }
 
-# the arm64 package: what this build made is arm64; only the game runtime's folder, FFmpeg, GNU objdump and (until the
-# private files build them for arm64) the online programs are x86-64. Prints each program's processor.
+# the arm64 package: what this build made is arm64; only the game runtime's folder, FFmpeg, GNU objdump and u2_online.dll
+# (Uncharted 2's online library, which the x86-64 game runtime loads) are x86-64. u3_online.dll, which the launcher and
+# the importers load, is arm64.
 processors() {
     local f machine bad=
     while IFS= read -r -d '' f; do
         machine=$(llvm-objdump -f "$f" | awk -F': ' '/^architecture/ {print $2}')
         case ${f#"$out"/} in
-            gow3_pc/*|u3mp/bin/binutils/*|u3mp/bin/ffmpeg.exe|u3mp/bin/*.dll) ;;            # x86-64 by design
-            u3mp/patcher/online/*) echo "  $machine  ${f#"$out"/}" ;;                        # either
+            gow3_pc/*|u3mp/bin/binutils/*|u3mp/bin/ffmpeg.exe|u3mp/bin/*.dll|u3mp/patcher/online/u2_online.dll)
+                [[ $machine == x86_64 ]] || bad+="${f#"$out"/} ($machine, must be x86-64)"$'\n' ;;
             *) [[ $machine == aarch64 ]] || bad+="${f#"$out"/} ($machine)"$'\n' ;;
         esac
     done < <(find "$out" \( -iname '*.exe' -o -iname '*.dll' \) -print0)

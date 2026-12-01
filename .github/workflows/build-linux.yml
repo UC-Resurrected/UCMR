@@ -151,10 +151,10 @@ jobs:
   # The Linux package (tools/package_linux.sh, §7.5): UCMR_linux.tar.gz with the Windows zip's layout, from every
   # push and pull request, built on Ubuntu 22.04 (glibc 2.35, the oldest system it is meant for) with a newer clang
   # from apt.llvm.org (the importers' C++20) and Qt from download.qt.io (aqtinstall; 22.04's own Qt 6.2 is too old).
-  # With the private package files (as the Windows build: the helper's link, and the online programs, built here from
+  # With the private package files (as the Windows build: the helper's link, and the online libraries, built here from
   # their source) it is the player package; without them (a pull request from a fork) a test package without the helper.
   # A pushed tag vX.Y.Z adds it to that release (§13 phase 7). The check unpacks it, hides the Qt it was built with,
-  # starts the launcher without a screen until its core is ready, asks the online program for its hello and runs the
+  # starts the launcher without a screen until its core is ready, asks the online library for its hello and runs the
   # importers' checks on the unpacked folder. The game runtime comes from the runtime job (gpu-tests, also Ubuntu 22.04).
   linux-package:
     name: Linux package
@@ -228,7 +228,7 @@ jobs:
           path: dist/runtime
 
       # The private package files (another repository, the Windows build's two secrets): a release needs them, other
-      # builds go on without them. The online programs are built from its source on this system (so they run where the
+      # builds go on without them. The online libraries are built from its source on this system (so they run where the
       # launcher runs); then its apply program (apply.cpp, Linux build) puts its Linux files in. Nothing of that source
       # may reach this public log: the builds print nothing.
       - name: Private package files
@@ -737,7 +737,8 @@ jobs:
           [[ -f dist/x64/UCMR_linux/gow3_pc/out/gow3-probe ]] || { echo "::error::no game runtime in the x64 package"; exit 1; }
           echo "X64_PACKAGE=$PWD/dist/x64/UCMR_linux" >> "$GITHUB_ENV"
 
-      # As in the x64 job: the online programs built from their source here (arm64), then the apply program
+      # As in the x64 job: u3_online.so (the launcher and the importers load it) built from its source here (arm64);
+      # u2_online.so is the x64 package's, since the x86-64 game runtime loads it; then the apply program
       - name: Private package files
         env:
           EXTRA_REPO: ${{ vars.PACKAGE_EXTRA_REPO || secrets.PACKAGE_EXTRA_REPO }}
@@ -754,8 +755,9 @@ jobs:
             { echo "::error::the private package files could not be fetched"; exit 1; }
           bash tools/pick_private_files.sh "$files"
           CC=clang CXX=clang++ bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
-            { echo "::error::the online programs did not build"; exit 1; }
-          install -m 755 "$files/online-source/build/uncharted_online" "$files/online-source/build/u2_online" \
+            { echo "::error::the online libraries did not build"; exit 1; }
+          [[ -f $X64_PACKAGE/u3mp/patcher/online/u2_online.so ]] || { echo "::error::no u2_online.so in the x64 package"; exit 1; }
+          install -m 755 "$files/online-source/build/u3_online.so" "$X64_PACKAGE/u3mp/patcher/online/u2_online.so" \
             "$files/launcher-files/u3mp/patcher/online/"
           clang++ -std=c++20 -O2 "$files/apply.cpp" -o "$files/apply" > /dev/null 2>&1 ||
             { echo "::error::the private package files' apply program did not build"; exit 1; }
@@ -783,14 +785,19 @@ jobs:
           mkdir -p "$RUNNER_TEMP/unpacked"
           tar -C "$RUNNER_TEMP/unpacked" -xzf dist/UCMR_linux_arm64.tar.gz
           pkg=$RUNNER_TEMP/unpacked/UCMR_linux
-          # every program and library is arm64, except the x86-64 game runtime folder and FFmpeg
+          # every program and library is arm64, except the x86-64 game runtime folder, FFmpeg and u2_online.so (the
+          # runtime loads it)
           bad=$(find "$pkg" -type f -exec sh -c 'head -c4 "$1" | grep -q ELF' _ {} \; -print | while read -r f; do
-            case ${f#"$pkg"/} in gow3_pc/*|u3mp/bin/x86_64/*) continue ;; esac
+            case ${f#"$pkg"/} in gow3_pc/*|u3mp/bin/x86_64/*|u3mp/patcher/online/u2_online.so) continue ;; esac
             file -b "$f" | grep -q 'ARM aarch64' || echo "${f#"$pkg"/}: $(file -b "$f" | cut -c1-60)"
           done)
           [[ -z $bad ]] || { echo "$bad"; echo "::error title=package::not arm64: $bad"; exit 1; }
           file -b "$pkg/gow3_pc/out/gow3-probe" | grep -q 'x86-64' || { echo "::error title=package::the runtime is not x86-64"; exit 1; }
-          echo "every program and library is arm64, except the x86-64 game runtime and FFmpeg"
+          if [[ ${PACKAGE_WITHOUT_HELPER:-} != 1 ]]; then
+            file -b "$pkg/u3mp/patcher/online/u2_online.so" | grep -q 'x86-64' ||
+              { echo "::error title=package::u2_online.so is not x86-64 (the game runtime loads it)"; exit 1; }
+          fi
+          echo "every program and library is arm64, except the x86-64 game runtime, FFmpeg and u2_online.so"
           mv "$HOME/Qt" "$HOME/Qt.hidden"
           trap 'mv "$HOME/Qt.hidden" "$HOME/Qt"' EXIT
           missing=$(find "$pkg/launcher-qt" -name '*.so*' -o -name UCMRLauncher | xargs ldd 2>/dev/null | grep 'not found' | sort -u || true)
@@ -803,9 +810,10 @@ jobs:
           "$pkg/tools/apply_update" --help | grep -q '^usage: apply_update'
           if [[ ${PACKAGE_WITHOUT_HELPER:-} != 1 ]]; then
             online=$pkg/u3mp/patcher/online
-            reply=$(echo '{"op":"hello"}' | timeout 30 "$online/uncharted_online" || true)
-            grep -q '"abi"' <<< "$reply" || { echo "::error title=package::the online program does not answer"; exit 1; }
-            echo "online programs: arm64, the account client answers"
+            missing=$(ldd "$online/u3_online.so" 2>&1 | grep 'not found\|not a dynamic' || true)
+            if [[ -n $missing ]]; then echo "::error title=package::u3_online.so: $missing"; exit 1; fi
+            ./core_smoke --online "$online/u3_online.so" || { echo "::error title=package::the online library does not answer"; exit 1; }
+            echo "online library: arm64, the account client answers"
           fi
           OUT=$pkg bash tools/importer_smoke.sh
           "$pkg/u3mp/bin/objdump" -i | grep -q 'elf64-x86-64' || { echo "::error title=package::objdump does not read x86-64 files"; exit 1; }

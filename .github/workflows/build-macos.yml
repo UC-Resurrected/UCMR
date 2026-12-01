@@ -438,7 +438,7 @@ jobs:
           path: dist/runtime
 
       # The private package files, as in the other builds: a release needs them, other builds go on without them. The
-      # online programs are built from their source here, so they run on macOS; nothing of that source reaches this
+      # online libraries are built from their source here, so they run on macOS; nothing of that source reaches this
       # public log.
       - name: Private package files
         env:
@@ -590,7 +590,7 @@ jobs:
   # Apple silicon natively: the same sources built for arm64 on the runner's arm64 Mac, UCMR_macos_arm64.dmg / .zip. The
   # game runtime runs the PS4's x86-64 code directly, so it stays x86-64 and Rosetta 2 runs it (macOS starts it so); it
   # comes from the x64 package, with its FFmpeg (the import needs its exact bytes). The launcher, its core, the
-  # importers, the update installer, the online programs, GNU objdump and the launcher's SDL3 are arm64; the Vulkan
+  # importers, the update installer, u3_online, GNU objdump and the launcher's SDL3 are arm64; the Vulkan
   # loader beside the runtime becomes universal (the launcher lists the GPUs through it), MoltenVK is universal already.
   macos-arm64:
     name: macOS on Apple silicon (arm64 package)
@@ -696,7 +696,8 @@ jobs:
           [[ -f $res/gow3_pc/out/gow3-probe ]] || { echo "::error::no game runtime in the x64 package"; exit 1; }
           echo "X64_PACKAGE=$res" >> "$GITHUB_ENV"
 
-      # As in the x64 job: the online programs built from their source here (arm64), then the apply program
+      # As in the x64 job: u3_online.dylib (the launcher and the importers load it) built from its source here (arm64);
+      # u2_online.dylib is the x64 package's, since the x86-64 game runtime loads it; then the apply program
       - name: Private package files
         env:
           EXTRA_REPO: ${{ vars.PACKAGE_EXTRA_REPO || secrets.PACKAGE_EXTRA_REPO }}
@@ -719,8 +720,9 @@ jobs:
             exit 0
           fi
           CC=clang CXX=clang++ bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
-            { echo "::error::the online programs did not build"; exit 1; }
-          install -m 755 "$files/online-source/build/uncharted_online" "$files/online-source/build/u2_online" \
+            { echo "::error::the online libraries did not build"; exit 1; }
+          [[ -f $X64_PACKAGE/u3mp/patcher/online/u2_online.dylib ]] || { echo "::error::no u2_online.dylib in the x64 package"; exit 1; }
+          install -m 755 "$files/online-source/build/u3_online.dylib" "$X64_PACKAGE/u3mp/patcher/online/u2_online.dylib" \
             "$files/launcher-files/u3mp/patcher/online/"
           clang++ -std=c++20 -O2 "$files/apply.cpp" -o "$files/apply" > /dev/null 2>&1 ||
             { echo "::error::the private package files' apply program did not build"; exit 1; }
@@ -743,7 +745,7 @@ jobs:
           ! grep -q FAIL port.log
 
       # the arm64 app: the launcher starts natively, the x86-64 runtime answers and passes its CPU check under Rosetta 2
-      # (AVX: macOS 15 or newer; the runner is macOS 15), the online program answers, the importers' checks pass
+      # (AVX: macOS 15 or newer; the runner is macOS 15), the online library answers, the importers' checks pass
       - name: Check the package
         run: |
           app=dist/UCMR.app
@@ -766,8 +768,10 @@ jobs:
           cat cpu.log
           [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log || { echo "::error title=gow3-probe::CPU check failed under Rosetta 2 ($status)"; exit 1; }
           if [[ ${PACKAGE_WITHOUT_HELPER:-} != 1 ]]; then
-            reply=$(echo '{"op":"hello"}' | "$res/u3mp/patcher/online/uncharted_online" || true)
-            grep -q '"abi"' <<< "$reply" || { echo "::error title=package::the online program does not answer"; exit 1; }
+            ./core_smoke --online "$res/u3mp/patcher/online/u3_online.dylib" ||
+              { echo "::error title=package::the online library does not answer"; exit 1; }
+            lipo -archs "$res/u3mp/patcher/online/u2_online.dylib" | grep -qw x86_64 ||
+              { echo "::error title=package::u2_online.dylib is not x86_64 (the game runtime loads it)"; exit 1; }
           fi
           "$res/u3mp/bin/ffmpeg" -version | head -1 | grep -q '^ffmpeg version 8.1.1' || { echo "::error title=ffmpeg::FFmpeg does not start"; exit 1; }
           OUT=$res bash tools/importer_smoke.sh

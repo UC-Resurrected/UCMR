@@ -46,7 +46,7 @@ What works in this preview
   game has not been played with it on a Mac yet.
 - Add to Steam (close Steam first), the desktop shortcuts and the memory monitor.
 - The launcher's own update (it downloads the new app and replaces this one).
-- Online and LAN multiplayer: the online programs have macOS builds in a release package, but no
+- Online and LAN multiplayer: the online libraries have macOS builds in a release package, but no
   match has been played on macOS yet.
 - Not on macOS: DLSS (Windows only); the freeze report names no threads (macOS lets only debuggers
   stop another program's threads), it still saves the game's log when the game freezes.

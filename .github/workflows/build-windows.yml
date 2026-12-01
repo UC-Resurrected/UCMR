@@ -247,7 +247,7 @@ jobs:
           retention-days: 3
 
   # Windows on Arm: the same sources built for arm64 with MSYS2 CLANGARM64 on GitHub's Arm runner (the launcher, its
-  # core, the importers, the update installer, the online programs), dist/UCMR_windows_arm64.zip. The game runtime runs
+  # core, the importers, the update installer, u3_online.dll), dist/UCMR_windows_arm64.zip. The game runtime runs
   # the PS4's x86-64 code directly, so it stays x86-64 and Windows runs it with its x64 emulation (Windows 11 24H2 or
   # newer emulates AVX and AVX2); it comes from the x64 job's package, with the FFmpeg and GNU objdump the import uses.
   windows-arm64:
@@ -307,8 +307,9 @@ jobs:
           [[ -f $x64/gow3_pc/out/gow3-probe.exe ]] || { echo "::error::no game runtime in the x64 package"; exit 1; }
           echo "X64_PACKAGE=$PWD/$x64" >> "$GITHUB_ENV"
 
-      # As in the x64 job. The online programs are built here from their source (arm64); should that fail, the package
-      # keeps the x64 programs the private files carry (they run under the emulation) and the job says so.
+      # As in the x64 job. u3_online.dll, the online library the launcher and the importers load into their own process,
+      # is built here from its source for arm64; u2_online.dll stays the x64 one the private files carry, since the x86-64
+      # game runtime loads it.
       - name: Private package files
         env:
           EXTRA_REPO: ${{ vars.PACKAGE_EXTRA_REPO || secrets.PACKAGE_EXTRA_REPO }}
@@ -325,13 +326,11 @@ jobs:
             { echo "::error::the private package files could not be fetched"; exit 1; }
           bash tools/pick_private_files.sh "$files"
           msys=$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')
-          if CLANG64="$msys/clangarm64" bash "$files/online-source/build.sh" > /dev/null 2>&1; then
-            cp "$files/online-source/build/uncharted_online.exe" "$files/online-source/build/u2_online.exe" \
-              "$files/launcher-files/u3mp/patcher/online/"
-            echo "the online programs: arm64"
-          else
-            echo "::warning title=online programs::they did not build for arm64; the package keeps their x64 builds"
-          fi
+          # no compiler output in the log: it would quote the private source
+          CLANG64="$msys/clangarm64" bash "$files/online-source/build.sh" > /dev/null 2>&1 ||
+            { echo "::error::the online library did not build for arm64"; exit 1; }
+          cp "$files/online-source/build/u3_online.dll" "$files/launcher-files/u3mp/patcher/online/"
+          echo "u3_online.dll: arm64; u2_online.dll: the private files' x64 one"
           ccache clang++ -std=c++20 -O2 -municode -static "$files/apply.cpp" -lbcrypt -o "$files/apply.exe" > /dev/null 2>&1 ||
             { echo "::error::the private package files' apply program did not build"; exit 1; }
           "$files/apply.exe" "$(cygpath -w "$GITHUB_WORKSPACE")"
@@ -361,6 +360,12 @@ jobs:
           cat self-check.log
           [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
             { echo "::error title=launcher::the self-check failed ($status)"; exit 1; }
+          # the online library (private files): the arm64 one loads into an arm64 program and its account client answers
+          if [[ ${PACKAGE_WITHOUT_HELPER:-} != 1 ]]; then
+            clang++ -std=c++17 -O2 -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp -o core_smoke.exe
+            ./core_smoke.exe --online "$pkg/u3mp/patcher/online/u3_online.dll" ||
+              { echo "::error title=package::the online library does not answer"; exit 1; }
+          fi
 
       - name: Compiler cache after the build
         if: always()

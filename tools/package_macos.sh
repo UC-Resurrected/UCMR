@@ -309,7 +309,8 @@ baseline() {
     while IFS= read -r f; do
         file -b "$f" | grep -q 'Mach-O' || continue
         need_arch=$machine
-        case ${f#"$out"/} in gow3_pc/out/*|u3mp/bin/ffmpeg) need_arch=x86_64 ;; esac
+        # x86-64 in every package: the game runtime, FFmpeg and u2_online.dylib (the runtime loads it)
+        case ${f#"$out"/} in gow3_pc/out/*|u3mp/bin/ffmpeg|u3mp/patcher/online/u2_online.dylib) need_arch=x86_64 ;; esac
         lipo -archs "$f" 2>/dev/null | grep -qw "$need_arch" || bad+="$f (not $need_arch)"$'\n'
         v=$(otool -l "$f" | awk '/LC_BUILD_VERSION/ {b=1} b && $1 == "minos" {print $2; exit} /LC_VERSION_MIN_MACOSX/ {m=1} m && $1 == "version" {print $2; exit}')
         [[ -z $v ]] && continue
@@ -318,7 +319,7 @@ baseline() {
                 exit 1 }'; then bad+="$f (macOS $v)"$'\n'; fi
     done < <(find "$app" -type f \( -perm -u+x -o -name '*.dylib' -o -path '*.framework/Versions/*' \))
     if [[ -n $bad ]]; then printf 'Built for another Mac than the app says (%s, macOS %s):\n%s' "$machine" "$want" "$bad" >&2; exit 1; fi
-    echo "every program and library: $machine (the game runtime and FFmpeg: x86-64), macOS $want or newer"
+    echo "every program and library: $machine (the game runtime, FFmpeg and u2_online: x86-64), macOS $want or newer"
 }
 
 # ---------------------------------------------------------------------------------------------------------- build
