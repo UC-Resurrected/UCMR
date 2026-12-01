@@ -577,15 +577,12 @@ extern "C" int gow3gpu_window_check(void) {
     StartWindowThread([&] {
         int result = 1;
         if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
-            std::fprintf(stderr, "Window check: SDL video did not start: %s
-", SDL_GetError());
+            std::fprintf(stderr, "Window check: SDL video did not start: %s\n", SDL_GetError());
         } else if (SDL_Window* window = SDL_CreateWindow("UCMR window check", 64, 64, SDL_WINDOW_HIDDEN | SDL_WINDOW_VULKAN);
                    !window) {
-            std::fprintf(stderr, "Window check: no window: %s
-", SDL_GetError());
+            std::fprintf(stderr, "Window check: no window: %s\n", SDL_GetError());
         } else {
-            std::printf("Window check: PASS (%s)
-", SDL_GetCurrentVideoDriver());
+            std::printf("Window check: PASS (%s)\n", SDL_GetCurrentVideoDriver());
             SDL_DestroyWindow(window);
             result = 0;
         }
