@@ -31757,6 +31757,7 @@ constexpr uint32_t FN_JIP_SETUP = 0x74ba60, FN_MATCH_SETUP = 0x72b570, FN_SHOW_P
 constexpr uint32_t FN_ROUND_LIMIT = 0x726b00, FN_LEADING_TEAM = 0x737eb0, FN_TEXT = 0xf32ae0, FN_STRNCPY = 0x139c740;
 // ids
 constexpr uint32_t PAGE_TIMED = 0x453470dd, PAGE_LATE_JOIN = 0x69e10dad;
+extern "C" void u3x_pmsg_ps3(uintptr_t base, uint32_t type, const void *d, uint32_t n);   // v7.276: 0x114 to PS3 members
 constexpr uint32_t TEXT_COUNTDOWN = 0x73a73dd8, ACT_COUNTDOWN_DONE = 0xe2707dbe, ACT_COUNTDOWN_CANCEL = 0xbf6ce4d5;
 constexpr uint32_t DIALOG_TITLE = 0xc6467f2d, DIALOG_CLOSE = 0xe1e040aa, TEXT_ELIM_WAIT = 0x02277bd7;
 constexpr uint32_t MAP_LIST_SYMBOL = 0x0dec97a4;
@@ -32026,6 +32027,12 @@ extern "C" U3X_FN void u3x_start_game(uintptr_t base, void *s) {
             }
         }
     }
+
+    // v7.276: PS3 1.19 (0x2986c0 / 0x354f2c) tells the party with message 0x114 (no data) as its countdown begins; a
+    // PS3 member shows the Custom Game page and its own "Starting in [A]..." from it (0x2846e8). PS4 lost both sides,
+    // so only PS3 members get it (over the game link); PC members follow by the member data as before.
+    const uint8_t no_data = 0;   // on the stack: no constant outside the helper sections
+    u3x_pmsg_ps3(base, 0x114, &no_data, 0);
 
     fld<uint8_t>(menu, 0x269a) = 0;
     const uint32_t again = at<uint32_t>(base + GAME_CLOCK);
@@ -46478,6 +46485,8 @@ XP_RO const char xt_58dw[] = "type 58 to a PS3 player: character description ind
 XP_RO const char xt_58dr[] = "type 58 from a PS3 player: character description index words turned to PC byte order";
 XP_RO const char xt_58dhero[] = ", hero ", xt_58dvillain[] = ", villain ";
 XP_RO const char xt_58dmiss[] = ": not where expected (left as they are)";
+XP_RO const char xt_24dw[] = "type 24 (team characters) to a PS3 player: character description index words sent in PS3 byte order";
+XP_RO const char xt_24dr[] = "type 24 (team characters) from a PS3 player: character description index words turned to PC byte order";
 XP_RO const char xt_58tail[] = "; the PS3 tail by ";
 XP_RO const char xt_16w[] = "type 16 to a PS3 player: its animation stream sent in PS3 word order, bits ";
 XP_RO const char xt_16r[] = "type 16 from a PS3 player: its animation stream turned to PC word order, bits ";
@@ -48008,6 +48017,30 @@ XP_FN void log58_desc(uintptr_t base, const uint8_t *ev, bool out, bool found) {
     }
     st.log(base, l.z());
 }
+// v7.276: AssignTeamDesc (24), which the host sends at the start with each player's character for the match, holds the
+// same two descriptions at +0x18 and +0x40 (Write 0x710af0: +0x14, then the twenty words 18 1c 40 44 20 48 .. 3c 60 as
+// 32-bit values, then 0x100 raw bits at +0x68). Its index words crossed reversed too: RPCS3 showed every player as a
+// plain custom character once the match started (its own player included), and its character then did not match the
+// animations the PC sent. Its Write / Read run inside the hook (subs 16 / 17), so the four words are turned in the
+// event around the game's Write (and back) and after its Read.
+XP_RO const uint32_t DESC24_WORDS[4] = {0x18, 0x1c, 0x40, 0x44};
+XP_FN void turn24_desc(uint8_t *ev) {
+    for (int i = 0; i < 4; i++) {
+        uint32_t *w = reinterpret_cast<uint32_t *>(ev + DESC24_WORDS[i]);
+        *w = __builtin_bswap32(*w);
+    }
+}
+XP_FN void log24_desc(uintptr_t base, const uint8_t *ev, bool out) {
+    using namespace xp;
+    const uint32_t once = out ? 256u : 512u;
+    if (!st.log || (st.group_logged & once)) return;
+    st.group_logged |= once;
+    Line l;
+    l.s(xt_xp).s(out ? xt_24dw : xt_24dr);
+    l.s(xt_58dhero).x(rd<uint32_t>(ev, 0x18), 8).s(xt_slash).x(rd<uint32_t>(ev, 0x1c), 8);
+    l.s(xt_58dvillain).x(rd<uint32_t>(ev, 0x40), 8).s(xt_slash).x(rd<uint32_t>(ev, 0x44), 8);
+    st.log(base, l.z());
+}
 XP_FN void turn58_in(uintptr_t base, uint8_t *ev, bool g53) {
     using namespace xp;
     turn8(ev + 0x58);
@@ -48159,7 +48192,12 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
         st.ps3_r[sub == 13 ? 1 : 2]++;
         return 1;
     case 16: case 18:   // AssignTeamDesc / Message Write: u8 0, flag 0, u32 0
+        if (sub == 16) turn24_desc(ev);   // v7.276: the character index words in PS3 byte order while written
         reinterpret_cast<Fn>(own)(ev, b);
+        if (sub == 16) {
+            turn24_desc(ev);
+            log24_desc(base, ev, true);
+        }
         if (room(b, 41)) {
             put_bits(b, 0, 8);
             put_bits(b, 0, 1);
@@ -48174,7 +48212,11 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
         get_bits(b, 8);
         get_bits(b, 1);
         get_bits(b, 32);
-        if (sub == 17) st.ps3_r[3]++;
+        if (sub == 17) {
+            turn24_desc(ev);   // v7.276: the character index words to PC byte order
+            log24_desc(base, ev, false);
+            st.ps3_r[3]++;
+        }
         return 1;
     case 20: {   // Event (59) Write: a converted copy of the data is written, the object keeps its own
         const uint32_t type = rd<uint32_t>(ev, 0x14), n = rd<uint32_t>(ev, 0x20);
