@@ -249,31 +249,15 @@ qt_window() {
     ninja -C "$build" UCMRLauncher > "$build.log" 2>&1 || { tail -40 "$build.log" >&2; exit 1; }
     mkdir -p "$win"
     llvm-strip -o "$win/UCMRLauncher.exe" "$build/UCMRLauncher.exe"
+    # the window is C++ only (no QML): Qt's libraries it links and the plugins they load, no QML imports
     PATH="$msys/clang64/share/qt6/bin:$PATH" windeployqt6 --qtpaths "$msys/clang64/bin/qtpaths6.exe" --release \
-        --qmldir launcher-qt/qml --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime \
+        --no-quick-import --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime \
         "$win/UCMRLauncher.exe" > "$build-deploy.log" 2>&1 || { tail -40 "$build-deploy.log" >&2; exit 1; }
-    # windeployqt misses QML plugin DLLs in CLANG64's layout: each deployed QML folder gets its source's DLLs
-    local qml_from=$msys/clang64/share/qt6/qml dir plugin
-    while read -r dir; do
-        for plugin in "$qml_from/$dir"/*.dll; do
-            [[ -f $plugin && ! -f $win/qml/$dir/$(basename -- "$plugin") ]] && cp "$plugin" "$win/qml/$dir/"
-        done
-    done < <(cd "$win/qml" && find . -type d)
-    # the window is built for the Basic style, its QML imports (QtCore, QtQuick, Controls, Layouts), the
-    # Windows platform plugin, the widget style of its file dialogs and the .ico reader; the rest goes
-    local style module
-    for style in FluentWinUI3 Fusion Imagine Material Universal Windows; do
-        rm -rf "$win/qml/QtQuick/Controls/$style"
-        rm -f "$win"/Qt6QuickControls2"$style"*.dll
-    done
-    for module in QtQml/XmlListModel QtQuick/Dialogs QtQuick/Effects QtQuick/LocalStorage QtQuick/NativeStyle \
-            QtQuick/Particles QtQuick/Shapes QtQuick/VectorImage QtQuick/tooling; do
-        rm -rf "$win/qml/$module"
-    done
+    # the Windows platform plugin, the widget style of its file dialogs and the .ico reader; the rest goes
+    rm -rf "$win/qml" "$win/qmltooling" "$win/generic" "$win/tls" "$win/networkinformation"
     rm -f "$win/Qt6QuickEffects.dll"   # the window's blur is its own C++ (launcher-qt/src/effects.cpp)
-    rm -rf "$win/qmltooling" "$win/generic" "$win/tls" "$win/networkinformation"
     find "$win/imageformats" -name '*.dll' ! -name qico.dll -delete
-    printf '[Paths]\r\nPrefix = .\r\nPlugins = .\r\nQmlImports = qml\r\n' > "$win/qt.conf"   # never an installed Qt
+    printf '[Paths]\r\nPrefix = .\r\nPlugins = .\r\n' > "$win/qt.conf"   # never an installed Qt
     # the CLANG64 DLLs Qt and its plugins load (windeployqt only brings Qt's own)
     local dll
     find "$win" \( -name '*.exe' -o -name '*.dll' \) -print0 | xargs -0 -n 20 ldd 2>/dev/null |
