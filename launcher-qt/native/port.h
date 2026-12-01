@@ -467,6 +467,31 @@ inline int hardware_threads() {
 #endif
 }
 
+// The processor of the machine: true on an arm64 machine, also when this program is an x86-64 build that the system
+// translates (Windows on Arm's emulation, macOS's Rosetta 2), so such an install can move to the arm64 package. The game
+// runtime stays x86-64 on every machine (it runs the PS4's x86-64 code directly); the rest of an arm64 package is arm64.
+inline bool machine_arm64() {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    return true;
+#elif defined(_WIN32)
+    // IsWow64Process2 (Windows 10 1709 and newer), looked up so an older Windows still starts the launcher
+    using Fn = BOOL(WINAPI *)(HANDLE, USHORT *, USHORT *);
+    HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    auto fn = k ? reinterpret_cast<Fn>(reinterpret_cast<void *>(GetProcAddress(k, "IsWow64Process2"))) : nullptr;
+    USHORT process = 0, native = 0;
+    return fn && fn(GetCurrentProcess(), &process, &native) && native == 0xAA64;   // IMAGE_FILE_MACHINE_ARM64
+#elif defined(__APPLE__)
+    int translated = 0;
+    size_t size = sizeof translated;
+    return sysctlbyname("sysctl.proc_translated", &translated, &size, nullptr, 0) == 0 && translated == 1;
+#else
+    return false;   // an x86-64 Linux build under FEX-Emu or box64 cannot tell; an arm64 Linux build answers above
+#endif
+}
+
+// the processor word of the release's package names (UCMR_windows_<word>.zip, UCMR_linux_<word>.tar.gz, ...)
+inline const char *package_arch() { return machine_arm64() ? "arm64" : "x64"; }
+
 // the OS's own description of an error code (Windows: FormatMessage; Linux: strerror), without a trailing newline
 inline std::string error_text(unsigned long code) {
 #ifdef _WIN32
