@@ -2,7 +2,7 @@
   "format": 1,
   "game": "uncharted-the-nathan-drake-collection-pc-port-2",
   "source": "native",
-  "console": "ps4",
+  "console": "ps3",
   "versions": ">=0.10.183",
   "achievements": [
     {"id":101,"title":"U1: Charted! - Easy","description":"Finish the Game on Easy Without Changing the Difficulty","points":5,"type":"progression"},

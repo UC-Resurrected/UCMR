@@ -165,7 +165,7 @@ void connect_session(std::string name) {
         drop_channel();
         return;
     }
-    if (!channel_write(c, "{\"t\":\"hello\",\"sdk\":\"ucmr-1\",\"console\":\"ps4\",\"memory\":false}\n")) {
+    if (!channel_write(c, "{\"t\":\"hello\",\"sdk\":\"ucmr-1\",\"console\":\"ps3\",\"memory\":false}\n")) {
         std::lock_guard<std::mutex> guard(lock);
         channel = c;
         drop_channel();

@@ -58,3 +58,5 @@ difficulty) is a `progression` achievement, Uncharted 3's the `win`, so the rele
 are finished. Trophy ids follow the PS4 lists' order (the 8 trophies a game update added come last), checked against
 the pictures in the game's trophy packs; the names come from the public trophy lists, since the packs keep theirs
 encrypted.
+The list says `"console": "ps3"`: the hub takes no `ps4` (PS3 trophy lists have the same form), and the runtime says
+the same in its hello.

@@ -123,7 +123,7 @@ int main() {
     const std::string hello = launcher.line();
     std::printf("hello: %s\n", hello.c_str());
     assert(hello.find("\"t\":\"hello\"") != std::string::npos);
-    assert(hello.find("\"console\":\"ps4\"") != std::string::npos);
+    assert(hello.find("\"console\":\"ps3\"") != std::string::npos);
     assert(!runtime_achievements_quiet());
     launcher.write("{\"t\":\"quiet\"}\n");
 
