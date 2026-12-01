@@ -363,7 +363,7 @@ jobs:
           # the online library (private files): the arm64 one loads into an arm64 program and its account client answers
           if [[ ${PACKAGE_WITHOUT_HELPER:-} != 1 ]]; then
             clang++ -std=c++17 -O2 -Ilauncher-qt/native launcher-qt/native/core_smoke.cpp -o core_smoke.exe
-            ./core_smoke.exe --online "$pkg/u3mp/patcher/online/u3_online.dll" ||
+            ./core_smoke.exe --online "$(cygpath -w "$PWD/$pkg/u3mp/patcher/online/u3_online.dll")" ||   # a full path, as the launcher gives
               { echo "::error title=package::the online library does not answer"; exit 1; }
           fi
 

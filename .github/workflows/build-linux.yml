@@ -832,15 +832,23 @@ jobs:
         run: |
           pkg=$RUNNER_TEMP/unpacked/UCMR_linux
           export PATH=$HOME/deps/box64/bin:$PATH BOX64_LOG=0 BOX64_NOBANNER=1
-          status=0; box64 "$pkg/gow3_pc/out/gow3-probe" > usage.log 2>&1 || status=$?
+          probe=$pkg/gow3_pc/out/gow3-probe
+          failed=0
+          status=0; box64 "$probe" > usage.log 2>&1 || status=$?
           cat usage.log
-          [[ $status == 1 ]] && grep -q '^Usage: ' usage.log || { echo "::error title=gow3-probe::usage check failed under box64 ($status)"; exit 1; }
-          status=0; box64 "$pkg/gow3_pc/out/gow3-probe" --cpu-check > cpu.log 2>&1 || status=$?
+          if ! { [[ $status == 1 ]] && grep -q '^Usage: ' usage.log; }; then
+            echo "::error title=gow3-probe::usage check failed under box64 ($status)"; failed=1
+            # what box64 does with it: its log, and the libraries the runtime asks for
+            readelf -d "$probe" | grep -E 'NEEDED|RPATH|RUNPATH' || true
+            BOX64_LOG=1 box64 "$probe" 2>&1 | tail -n 60 || true
+          fi
+          status=0; box64 "$probe" --cpu-check > cpu.log 2>&1 || status=$?
           cat cpu.log
           [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log ||
-            { echo "::error title=gow3-probe::CPU check failed under box64 ($status)"; exit 1; }
+            { echo "::error title=gow3-probe::CPU check failed under box64 ($status)"; failed=1; }
           "$pkg/u3mp/bin/ffmpeg" -version | head -1 | grep -q '^ffmpeg version 8.1.1' ||
-            { echo "::error title=ffmpeg::the x86-64 FFmpeg does not start through its wrapper"; exit 1; }
+            { echo "::error title=ffmpeg::the x86-64 FFmpeg does not start through its wrapper"; failed=1; }
+          [[ $failed == 0 ]] || exit 1
           echo "x86-64 parts under box64: the runtime answers and passes its CPU check, FFmpeg starts"
 
       - name: Keep the package
