@@ -17,6 +17,11 @@ What you need
   and a CPU with AVX (Intel "Sandy Bridge" 2011 or newer, AMD FX or newer). CPUs older than Intel
   "Haswell" or AMD Ryzen lack some instructions the PS4's CPU has (MOVBE, BMI1, F16C, LZCNT); the
   runtime then carries them out itself, as on Windows (a little slower).
+- On an arm64 machine (Asahi Linux on Apple silicon, Snapdragon, Ampere): the arm64 package
+  (UCMR_linux_arm64.tar.gz or UCMR_linux_arm64.AppImage) with glibc 2.39 or newer (Ubuntu 24.04,
+  Debian 13, Fedora 40, openSUSE Tumbleweed or newer). Its launcher and tools are arm64; the game
+  runtime stays x86-64 (it runs the PS4's own processor code) and needs FEX-Emu or box64 installed
+  (your distribution's package). The launcher starts the runtime through it.
 - The usual desktop libraries: fontconfig, freetype, libxkbcommon, libGL/libEGL, libX11/libxcb
   or libwayland-client. The less common Qt helpers (xcb-cursor, xcb-icccm, ...) ship in
   launcher-qt/lib.

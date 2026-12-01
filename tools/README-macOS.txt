@@ -15,7 +15,8 @@ What you need
   the package is built for Intel processors (the game runtime runs the PS4's own processor code),
   and Apple silicon runs it through Rosetta 2, which macOS offers to install at the first start.
   On Apple silicon the games need macOS 15 (Sequoia) or newer: Rosetta 2 runs the PS4's AVX
-  instructions only from macOS 15 on.
+  instructions only from macOS 15 on. For Apple silicon there is also UCMR_macos_arm64: the
+  launcher and tools run natively, and only the game runtime goes through Rosetta 2.
 - For the games: a Mac with Metal (every Mac that runs macOS 13). The game renders through Vulkan,
   which MoltenVK (in the package) carries out on Metal.
 - The launcher's controller navigation and the games use the package's own SDL3; keyboard and
