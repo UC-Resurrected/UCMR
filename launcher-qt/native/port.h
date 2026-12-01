@@ -621,6 +621,44 @@ inline std::string find_program(const std::string &name, const std::vector<std::
     return name;   // execve fails with ENOENT, reported by spawn()
 }
 
+#if defined(__linux__) && !defined(__x86_64__)
+// Linux on arm64: the game runtime stays x86-64 (it runs the PS4's x86-64 code directly), started through an x86-64
+// translator. Empty when the kernel starts x86-64 programs itself (FEX-Emu or box64 registered as the binfmt_misc
+// handler of x86-64 ELF files, as their distribution packages do); else the translator to put in front of the program
+// (FEXInterpreter, then box64, from PATH); else empty with `error` set to what the player should install.
+inline std::vector<std::string> x86_64_runner(std::string &error) {
+    error.clear();
+    DIR *d = ::opendir("/proc/sys/fs/binfmt_misc");
+    if (d) {
+        bool registered = false;
+        while (dirent *e = ::readdir(d)) {
+            const std::string n = e->d_name;
+            if (n == "." || n == ".." || n == "register" || n == "status") continue;
+            std::string text;
+            if (FILE *f = std::fopen(("/proc/sys/fs/binfmt_misc/" + n).c_str(), "r")) {
+                char buf[1024];
+                text.assign(buf, std::fread(buf, 1, sizeof buf, f));
+                std::fclose(f);
+            }
+            // an enabled entry for 64-bit little-endian ELF files of machine 0x3e (x86-64)
+            const size_t m = text.find("\nmagic 7f454c4602010100");
+            if (text.compare(0, 7, "enabled") == 0 && m != std::string::npos &&
+                text.compare(m + 7 + 36, 4, "3e00") == 0)
+                registered = true;
+        }
+        ::closedir(d);
+        if (registered) return {};
+    }
+    for (const char *name : {"FEXInterpreter", "box64"}) {
+        const std::string path = find_program(name);
+        if (path != name) return {path};
+    }
+    error = "this arm64 system cannot start x86-64 programs: the game runtime is x86-64, so install FEX-Emu or box64 "
+            "(your distribution's package, which also registers it for x86-64 programs)";
+    return {};
+}
+#endif
+
 // a pipe neither end of which a started program inherits (pipe2(O_CLOEXEC); macOS: pipe, then FD_CLOEXEC)
 inline int pipe_cloexec(int fd[2]) {
 #ifdef __APPLE__

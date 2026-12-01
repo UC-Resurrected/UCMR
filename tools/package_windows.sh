@@ -255,6 +255,15 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
 launcher_core() {   # the launcher's native code: its core, the game starter, the update installer
     CLANG64="$msys/$env" bash launcher-qt/native/build.sh
     cp launcher-qt/native/uncharted_native.dll launcher-qt/native/game_starter.exe "$out/launcher/native/"
+    if [[ $arch == arm64 ]]; then   # the Controls page's SDL3 (gamepads.cpp): the game runtime's is x86-64
+        need "$msys/$env/bin/SDL3.dll" "install SDL3 in MSYS2's $env (its sdl3 package)"
+        cp "$msys/$env/bin/SDL3.dll" "$out/launcher/native/"
+        copy_dlls "$out/launcher/native/SDL3.dll" "$out/launcher/native"
+        local dll
+        for dll in "$out"/launcher/native/*.dll; do
+            [[ $(basename -- "$dll") == uncharted_native.dll ]] || note_msys_file "$env" "$dll"
+        done
+    fi
     cp launcher-qt/native/apply_update.exe "$out/tools/"
     cp tools/game_files_102.json.gz "$out/tools/"
     cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"

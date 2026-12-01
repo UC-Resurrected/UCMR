@@ -7,11 +7,14 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")"
 SOURCES=(session_value appimage steam hang memstat config display controls system gamepads patcher starter runtime_env starter_files
          patch_tables prepare link start play updater gamefiles gameupdate pages shortcuts ps4save actions updates core apply)
+# the same bytes on every processor (the game image this core prepares): no fused multiply-add (arm64 would round a*b+c
+# once, x86-64 twice) and a signed char (Linux on arm64 makes it unsigned); on x86-64 both change nothing
+EXACT=(-ffp-contract=off -fsigned-char)
 if [[ $(uname -s) == Linux ]]; then
     # CXX picks the compiler (clang++ by default, as on Windows); CXXFLAGS adds flags (an include folder, for example)
     CXX=(${CXX:-clang++})
     command -v ccache >/dev/null && CXX=(ccache "${CXX[@]}")
-    FLAGS=(-O2 -DNDEBUG -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra
+    FLAGS=(-O2 -DNDEBUG "${EXACT[@]}" -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra
            -Wno-unused-parameter ${CXXFLAGS:-})
     mkdir -p build
     OBJECTS=()
@@ -33,7 +36,7 @@ if [[ $(uname -s) == Darwin ]]; then
     # macOS: libuncharted_native.dylib, game_starter and apply_update, with the system's C++ library, curl and zlib
     CXX=(${CXX:-clang++})
     command -v ccache >/dev/null && CXX=(ccache "${CXX[@]}")
-    FLAGS=(-O2 -DNDEBUG -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra
+    FLAGS=(-O2 -DNDEBUG "${EXACT[@]}" -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra
            -Wno-unused-parameter ${CXXFLAGS:-})
     mkdir -p build
     OBJECTS=()
@@ -58,7 +61,7 @@ CXX=(clang++)
 command -v ccache >/dev/null && CXX=(ccache clang++)
 mkdir -p build
 source ../../tools/winres/winres.sh   # winres: version information and manifest of each file built here
-FLAGS=(-O2 -DNDEBUG -fno-ident -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra -Wno-unused-parameter -municode)
+FLAGS=(-O2 -DNDEBUG "${EXACT[@]}" -fno-ident -ffunction-sections -fdata-sections -std=c++17 -Wall -Wextra -Wno-unused-parameter -municode)
 OBJECTS=()
 for s in "${SOURCES[@]}"; do
     "${CXX[@]}" "${FLAGS[@]}" -c "$s.cpp" -o "build/$s.o"

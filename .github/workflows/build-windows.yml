@@ -291,7 +291,7 @@ jobs:
           cache: true
           install: git patch curl make unzip
           pacboy: >-
-            toolchain:p cmake:p ninja:p ccache:p pkgconf:p vulkan-headers:p qt6-base:p qt6-declarative:p
+            toolchain:p cmake:p ninja:p ccache:p pkgconf:p vulkan-headers:p qt6-base:p qt6-declarative:p sdl3:p
 
       - name: The x64 package (from the Windows job)
         uses: actions/download-artifact@v4
