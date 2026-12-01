@@ -642,7 +642,7 @@ jobs:
     env:
       QT_VERSION: 6.8.3
       BINUTILS_VERSION: '2.43'
-      BOX64_VERSION: v0.4.4
+      BOX64_TAG: v0.4.4   # not BOX64_VERSION: box64 takes that variable as "print your version and exit"
       SDL3_VERSION: release-3.4.10   # the game runtime's (the gpu-tests job), for the launcher's Controls page
       IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
     steps:
@@ -687,7 +687,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/deps
-          key: arm64-binutils-${{ env.BINUTILS_VERSION }}-box64-${{ env.BOX64_VERSION }}-sdl3-${{ env.SDL3_VERSION }}-ubuntu-24.04
+          key: arm64-binutils-${{ env.BINUTILS_VERSION }}-box64-${{ env.BOX64_TAG }}-sdl3-${{ env.SDL3_VERSION }}-ubuntu-24.04
 
       - name: GNU objdump, box64 and SDL3
         if: steps.deps.outputs.cache-hit != 'true'
@@ -707,7 +707,7 @@ jobs:
           echo "binutils $BINUTILS_VERSION" > ~/deps/binutils/VERSION
           ~/deps/binutils/objdump -i | grep -q 'elf64-x86-64' || { echo "::error::objdump does not read x86-64 files"; exit 1; }
           # box64 (the x86-64 translator the checks below run the game runtime with; never shipped)
-          git clone -q --depth 1 -b "$BOX64_VERSION" https://github.com/ptitSeb/box64.git "$RUNNER_TEMP/box64"
+          git clone -q --depth 1 -b "$BOX64_TAG" https://github.com/ptitSeb/box64.git "$RUNNER_TEMP/box64"
           cmake -S "$RUNNER_TEMP/box64" -B "$RUNNER_TEMP/box64/build" -G Ninja -DARM_DYNAREC=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             > "$RUNNER_TEMP/box64.log" 2>&1 &&
             ninja -C "$RUNNER_TEMP/box64/build" >> "$RUNNER_TEMP/box64.log" 2>&1 || { tail -40 "$RUNNER_TEMP/box64.log"; exit 1; }
