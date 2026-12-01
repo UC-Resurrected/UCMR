@@ -132,10 +132,10 @@ files, `U3VOICE_ABI` 19 uses, plain `__attribute__((sysv_abi))` 41 uses in `u3fi
    `u2mp/`, `game/`, `launcher.json`) and updates itself with `apply_update.exe` (a Win32 window). An AppImage is a
    read-only image: either ship the Linux build as a folder/tarball with the same layout (same updater flow), or make
    the AppImage keep its data root outside the image. See §7.6.
-7. **Online programs** (`uncharted_online.exe`, `u2_online.exe`, built outside this repository) use Winsock, BCrypt
-   and DPAPI (`CryptProtectData`) for the stored sign-in token. **Done** (phase 5): the same sources build
-   `uncharted_online` and `u2_online` on Linux (BSD sockets with Winsock error numbers, own hashes, the token in the
-   `0600` settings file as decided); the Linux package job builds them on Ubuntu 22.04.
+7. **Online libraries** (`u3_online.dll`, `u2_online.dll`, built outside this repository; programs of their own until
+   0.10.182) use Winsock, BCrypt and DPAPI (`CryptProtectData`) for the stored sign-in token. **Done** (phase 5): the
+   same sources build `u3_online.so` / `u2_online.so` on Linux (BSD sockets with Winsock error numbers, own hashes, the
+   token in the `0600` settings file as decided) and `.dylib` on macOS; the Linux package job builds them on Ubuntu 22.04.
 8. **Windows-only runtime features with Linux stubs:** old-CPU instruction emulation, the freeze report and the guest
    profiler have Linux bodies now (phase 6); minidumps (dbghelp) have no Linux counterpart without a debugger, and DLSS
    (MSVC bridge) stays Windows-only.
@@ -659,7 +659,7 @@ on it:
 | Launcher → `u3import.exe`, `u2import.exe`, online program, `game_starter.exe`, runtime (`Uncharted.exe`/`gow3-probe.exe`) | `core.cpp`, `play.cpp`, `start.cpp` | `CreateProcessW`, anonymous pipes, `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, `CREATE_NO_WINDOW`, `CREATE_UNICODE_ENVIRONMENT`, suspended start + `ResumeThread` | `posix_spawn` (or `fork`+`exec` when a working directory is needed), `pipe2(O_CLOEXEC)`, argv vector, `poll` |
 | Importer → `u3fix.exe` steps, `ffmpeg.exe`, `objdump.exe` (`u3mp/bin` put on `PATH`) | `dctools/proc.cpp`, `importer/common.cpp`, `recipe.cpp` | same, with `list2cmdline` quoting | same `port::spawn` |
 | Launcher → `apply_update.exe` then exit | `updater.cpp`, `apply.cpp` | separate program because a running `.exe` cannot be replaced | tarball: replace by `rename`, restart; AppImage: swap the image |
-| Runtime → online program (`u2_online.exe`) | `u2mp/online_link.cpp` | job object `KILL_ON_JOB_CLOSE` | `prctl(PR_SET_PDEATHSIG)` (branch exists) |
+| Runtime → online library (`u2_online.dll`, a program until 0.10.182) | `u2mp/online_link.cpp` | `LoadLibraryExW` | `dlopen` |
 | Runtime restart with new patches | `probe.c` `GOW3_RESTART_COMMAND` | `CreateProcessA` with the same output handles | `execl("/bin/sh", "-c", command)` exists; its fallback still runs the old `run.sh`: update |
 | Kill / wait / liveness | many | `TerminateProcess`, `WaitForSingleObject`, `OpenProcess(SYNCHRONIZE)` | `kill`, `waitpid`, `kill(pid, 0)` / `pidfd` |
 | Process lists (Steam running, game running, memory, freeze) | `steam.cpp`, `memstat.cpp`, `hang.cpp`, `dctools/fixlib.cpp`, `probe.c` | toolhelp | `/proc` scan (`port::list_processes`) |
