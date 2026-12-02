@@ -1192,6 +1192,12 @@ std::string server_line(const std::string &folder) {
     if (id.empty()) return "";
     return "Server data: set " + id + (text(a, "state") == "active" ? " in place." : " being put in place.");
 }
+// does the import hold that server's set? (PLAY waits only when it does not: the check at the launcher's start runs
+// in the background)
+bool server_in_place(const std::string &folder, const std::string &id) {
+    const Value a = read_json(join(join(folder, "servers"), "active.json"));
+    return text(a, "id") == id && text(a, "state") == "active";
+}
 
 void u3_import(bool silent, bool image_only = false, const std::string &reason = "", const std::string &keep = "", bool server = false);
 
@@ -1223,7 +1229,8 @@ std::string u3_block_reason() {
     const std::string status = text(s, "status");
     if ((status == "imported" || status == "partial") && !u3_pending(s).empty()) return "pending";
     // the DNS names a server whose set is not in place yet: servers_watch starts the server phase within a second
-    if ((status == "imported" || status == "partial") && g_u3srv.done != server_id(u3_dns())) return "server";
+    if ((status == "imported" || status == "partial") && g_u3srv.done != server_id(u3_dns()) && !server_in_place(u3_data(), server_id(u3_dns())))
+        return "server";
     return "";
 }
 
@@ -1657,7 +1664,8 @@ std::string u2_block_reason() {
     if (u2_pending(s)) return "pending";
     // the DNS names a server whose set is not in place yet: servers_watch starts the server phase within a second
     const std::string status = text(s, "status");
-    if ((status == "imported" || status == "partial") && g_u2srv.done != server_id(u2_dns())) return "server";
+    if ((status == "imported" || status == "partial") && g_u2srv.done != server_id(u2_dns()) && !server_in_place(u2_dir(), server_id(u2_dns())))
+        return "server";
     return "";
 }
 
