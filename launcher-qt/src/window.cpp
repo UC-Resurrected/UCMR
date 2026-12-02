@@ -14,6 +14,7 @@
 #include <QScreen>
 #include <QSettings>
 #include <QShortcut>
+#include <QTimer>
 #include <QWheelEvent>
 
 #include <QPainterPath>
@@ -88,19 +89,45 @@ protected:
         if (m_edges & Qt::RightEdge) g.setRight(std::max(m_start.right() + d.x(), m_start.left() - 1 + least.width()));
         if (m_edges & Qt::TopEdge) g.setTop(std::min(m_start.top() + d.y(), m_start.bottom() + 1 - least.height()));
         if (m_edges & Qt::BottomEdge) g.setBottom(std::max(m_start.bottom() + d.y(), m_start.top() - 1 + least.height()));
-        if (g != w->geometry()) w->setGeometry(g);
+        m_want = g;
+        apply();
         e->accept();
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
         m_start = QRect();
+        apply();
         e->accept();
     }
-#endif
 private:
+    // one new size at a time, the next only once the window has drawn the last one (else every mouse move resized it
+    // again before a frame came, and it stayed black until the mouse stopped); a frame that does not come within 100 ms
+    // does not hold it up
+    void apply() {
+        QQuickWindow *w = window();
+        if (!w || m_want.isNull() || m_want == w->geometry() || m_drawing) return;
+        if (!m_drawn) {
+            m_drawn = connect(w, &QQuickWindow::frameSwapped, this, [this] { settle(); }, Qt::QueuedConnection);
+            m_late.setSingleShot(true);
+            m_late.setInterval(100);
+            connect(&m_late, &QTimer::timeout, this, [this] { settle(); });
+        }
+        m_drawing = true;
+        m_late.start();
+        w->setGeometry(m_want);
+    }
+    void settle() {
+        m_drawing = false;
+        m_late.stop();
+        apply();
+    }
+#endif
     Qt::Edges m_edges;
 #ifdef _WIN32
     QPoint m_from;
-    QRect m_start;
+    QRect m_start, m_want;
+    bool m_drawing = false;
+    QMetaObject::Connection m_drawn;
+    QTimer m_late;
 #endif
 };
 
@@ -813,7 +840,8 @@ void LauncherWindow::buildTabs(const QVariantList &tabs)
         auto *m = mouseArea(plate, true, locked ? Qt::ArrowCursor : Qt::PointingHandCursor);
         auto look = [plate, label, m, selected, locked](bool animated) {
             const bool hover = m->hovered() && !locked;
-            animate(plate, "color", selected ? QColor("#26e8b23e") : (hover ? theme::field : theme::transparent), 120,
+            // hover: a dark plate (the owner preferred it to grey), fading from and to clear black so no grey shows
+            animate(plate, "color", selected ? QColor("#26e8b23e") : QColor(hover ? "#80000000" : "#00000000"), 120,
                     QEasingCurve::Linear, animated);
             label->setColor(locked ? theme::dim : selected ? theme::gold : (hover ? theme::text : theme::muted));
         };

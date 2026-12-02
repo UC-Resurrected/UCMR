@@ -6,6 +6,7 @@
 #include "navigator.h"
 #include "theme.h"
 
+#include <QFontMetricsF>
 #include <QImageReader>
 #include <QPainter>
 #include <QSettings>
@@ -442,7 +443,7 @@ QQuickItem *NodeView::build()
                 p->setFont(f);
                 p->setPen(ring);
                 p->drawText(circle, Qt::AlignCenter, QString::number(number));
-            } else if (state == "now") {   // a check under way: three dots
+            } else if (state == "now" && number == 0) {   // a check under way: three dots (-1: an empty ring)
                 p->setPen(Qt::NoPen);
                 p->setBrush(ring);
                 for (int i = -1; i <= 1; ++i) p->drawEllipse(c + QPointF(i * 4.5, 0), 1.6, 1.6);
@@ -481,6 +482,12 @@ QQuickItem *NodeView::buildLabel()
                     has(n, "mono") ? QStringLiteral("Consolas") : (serif ? theme::serif : (bold ? sansSemi : sans)),
                     serif && bold));
     t->setTextFormat(QQuickText::PlainText);
+    // "lineh": as tall as that line (a step's 24 px mark), the text centred in it
+    if (const qreal line = n.value("lineh").toDouble(); line > 0) {
+        const qreal pad = std::max<qreal>(0, (line - QFontMetricsF(t->font()).height()) / 2);
+        t->setTopPadding(pad);
+        t->setBottomPadding(pad);
+    }
     if (goldBg) {
         t->setPadding(3);
         t->setLeftPadding(6);

@@ -894,13 +894,20 @@ void rail_page(std::vector<Value> &items, const std::string &p, const std::vecto
             if (i > 0) left.push_back(gap(4));
             left.push_back(label(p + "rail_group:" + e.group, e.group, MUTED, CARD, 8));
         }
+        // the step's number, its title, and its mark on the right (a check once done), all centred on one line
         Value line = array();
-        Value mark = status_mark(p + e.id, e.mark, e.n);
-        if (e.click) mark.set("click", Value::boolean(true));
-        line.items.push_back(packed(std::move(mark), "left"));
-        Value t = label(p + "rail_title:" + e.id, e.title, e.current ? GOLD : e.click ? "#f2efe8" : DIM, CARD, 10);
+        const char *ink = e.current ? GOLD : e.click ? "#f2efe8" : DIM;
+        Value num = label(p + "rail_n:" + e.id, e.n > 0 ? std::to_string(e.n) : "", e.current ? GOLD : DIM, CARD, 10);
+        num.set("w", Value::integer(14));
+        num.set("lineh", Value::integer(24));
+        line.items.push_back(packed(std::move(num), "left"));
+        Value t = label(p + "rail_title:" + e.id, e.title, ink, CARD, 10);
         if (e.current) t.set("bold", Value::boolean(true));
+        t.set("lineh", Value::integer(24));
         line.items.push_back(packed(std::move(t), "left"));
+        Value mark = status_mark(p + e.id, e.mark, -1);   // no number in it: the number is on the left
+        if (e.click) mark.set("click", Value::boolean(true));
+        line.items.push_back(packed(std::move(mark), "right"));
         Value whole = box(p + "rail_line:" + e.id, "h", std::move(line));
         if (e.click) whole.set("click", Value::text(p + e.id));   // the whole line opens it, not only the mark
         left.push_back(std::move(whole));
@@ -922,14 +929,15 @@ struct StepLine { std::string title, state, reason; };   // state: the step's ch
 void stepper(std::vector<Value> &items, const std::string &p, const std::vector<StepLine> &steps, int now,
              std::vector<Value> body, Value nav, std::vector<RailEntry> extra = {}, const std::string &other_title = "") {
     const bool other = !other_title.empty();
-    int reach = (int)steps.size();
+    int reach = (int)steps.size() + 1;   // all good: none is the next one
     for (int i = 1; i <= (int)steps.size(); ++i)
         if (steps[i - 1].state != "ok") { reach = i; break; }
     std::vector<RailEntry> rail;
     for (int i = 1; i <= (int)steps.size(); ++i) {
         const StepLine &s = steps[i - 1];
         const bool cur = i == now && !other;
-        const bool done = !cur && i < reach && s.state == "ok", open = !cur && i == reach;
+        // every good step shows its check (also the last one, and also while another step is open)
+        const bool done = !cur && s.state == "ok", open = !cur && i == reach;
         RailEntry e;
         e.id = (done || open ? "goto:" : "rail_mark:") + std::to_string(i);
         e.title = s.title;
@@ -1044,9 +1052,9 @@ Value page_setup(const State &state) {
             const bool selected = current == name;
             if (selected) detail = preset->detail;
             Value texts = array();
-            texts.items.push_back(card_text(preset->title, selected ? GOLD : TEXT, 13, true, true));
+            texts.items.push_back(card_text(preset->title, selected ? GOLD : TEXT, 12, true, true));   // MEDIUM fits on one line
             texts.items.push_back(card_text(preset->summary, MUTED, 9, false, false));
-            if (recommended == name) texts.items.push_back(card_text("RECOMMENDED", INK, 7, true, false));
+            if (recommended == name) texts.items.push_back(card_text("RECOMMENDED", GOLD, 7, true, false));   // gold on the dark card
             Value card = Value::object();
             card.set("t", Value::text("card"));
             card.set("id", Value::text(p + "preset:" + name));
@@ -2579,6 +2587,134 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
     return out;
 }
 
+// OVERVIEW's part of the online library, made to fit the window without scrolling: the RPCN server and account pickers
+// on one line, then the friends as a compact grid (dot, name, state; friend requests keep Accept / Decline, removing
+// is on the Multiplayer tab) with "+N more" past FRIENDS_SHOWN. The recently played players go to `recent` (a box of
+// their own under SINGLEPLAYER).
+std::vector<Value> rpcn_overview(const std::string &p, const Value &sec, std::vector<Value> &recent) {
+    constexpr size_t FRIENDS_SHOWN = 10;   // five lines of two: the box still fits a 700 px window
+    std::vector<Value> list;
+    if (const Value *its = sec.get("items"))
+        for (auto &i : its->items) {
+            if (str_or(i.get("id"), "") == "online:frame") {
+                if (const Value *in = i.get("items"))
+                    for (auto &j : in->items) list.push_back(j);
+            } else {
+                list.push_back(i);
+            }
+        }
+    auto find = [](const Value &n, const std::string &id, auto &&self) -> const Value * {
+        if (str_or(n.get("id"), "") == id) return &n;
+        if (const Value *its = n.get("items"))
+            for (auto &i : its->items)
+                if (const Value *f = self(i, id, self)) return f;
+        return nullptr;
+    };
+    auto node = [&](const std::string &id) -> const Value * {
+        for (auto &n : list)
+            if (const Value *f = find(n, id, find)) return f;
+        return nullptr;
+    };
+    auto wide = [](Value v) {   // across its cell
+        v = packed(std::move(v), "top");
+        v.set("fill", Value::text("x"));
+        return v;
+    };
+    std::vector<Value> out;
+
+    // the pickers: RPCN server | RPCN account (or how to sign in)
+    std::vector<Value> picks;
+    auto pick = [&](const std::string &key, const std::string &name, const std::string &row_id, Value fallback) {
+        Value col = array();
+        col.items.push_back(label(p + "pick_name:" + key, name, DIM, CARD, 8));
+        const Value *r = node(row_id);
+        const Value *c = r ? r->get("control") : nullptr;
+        col.items.push_back(wide(c ? *c : std::move(fallback)));
+        picks.push_back(box(p + "pick:" + key, "v", std::move(col)));
+    };
+    pick("server", "RPCN SERVER", "online:row:server", label(p + "pick_none:server", "Official RPCN Server", TEXT, CARD, 10));
+    {
+        const Value *s = node("online:status:account");
+        Value sign_in = array();
+        sign_in.items.push_back(packed(label(p + "pick_status:account", s ? str_or(s->get("text"), "") : "", MUTED, CARD, 9),
+                                       "left"));
+        sign_in.items.push_back(packed(button(p + "open:u3mp", "Sign in", "secondary"), "right"));
+        pick("account", "RPCN ACCOUNT", "online:row:account", box(p + "pick_signin", "h", std::move(sign_in)));
+    }
+    out.push_back(grid(p + "picks", std::move(picks), {1.0, 1.0}));
+
+    // the friends
+    std::vector<Value> part;
+    std::vector<Value> notes, requests, chips;
+    size_t friends = 0;
+    if (const Value *box_ = node("online:friends"))
+        if (const Value *its = box_->get("items"))
+            for (auto &f : its->items) {
+                const std::string id = str_or(f.get("id"), "");
+                if (id.compare(0, 14, "online:friend:") != 0) {   // "Sign in to see your friends." and such
+                    notes.push_back(f);
+                    continue;
+                }
+                // a friend: the dot, the name and the state; a request also Accept / Decline (removing a friend is on
+                // the Multiplayer tab)
+                Value line = array();
+                bool asks = false;
+                if (const Value *parts = f.get("items"))
+                    for (auto &x : parts->items) {
+                        const std::string xid = str_or(x.get("id"), "");
+                        if (str_or(x.get("t"), "") == "button") {
+                            if (xid.find("friend_accept:") == std::string::npos &&
+                                xid.find("friend_decline:") == std::string::npos)
+                                continue;
+                            asks = true;
+                        }
+                        line.items.push_back(x);
+                    }
+                Value chip = box(id, "h", std::move(line));
+                if (asks) requests.push_back(wide(std::move(chip)));
+                else if (friends++ < FRIENDS_SHOWN) chips.push_back(std::move(chip));
+            }
+    {
+        std::string count;   // "FRIENDS (23)" -> "23"
+        if (const Value *t = node("online:friends_title")) {
+            const std::string s = str_or(t->get("text"), "");
+            const size_t a = s.find('('), b = s.find(')');
+            if (a != std::string::npos && b != std::string::npos && b > a) count = s.substr(a + 1, b - a - 1);
+        }
+        if (count.empty() && friends > 0) count = std::to_string(friends);
+        Value head = array();
+        head.items.push_back(packed(heading(p + "friends_head", "Friends", 13), "left"));
+        if (!count.empty()) {
+            Value c = label(p + "friends_count", count, MUTED, CARD, 10);
+            c.set("lineh", Value::integer(24));
+            head.items.push_back(packed(std::move(c), "left"));
+        }
+        if (friends > FRIENDS_SHOWN)   // the rest on the Multiplayer tab
+            head.items.push_back(packed(button(p + "open:u3mp", "+" + std::to_string(friends - FRIENDS_SHOWN) + " more",
+                                               "secondary"), "right"));
+        part.push_back(box(p + "friends_head_line", "h", std::move(head)));
+    }
+    if (const Value *add = node("online:field:add")) part.push_back(wide(*add));
+    if (const Value *said = node("online:friend_message")) part.push_back(*said);
+    for (auto &n : notes) part.push_back(std::move(n));
+    for (auto &r : requests) part.push_back(std::move(r));
+    if (!chips.empty()) {
+        Value g = grid(p + "friend_grid", std::move(chips), {1.0, 1.0});
+        g.set("gap", Value::integer(6));   // close lines: more friends in view
+        part.push_back(std::move(g));
+    }
+    out.push_back(panel(p + "friends_card", std::move(part)));
+
+    // recently played, for the left column: the library's rows, at most four
+    if (const Value *box_ = node("online:recent"))
+        if (const Value *its = box_->get("items")) {
+            size_t n = 0;
+            for (auto &r : its->items)
+                if (n++ < 4) recent.push_back(r);
+        }
+    return out;
+}
+
 Value mp_layout(const State &state, const std::string &p, const std::string &game, Value wizard,
                 std::vector<std::pair<std::string, std::vector<Value>>> settings, Value crossplay) {
     const bool done = config_set(state, "mp_setup") == "done";
@@ -3017,7 +3153,7 @@ Value page_overview(const State &state) {
 
     // MULTIPLAYER (right): both imports as marks on one line, then the RPCN part (account, server, friends)
     const std::string mp_setup = str_or(o.get("mp_setup"), "");
-    std::vector<Value> mp;
+    std::vector<Value> mp, recent;   // recent: the recently played players (their own box on the left)
     if (mp_setup != "done" && mp_setup != "wanted") {
         mp.push_back(label(p + "mp_off", "Not set up. Set it up to play Uncharted 2 and 3 online with friends.", MUTED, CARD, 10));
         Value b = array();
@@ -3042,22 +3178,23 @@ Value page_overview(const State &state) {
         };
         mark("u3", ready("u3"), "Uncharted 3");
         mark("u2", ready("u2"), "Uncharted 2");
-        mark("dns", ds == "ok" ? "ok" : ds == "checking" || ds.empty() ? "now" : "bad", "Community DNS");
-        line.items.push_back(packed(button(p + "open:u3mp", "Setup", "secondary"), "right"));
-        mp.push_back(label(p + "imports_head", "IMPORTS", MUTED, CARD, 8));
+        mark("dns", ds == "ok" ? "ok" : ds == "checking" || ds.empty() ? "now" : "bad", "DNS");
         mp.push_back(box(p + "imports", "h", std::move(line)));
         // the online library's part: account and server switch, friends, recent players
         if (state.online_page.kind == Value::Array && !state.online_page.items.empty()) {
             for (auto &sec : state.online_page.items) {
                 mp.push_back(separator());
-                const std::string t = str_or(sec.get("title"), "");
-                if (!t.empty()) mp.push_back(label(p + "online_head:" + t, t == "RPCN online play" ? "ACCOUNT AND FRIENDS" : t,
-                                                   MUTED, CARD, 8));
-                for (auto &v : rpcn_dashboard(p, sec, true)) mp.push_back(std::move(v));
+                for (auto &v : rpcn_overview(p, sec, recent)) mp.push_back(std::move(v));
             }
         } else {
             mp.push_back(label(p + "no_online", "Account and friends come with Uncharted 3's multiplayer import.", DIM, CARD, 9));
         }
+    }
+    // RECENTLY PLAYED (left, under SINGLEPLAYER): so the friends fit on the right without scrolling
+    if (!recent.empty()) {
+        Value items = array();
+        for (auto &v : recent) items.items.push_back(std::move(v));
+        page.items.push_back(section(p + "recent", "Recently played", std::move(items)));
     }
     Value mp_items = array();
     for (auto &v : mp) mp_items.items.push_back(std::move(v));
