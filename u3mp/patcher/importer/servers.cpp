@@ -167,26 +167,6 @@ void put_files(const fs::path &data, const Set &s, const fs::path &root) {
     }
 }
 
-std::string folder_digest(const fs::path &dir) {
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec)) return "";
-    std::vector<std::pair<std::string, fs::path>> files;
-    for (auto e = fs::recursive_directory_iterator(dir, ec); !ec && e != fs::recursive_directory_iterator(); e.increment(ec)) {
-        std::error_code e2;
-        if (!e->is_regular_file(e2)) continue;
-        std::string r = S(e->path().lexically_relative(dir));
-        std::replace(r.begin(), r.end(), '\\', '/');
-        files.push_back({r, e->path()});
-    }
-    std::sort(files.begin(), files.end());
-    Sha256 h;
-    for (const auto &[rel, p] : files) {
-        const std::string l = rel + "\t" + sha256_cached(p) + "\n";
-        h.update(l.data(), l.size());
-    }
-    return h.hex();
-}
-
 Active active(const fs::path &data) {
     Active a;
     if (const auto v = try_json(data / "servers" / "active.json"); v && v->is_object()) {

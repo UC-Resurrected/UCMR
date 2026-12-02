@@ -7,7 +7,8 @@
 //   <data>/servers/<id>/data2/<title>DATA2/USRDIR   that server's game data (the download, or the old ps3-data2 folder)
 //   <data>/servers/<id>/out/set.json                 the set: every file of the import that depends on it (relative to
 //                                                    the import folder: path, present, size, sha256), the step records
-//                                                    that go with them, the recipe id and the game-data digest
+//                                                    that go with them, the recipe id and the digest of the game-data
+//                                                    files a set depends on (the player's own files there do not count)
 //   <data>/servers/<id>/out/files/<path>            the files
 //   <data>/servers/active.json                       {"id", "state": "active" | "switching"}: whose files the import
 //                                                    folder holds; "switching" while files are being replaced
@@ -49,8 +50,6 @@ void drop(const fs::path &data, const std::string &id);   // a set that can no l
 // Puts a set's files into root: each one checked by sha256, written beside its place and renamed over it; absent ones
 // deleted. Throws when a stored file is damaged (nothing more is replaced then).
 void put_files(const fs::path &data, const Set &s, const fs::path &root);
-// sha256 over a game-data folder: every file's relative path and sha256, sorted ("" when it does not exist)
-std::string folder_digest(const fs::path &dir);
 
 struct Active {
     std::string id, state;

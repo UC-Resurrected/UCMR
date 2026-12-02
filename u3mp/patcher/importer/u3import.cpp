@@ -57,7 +57,7 @@ namespace {
 const std::vector<std::string> OVERLAYS = {"overlay-r3", "overlay-r2", "overlay-port", "overlay-mp"};   // first wins
 // the decrypted PS3 1.19 EBOOT the reference tables were made from
 const std::string PS3_ELF_SHA256 = "aac4faa63ab1387e8aaa0b8e9e80ee87ac4ae61e0b40292f7aa7401df7b3f50a";
-const char *DATA2_ID = "BCES01670DATA2";   // <data>/ps3-data2/BCES01670DATA2/USRDIR
+const char *DATA2_ID = "BCES01670DATA2";   // <data>/servers/<id>/data2/BCES01670DATA2/USRDIR
 // steps without which the overlays crash Uncharted 3 at boot (dc1 modules and their reserved sizes in modules.bin)
 const std::vector<std::string> CRITICAL_STEPS = {"convert-dc1", "dc-recipes"};
 
@@ -240,10 +240,10 @@ std::string fetch_data2(const std::string &dns, const std::string &ps3_elf, cons
 // The game-data folder (net18.bin, the Lab maps, text, EULA pages: what Uncharted 3 writes to
 // dev_hdd0/game/BCES01670DATA2 when it goes online in RPCS3). With a community server DNS (--dns: the "Set up
 // multiplayer" DNS field, shared with the RPCN section) the online library downloads the server's current one at every
-// import and update, as the game reads it each time it goes online, into <data>/ps3-data2: every PC then converts the
+// import and update, as the game reads it each time it goes online, into that server's folder: every PC then converts the
 // same version and gets the same net game order (an RPCS3 folder or an earlier download may hold an older one: issue
 // 92). It goes to a new folder that replaces the old copy only when it is usable. Without a DNS, or when the download
-// fails, the copy in <data>/ps3-data2 or the player's RPCS3 folder is used; a missing, incomplete or unknown one is
+// fails, the copy in that folder or the player's RPCS3 folder is used; a missing, incomplete or unknown one is
 // reported by the recipe's input check, which tells the player what to do. Returns "" (the import goes on), or why
 // there is no usable folder although a download was tried.
 //
@@ -827,7 +827,7 @@ void activate(const fs::path &data, const servers::Set &s) {
 // the set of the import as it is now (made from the game data in usrdir), when no set is in place yet
 servers::Set capture_now(const fs::path &data, const std::string &id, const std::string &recipe_id, const fs::path &usrdir) {
     const ServerPart part = server_part(data / "recipe", known_actor_parts(data, usrdir));
-    servers::Set s = servers::capture(data, id, data / "recipe", part.files, recipe_id, servers::folder_digest(usrdir), step_records(data / "recipe", part.steps));
+    servers::Set s = servers::capture(data, id, data / "recipe", part.files, recipe_id, server_data_digest(usrdir), step_records(data / "recipe", part.steps));
     servers::set_active(data, id, "active");
     log(fmt("server set %s kept: %zu files of %zu steps", id.c_str(), s.files.size(), part.steps.size()));
     return s;
@@ -894,7 +894,7 @@ int server_main(Args a) {
     const fs::path usrdir = data2_in_use(a.ps3_u3);
     if (usrdir.empty() || !data2_problems(a.ps3_u3).empty())
         return done("failed", pending.empty() ? "no usable game data for this server" : pending);
-    const std::string digest = servers::folder_digest(usrdir);
+    const std::string digest = server_data_digest(usrdir);
     const ServerPart part = server_part(out, known_actor_parts(data, usrdir));
     log(fmt("timing: server part %.1f s", secs_since(t0)));
     const std::optional<servers::Set> have = servers::load(data, id);

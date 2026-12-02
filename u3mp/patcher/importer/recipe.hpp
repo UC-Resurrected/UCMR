@@ -92,6 +92,7 @@ struct ServerPart {
     std::vector<std::string> steps, files;
 };
 ServerPart server_part(const fs::path &out, const std::vector<fs::path> &actor_parts);
+std::string server_data_digest(const fs::path &usrdir);   // the files of a server's game data a set depends on
 Value step_records(const fs::path &out, const std::vector<std::string> &ids);   // from <out>/_recipe/state.json
 void put_step_records(const fs::path &out, const Value &recs);                // null removes a record
 }  // namespace u3imp

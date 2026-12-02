@@ -2302,3 +2302,11 @@ void put_step_records(const fs::path &out, const Value &recs) {
     st.save();
 }
 }  // namespace u3imp
+
+namespace u3imp {
+// The server's game data that can change what the import makes: net18.bin and its remap, the EULA pages and the
+// archives under build/ (not the player's own files a DATA2 folder also holds: profiles, cinema, users)
+std::string server_data_digest(const fs::path &usrdir) {
+    return data2_part(usrdir, {"net18.bin", "net18-remap.json", "http-cache/*", "build/*"});
+}
+}  // namespace u3imp

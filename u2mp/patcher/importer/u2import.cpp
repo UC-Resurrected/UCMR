@@ -627,7 +627,7 @@ private:
     std::string step_fingerprint(const std::string &sid, bool first, Value *parts = nullptr);
     bool step_outputs_ok(const std::string &sid);
     void step_items();
-    fs::path data2;   // <out>/ps3-data2/NPUA80698DATA2 when it holds usable game data (downloaded): read first
+    fs::path data2;   // <out>/servers/<id>/data2/NPUA80698DATA2 when it holds usable game data (downloaded): read first
     std::string fetch_data2(const std::string &elf, const fs::path &target, const fs::path &same_as, bool &same);
     void ensure_data2(const std::string &elf);
     std::string data2_digest();
@@ -681,8 +681,10 @@ int Importer::run() {
 #else
     logf = std::fopen((out / "import.log").c_str(), fresh_log ? "wb" : "ab");
 #endif
-    lg("=== u2mp import " + now_text() + " (converter " + CONV_VERSION + ")");
-    state.set("status", str("running"));
+    lg("=== u2mp import " + now_text() + (a.server_only ? " (server phase)" : "") + " (converter " + CONV_VERSION + ")");
+    // a server phase leaves the import's status as it is (cut off part-way, the import stays "imported"; finish() puts
+    // the previous set back when it fails)
+    if (!a.server_only) state.set("status", str("running"));
     state.set("started", str(now_text()));
 #ifdef _WIN32
     state.set("pid", num(GetCurrentProcessId()));
@@ -1277,7 +1279,7 @@ void Importer::step_items() {
 }
 
 namespace {
-const char *DATA2_ID = "NPUA80698DATA2";   // <out>/ps3-data2/NPUA80698DATA2/USRDIR
+const char *DATA2_ID = "NPUA80698DATA2";   // <out>/servers/<id>/data2/NPUA80698DATA2/USRDIR
 
 // a game-data USRDIR the net steps can use: net-patch9.bin and at least one spawn package
 bool data2_usable(const fs::path &usrdir) {
@@ -1341,7 +1343,7 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
 
 // The game data the net steps read (net-patch9.bin and the maps' spawn packages: what Uncharted 2 GOTY writes to
 // dev_hdd0/game/NPUA80698DATA2 when it goes online). With the Uncharted 2 community server DNS (--dns) the online library
-// downloads the server's current copy at every import and update into <out>/ps3-data2, as the game does each time it
+// downloads the server's current copy at every import and update into its own folder, as the game does each time it
 // goes online: first only net-patch9.bin, compared with the copy the import would read; the rest only when it differs.
 // The download goes to a new folder that replaces the old copy only when it is usable. Without a DNS, or when the
 // download fails, an earlier download or the --ps3-data folder (RPCS3's) is used as before.
@@ -1485,7 +1487,7 @@ std::string data2_source(const fs::path &file) {
 }
 
 // pak22 of the PS3 game-data folder: the maps' spawn packages the game downloads when it goes online (the import's own
-// download in <out>/ps3-data2, else RPCS3's NPUA80698DATA2 after going online there once; the packages are the server's
+// download in <out>/servers/<id>/data2, else RPCS3's NPUA80698DATA2 after going online there once; the packages are the server's
 // map data, byte-identical in BCUS98123DATA2 and BCES00757DATA2).
 std::optional<fs::path> Importer::ps3_data_pak22() {
     for (const fs::path &c : ps3_data_candidates())
