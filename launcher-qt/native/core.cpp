@@ -864,7 +864,7 @@ std::string sfo_text(const std::string &folder, const char *key) {
     return text(sfo, key);
 }
 
-StepCheck check_game(const std::string &dir, std::string &title) {
+StepCheck check_game(const std::string &dir, std::string &title, bool full) {
     StepCheck c;
     if (dir.empty() || !exists(dir)) {
         c.reason = dir.empty() || text(g.config, "game_dir").empty()
@@ -896,6 +896,14 @@ StepCheck check_game(const std::string &dir, std::string &title) {
         c.reason = "The starter does not accept this folder as a game (" + title + "): eboot.bin or sce_sys is damaged.";
         return c;
     }
+    // the full comparison (every file's size, a few seconds on a slow drive) only for a folder not compared before, or
+    // when the player asks (Check again); launcher.json remembers the folder and title that passed (setup_verified)
+    const Value *seen = g.config.get("setup_verified");
+    if (!full && seen && text(*seen, "game_dir") == dir && text(*seen, "title") == title) {
+        c.state = "ok";
+        c.reason = "Good dump: " + title + ", every file checks out.";
+        return c;
+    }
     const port::arg_string r = port::arg(g.root), d = port::arg(dir);
     auto t = text_call([&](char *o, int cap) { return un_check_game_files(r.c_str(), d.c_str(), o, cap); });
     const std::string first = t.second.substr(0, t.second.find('\n'));
@@ -915,6 +923,12 @@ StepCheck check_game(const std::string &dir, std::string &title) {
         return c;
     }
     c.state = "ok";
+    if (t.first == 0) {
+        Value v = Value::object();
+        v.set("game_dir", Value::text(dir));
+        v.set("title", Value::text(title));
+        change_config("setup_verified", v);
+    }
     c.reason = t.first == 0 ? "Good dump: " + title + ", every file checks out."
                             : "Good dump: " + title + " (the file list could not be compared: " + first + ").";
     return c;
@@ -970,12 +984,18 @@ StepCheck check_update(const std::string &dir, const std::string &update, const 
 }
 
 const SetupCheck &setup_check(bool again = false) {
+    static long long probed = 0;
+    static std::string config_key;
+    const std::string key = text(g.config, "game_dir") + "\n" + text(g.config, "update_dir");
+    if (!again && g_check.valid && key == config_key && now_ms() - probed < 2000) return g_check;
+    probed = now_ms();
+    config_key = key;
     const std::string dir = game_dir(), update = update_dir();
     if (again || !g_check.valid || g_check.game_dir != dir || g_check.update_dir != update) {
         g_check = SetupCheck();
         g_check.game_dir = dir;
         g_check.update_dir = update;
-        g_check.game = check_game(dir, g_check.title);
+        g_check.game = check_game(dir, g_check.title, again);
         if (g_check.game.state == "ok") g_check.update = check_update(dir, update, g_check.title, g_check.version);
         else g_check.update.reason = "First the game dump of step 1.";
         g_check.valid = true;
@@ -2546,6 +2566,26 @@ void dns_refresh() {
                    if (ip == g_dns.ip) g_dns.state = *result == 1 ? "ok" : *result < 0 ? "invalid" : "no_answer";
                });
 }
+// ------------------------------------------------------------------------------------------------ short-lived cache
+// The window asks for its model 5 times a second; the checks that look at folders (the multiplayer steps, the saves)
+// are kept for a few seconds instead of being redone each time, and redone at once when a setting they read changes.
+struct Cached { std::string key; long long at = 0; Value value; };
+std::map<std::string, Cached> g_cache;   // emptied by "Check again" (call mp_recheck)
+Value cached(const char *name, const std::string &key, long long ms, const std::function<Value()> &make) {
+    Cached &c = g_cache[name];
+    if (c.at && c.key == key && now_ms() - c.at < ms) return c.value;
+    c.key = key;
+    c.at = now_ms();
+    c.value = make();
+    return c.value;
+}
+std::string config_key(std::initializer_list<const char *> keys) {
+    std::string k;
+    for (const char *name : keys)
+        if (const Value *v = g.config.get(name)) k += std::string(name) + "=" + json::dump(*v, false) + ";";
+    return k;
+}
+
 // ------------------------------------------------------------------------------------------------ multiplayer checks
 // The Multiplayer tabs' steps, checked before Next opens (pages.cpp mp_wizard): the PS3 folders hold what the import
 // reads, the DNS is an address that answers (or the game data is in the folders), the chosen EBOOT is a decrypted
@@ -2750,7 +2790,8 @@ Value mp_state(const std::string &tab) {
         u3.set("ready", Value::boolean(ready.first));
         u3.set("why", Value::text(ready.second));
         u3.set("data", Value::text(u3_data()));
-        u3.set("checks", u3_checks(s));
+        u3.set("checks", cached("u3_checks", config_key({"u3mp_ps3_u3", "u3mp_ps3_elf", "u3mp_data", "u3mp_dns"}) +
+                                                 json::dump(s, false), 3000, [&] { return u3_checks(s); }));
         mp.set("u3", u3);
     } else {
         const Value s = u2_state();
@@ -2765,7 +2806,8 @@ Value mp_state(const std::string &tab) {
         u2.set("found", Value::text(u2_data_folder()));
         u2.set("dlc", Value::text(u2_dlc_source().id));   // the title id the map packs come from, "" when none
         u2.set("dir", Value::text(u2_dir()));
-        u2.set("checks", u2_checks());
+        u2.set("checks", cached("u2_checks", config_key({"u2mp_ps3", "u3mp_ps3_u2", "u2mp_ps3_data", "u2mp_ps3_elf", "u2mp_dir",
+                                                         "u2mp_dns"}), 3000, [] { return u2_checks(); }));
         mp.set("u2", u2);
     }
     return mp;
@@ -2832,7 +2874,7 @@ Value saves_overview() {
 Value overview_state() {
     dns_refresh();
     Value o = Value::object();
-    o.set("saves", saves_overview());
+    o.set("saves", cached("saves", g.user_dir, 5000, [] { return saves_overview(); }));
     Value dns = Value::object();
     dns.set("ip", Value::text(g_dns.ip));
     dns.set("state", Value::text(g_dns.state));
@@ -2855,7 +2897,8 @@ Value model() {
     native.set("ini", g.ini);
     native.set("gpu", gpu_state());
     native.set("game_dir", Value::text(game_dir()));
-    native.set("tools", tools_lines());
+    native.set("tools", cached("tools", config_key({"game_dir", "update_dir", "game"}) + g.progress_game_dir + g.progress_update,
+                                2000, [] { return tools_lines(); }));   // reads the games' param.sfo: not 5 times a second
     if (g.tab == "u3mp" || g.tab == "multiplayer") native.set("mp", mp_state(g.tab));
     const std::string mp_setup = text(g.config, "mp_setup");
     if (g.tab == "overview") {   // both games' multiplayer, the saves, and the online part when multiplayer is set up
@@ -2914,6 +2957,7 @@ void call(const std::string &name, const Value *value) {
     else if (name == "reset_controls") reset_controls();
     // the step-by-step setup (SETUP, then MULTIPLAYER) and OVERVIEW
     else if (name == "setup_recheck") setup_check(true);
+    else if (name == "mp_recheck") g_cache.clear();   // the multiplayer steps' Check again: look at the folders now
     else if (name == "setup_finish") {
         if (!setup_ready()) return;   // the steps' checks again: a page is never the only gate
         change_config("setup_done", Value::boolean(true));
