@@ -976,10 +976,6 @@ const std::map<std::string, std::vector<std::string>> DATA2_READS = {
 // sha256 over the DATA2 files matching the patterns: "relative path<TAB>sha256\n" per file, sorted; "" for none
 std::string data2_part(const fs::path &usrdir, const std::vector<std::string> &pats) {
     if (usrdir.empty() || pats.empty()) return "";
-    static std::map<std::string, std::string> memo;   // per folder and pattern list: one run reads the folder once
-    std::string key = S(usrdir);
-    for (const auto &p : pats) key += "|" + p;
-    if (const auto it = memo.find(key); it != memo.end()) return it->second;
     std::vector<std::pair<std::string, fs::path>> files;
     std::error_code ec;
     for (auto e = fs::recursive_directory_iterator(usrdir, ec); !ec && e != fs::recursive_directory_iterator(); e.increment(ec)) {
@@ -998,7 +994,7 @@ std::string data2_part(const fs::path &usrdir, const std::vector<std::string> &p
         const std::string l = rel + "\t" + sha256_cached(p) + "\n";
         h.update(l.data(), l.size());
     }
-    return memo[key] = h.hex();
+    return h.hex();
 }
 struct Fp {
     std::string def, data, code, inputs;
