@@ -1723,7 +1723,9 @@ void u2_import(bool silent, const std::string &reason = "") {
     const U2Dlc dlc = u2_dlc_source();
     if (!dlc.folder.empty()) { cmd.push_back("--ps3-dlc"); cmd.push_back(dlc.folder); }
     // the Uncharted 2 community server DNS: the import downloads the game data (NPUA80698DATA2) through it
-    const std::string dns = strip(text(g.config, "u2mp_dns"));
+    // its own DNS, else the one under RPCN online play (u3mp_dns: one sign-in and one DNS for both games)
+    std::string dns = strip(text(g.config, "u2mp_dns"));
+    if (dns.empty()) dns = strip(text(g.config, "u3mp_dns"));
     if (!dns.empty()) { cmd.push_back("--dns"); cmd.push_back(dns); }
     const std::string elf = text(g.config, "u2mp_ps3_elf");   // else the import looks for USRDIR/EBOOT.elf
     if (!elf.empty()) { cmd.push_back("--ps3-elf"); cmd.push_back(elf); }
@@ -2673,9 +2675,15 @@ Value u3_checks(const Value &state) {
                       "build/main/pak23.psarc).";
     } else disc.reason = "Choose your disc dump's PS3_GAME/USRDIR (it holds build/main/pak23.psarc).";
     // RPCS3's game folder with update 1.19
-    if (!update_at.empty()) {
+    const bool dns_set = dns_check("u3mp_dns", false).state == "ok";
+    if (!update_at.empty() && (data2 || dns_set)) {
         rpcs3.state = "ok";
-        rpcs3.reason = "Update found in " + update_at + (data2 ? ", with the online game data." : ".");
+        rpcs3.reason = "Update found in " + update_at + (data2 ? ", with the online game data." : "; the online game data "
+                                                                 "comes with the DNS under RPCN online play.");
+    } else if (!update_at.empty()) {
+        rpcs3.state = "bad";
+        rpcs3.reason = "Update found, but not the online game data (BCES01670DATA2): enter the community server DNS under "
+                       "RPCN online play below, or go online once in RPCS3.";
     } else if (folders.size() > (disc_at.empty() ? 0u : 1u)) {
         rpcs3.state = "bad";
         rpcs3.reason = "No game update in the chosen folder: choose RPCS3's dev_hdd0/game, which holds update 1.19 "
@@ -2705,10 +2713,12 @@ Value u2_checks() {
     // RPCS3 game data (dev_hdd0/game): found by itself or chosen; without it the community server DNS is needed
     const std::string found = u2_data_folder();
     StepCheck rdata;
-    rdata.state = "ok";
+    const bool dns_set = dns_check("u2mp_dns", false).state == "ok" || dns_check("u3mp_dns", false).state == "ok";
+    rdata.state = !found.empty() || dns_set ? "ok" : "bad";
     rdata.reason = !found.empty() ? "Game data found: " + found
-                                  : "Not found: then the community server DNS of the next step is needed (or start "
-                                    "Uncharted 2 GOTY once in RPCS3 and enter multiplayer, then check again).";
+                   : dns_set ? "Not in your RPCS3 folder: the import downloads it with the DNS under RPCN online play."
+                             : "Not found: enter the community server DNS under RPCN online play below, or start Uncharted 2 "
+                               "GOTY once in RPCS3 and enter multiplayer, then check again.";
     c.set("ps3", step_value(folder));
     c.set("rdata", step_value(rdata));
     c.set("dns", step_value(dns_check("u2mp_dns", !found.empty())));

@@ -2321,7 +2321,6 @@ const std::vector<MpStep> &u3_steps() {
     static const std::vector<MpStep> s = {
         {"Game disc", "disc", {"row:disc"}},
         {"RPCS3 folder", "rpcs3", {"row:rpcs3"}},
-        {"DNS", "dns", {"row:dns", "line:dns"}},
         {"EBOOT", "elf", {"row:ps3_elf", "line:ps3_elf"}},
         {"Files", "data", {"row:data", "line:data"}},
         {"Import", "import", {}},
@@ -2332,7 +2331,6 @@ const std::vector<MpStep> &u2_steps() {
     static const std::vector<MpStep> s = {
         {"Game folder", "ps3", {"row:ps3", "line:ps3"}},
         {"RPCS3 folder", "rdata", {"row:data", "line:data", "line:dlc"}},
-        {"DNS", "dns", {"row:dns", "line:dns"}},
         {"EBOOT", "elf", {"row:ps3_elf", "line:ps3_elf"}},
         {"Files", "data", {"row:dir", "line:dir"}},
         {"Import", "import", {}},
@@ -2515,7 +2513,7 @@ Value page_u3mp(const State &state) {
     // the setup steps: the two folders each in a step of its own
     setup.erase(std::remove_if(setup.begin(), setup.end(), [&](const Value &v) {
                     const std::string id = str_or(v.get("id"), "");
-                    return id == p + "row:ps3_u3" || id == p + "line:ps3_u3";
+                    return id == p + "row:ps3_u3" || id == p + "line:ps3_u3" || id == p + "row:dns" || id == p + "line:dns";
                 }), setup.end());
     setup.push_back(row(p + "row:disc", "Your PS3 game disc",
                         "Your own disc dump of Uncharted 3: its PS3_GAME/USRDIR folder (it holds "
@@ -2627,6 +2625,10 @@ Value page_u2mp(const State &state) {
                                           "Mute a player from their player menu or the pause menu's Mute Players. "
                                           "Changes apply at once, also in a running game.");
 
+    setup.erase(std::remove_if(setup.begin(), setup.end(), [&](const Value &v) {   // the DNS: under RPCN online play
+                    const std::string id = str_or(v.get("id"), "");
+                    return id == p + "row:dns" || id == p + "line:dns";
+                }), setup.end());
     Value wizard = mp_wizard(state, "multiplayer", "Uncharted 2", mp, setup, u2_steps(), imported, running, status == "failed");
     return mp_layout(state, p, "Uncharted 2", std::move(wizard), {{"Voice chat", std::move(voice)}},
                      crossplay_section(p, "Uncharted 2"));
