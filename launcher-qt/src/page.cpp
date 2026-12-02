@@ -242,6 +242,9 @@ void NodeView::geometryChange(const QRectF &now, const QRectF &before)
     QQuickItem::geometryChange(now, before);
     if (m_item && now.width() != before.width())
         m_item->setWidth(now.width());
+    // a panel in a grid row is stretched to the row's height (its plate follows; its content stays at the top)
+    if (m_item && m_kind == "panel" && now.height() != before.height())
+        m_item->setHeight(std::max(now.height(), m_item->implicitHeight()));
 }
 
 void NodeView::measure()
@@ -332,6 +335,8 @@ QQuickItem *NodeView::build()
         return collapsibleGroup(this, n);
     if (m_kind == "panel")
         return buildPanel();
+    if (m_kind == "grid")
+        return buildGrid();
     if (m_kind == "gap") {   // empty room between parts of a page
         auto *gap = item(this);
         gap->setImplicitHeight(n.value("h").toDouble() > 0 ? n.value("h").toDouble() : 8);
@@ -569,8 +574,8 @@ QQuickItem *NodeView::buildPanel()
     auto *plate = rect(this, dim ? QColor("#70101014") : QColor("#a01c1c22"));
     plate->setRadius(14);
     border(plate, accent ? QColor("#b0e8b23e") : QColor("#2affffff"), accent ? 1.5 : 1);
-    constexpr qreal pad = 18;
-    auto *col = column(plate, 10);
+    constexpr qreal pad = 14;
+    auto *col = column(plate, 7);
     col->setPosition(QPointF(pad, pad));
     QList<NodeView *> cells;
     for (const QVariant &v : m_node.value("items").toList()) {
@@ -586,6 +591,45 @@ QQuickItem *NodeView::buildPanel()
     height();
     connect(col, &QQuickItem::implicitHeightChanged, plate, height);
     return plate;
+}
+
+// Items side by side in columns ("weights": each column's share of the width, default equal), wrapping into rows
+// when there are more items than columns. Every cell of a row is as tall as the tallest, so panels end level.
+QQuickItem *NodeView::buildGrid()
+{
+    QList<double> weights;
+    for (const QVariant &w : m_node.value("weights").toList()) weights << std::max(0.1, w.toDouble());
+    const QVariantList items = m_node.value("items").toList();
+    if (weights.isEmpty())
+        for (int i = 0; i < std::max<qsizetype>(1, items.size()); ++i) weights << 1.0;
+    const qreal gap = m_node.value("gap").toDouble() > 0 ? m_node.value("gap").toDouble() : 12;
+    auto *area = item(this);
+    QList<NodeView *> cells;
+    for (const QVariant &v : items) cells << new NodeView(area, v.toMap());
+    auto place = [area, cells, weights, gap] {
+        const int cols = int(weights.size());
+        double total = 0;
+        for (double w : weights) total += w;
+        const qreal room = std::max<qreal>(0, area->width() - gap * (cols - 1));
+        qreal y = 0;
+        for (int start = 0; start < cells.size(); start += cols) {
+            qreal x = 0, tallest = 0;
+            for (int c = 0; c < cols && start + c < cells.size(); ++c) {
+                NodeView *cell = cells[start + c];
+                cell->setPosition(QPointF(x, y));
+                cell->setWidth(room * weights[c] / total);
+                tallest = std::max(tallest, cell->implicitHeight());
+                x += cell->width() + gap;
+            }
+            for (int c = 0; c < cols && start + c < cells.size(); ++c) cells[start + c]->setHeight(tallest);
+            y += tallest + (start + cols < cells.size() ? gap : 0);
+        }
+        area->setImplicitHeight(y);
+    };
+    connect(area, &QQuickItem::widthChanged, area, place);
+    for (NodeView *cell : cells) connect(cell, &QQuickItem::implicitHeightChanged, area, place);
+    place();
+    return area;
 }
 
 QQuickItem *NodeView::buildVBox()

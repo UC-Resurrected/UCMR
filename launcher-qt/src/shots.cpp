@@ -144,7 +144,8 @@ void startScreenshots(QQuickWindow *window, Backend *backend, Navigator *navigat
     run->navigator = navigator;
     run->dir = dir;
     window->setVisible(false);
-    window->resize(theme::windowWidth, 940);
+    window->resize(qEnvironmentVariableIntValue("UCMR_SHOT_W") > 0 ? qEnvironmentVariableIntValue("UCMR_SHOT_W") : theme::windowWidth,
+                   qEnvironmentVariableIntValue("UCMR_SHOT_H") > 0 ? qEnvironmentVariableIntValue("UCMR_SHOT_H") : 776);
     auto plan = [run] {
         Run &r = *run;
         r.steps.push_back({2500, [&r] { r.save("start"); }});   // the first model and the background picture first

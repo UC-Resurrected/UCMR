@@ -914,7 +914,7 @@ StepCheck check_game(const std::string &dir, std::string &title) {
         return c;
     }
     c.state = "ok";
-    c.reason = t.first == 0 ? "Good dump: " + title + ", every game file is there with its retail size."
+    c.reason = t.first == 0 ? "Good dump: " + title + ", every file checks out."
                             : "Good dump: " + title + " (the file list could not be compared: " + first + ").";
     return c;
 }
@@ -924,7 +924,7 @@ StepCheck check_update(const std::string &dir, const std::string &update, const 
     version = dir.empty() ? "" : sys("app_version", dir);
     if (!version.empty() && version >= "01.02") {
         c.state = "ok";
-        c.reason = "Update 1.02 is already in your game folder (version " + version + "): nothing more to add.";
+        c.reason = "Already in your game folder (version " + version + ").";
         return c;
     }
     if (update.empty()) {
@@ -964,7 +964,7 @@ StepCheck check_update(const std::string &dir, const std::string &update, const 
         return c;
     }
     c.state = "ok";
-    c.reason = "Good update: 1.02" + (id.empty() ? std::string() : " (" + id + ")") + ", every file checks out.";
+    c.reason = "Good update: 1.02" + (id.empty() ? std::string() : " (" + id + ")") + ".";
     return c;
 }
 

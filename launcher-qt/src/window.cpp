@@ -753,10 +753,10 @@ void LauncherWindow::buildTabs(const QVariantList &tabs)
         auto *bar = rect(plate, theme::gold);   // the shown tab's mark
         bar->setSize(QSizeF(3, 20));
         bar->setRadius(1.5);
-        bar->setPosition(QPointF(0, 11));
+        bar->setPosition(QPointF(9, 11));   // inset from the plate's edge
         bar->setVisible(selected);
         auto *label = text(plate, titleCase(tab.value("label").toString()), theme::muted, theme::fontRowTitle, sansSemi);
-        left(label, plate, QQuickAnchors::LeftAnchor, 18);
+        left(label, plate, QQuickAnchors::LeftAnchor, 24);
         vcenter(label, plate);
         if (locked) {   // a small padlock at the right end
             auto *lock = new PaintedItem(plate, [](QPainter *p, qreal w, qreal h) {
