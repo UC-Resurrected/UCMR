@@ -101,6 +101,7 @@ private:
     QQuickText *m_heroSub, *m_heroTitle, *m_setupNote;
     QQuickRow *m_titleButtons;
     PaintedItem *m_maxIcon = nullptr;
+    bool m_systemCorners = false;   // Windows 11 rounds the corners itself; else the window has a rounded mask
     QList<QQuickItem *> m_grips;
     PageView *m_page;
     QQuickRectangle *m_footer, *m_play = nullptr;

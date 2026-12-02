@@ -16,8 +16,18 @@
 #include <QShortcut>
 #include <QWheelEvent>
 
+#include <QPainterPath>
+#include <QRegion>
+
 #include <algorithm>
 #include <cmath>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace ui {
 
@@ -60,6 +70,24 @@ protected:
 private:
     Qt::Edges m_edges;
 };
+
+// Rounded window corners, the one platform call here: Windows 11 rounds a window's corners itself when asked
+// (DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND: smooth edges, square again when maximized).
+// Returns false where the system does not (Windows 10, Linux, macOS): the window then gets a rounded shape instead
+// (LauncherWindow::layout, QWindow::setMask).
+bool systemRoundsCorners(QWindow *w)
+{
+#ifdef _WIN32
+    using SetAttribute = long(__stdcall *)(HWND, DWORD, const void *, DWORD);
+    static const auto set = reinterpret_cast<SetAttribute>(
+        reinterpret_cast<void *>(GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmSetWindowAttribute")));
+    const DWORD round = 2;   // DWMWCP_ROUND
+    return set && set(reinterpret_cast<HWND>(w->winId()), 33, &round, sizeof round) >= 0;
+#else
+    (void)w;
+    return false;
+#endif
+}
 
 // "SETUP" -> "Setup"
 QString titleCase(const QString &s) { return s.isEmpty() ? s : s.left(1).toUpper() + s.mid(1).toLower(); }
@@ -506,6 +534,7 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
                 m_dialog->ask(dialog, kind, title, message, detail);
             });
     navigator->setup(m_layout, m_dialog);   // controller and keyboard navigation (navigator.cpp)
+    m_systemCorners = systemRoundsCorners(this);
     layout();
     chrome();
     m_page->setPage(backend->page(), backend->tab());
@@ -534,6 +563,11 @@ void LauncherWindow::layout()
     m_heroTitle->setWidth(room);
     const bool maximized = visibility() == QWindow::Maximized || visibility() == QWindow::FullScreen;
     for (QQuickItem *g : m_grips) g->setVisible(!maximized);
+    if (!m_systemCorners) {   // a rounded shape where the system does not round the corners (square when maximized)
+        QPainterPath shape;
+        shape.addRoundedRect(QRectF(0, 0, width(), height()), 10, 10);
+        setMask(maximized || width() <= 0 ? QRegion() : QRegion(shape.toFillPolygon().toPolygon()));
+    }
     if (m_maxIcon) m_maxIcon->update();
     updateFooter();
 }
