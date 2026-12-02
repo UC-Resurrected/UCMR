@@ -2757,121 +2757,91 @@ Value page_overview(const State &state) {
         const size_t a = s.find_first_not_of(space), b = s.find_last_not_of(space);
         return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
     };
-    // a tile: its mark and title on one line, a line or two of text, its button
-    auto tile = [&](const std::string &key, const std::string &mark, int n, const std::string &title,
-                    std::vector<Value> lines, Value button) {
-        std::vector<Value> part;
-        Value top = array();
-        top.items.push_back(packed(status_mark(p + "mark:" + key, mark, n), "left"));
-        top.items.push_back(packed(heading(p + "title:" + key, title, 11), "left"));
-        part.push_back(box(p + "top:" + key, "h", std::move(top)));
-        for (auto &l : lines) part.push_back(std::move(l));
-        Value b = array();
-        b.items.push_back(packed(std::move(button), "left"));
-        part.push_back(box(p + "buttons:" + key, "h", std::move(b)));
-        return panel(p + "tile:" + key, std::move(part));
-    };
-    std::vector<Value> all;
+    Value page = array();
 
-    // the campaigns: one tile per game, its newest campaign save
-    all.push_back(label(p + "campaigns_head", "YOUR CAMPAIGNS", MUTED, CARD, 8));
+    // SINGLEPLAYER (left): one line per game: its mark, its name, its newest campaign save in one line, Play
     const Value *names = o.get("games");
     const Value *saves = o.get("saves");
-    std::vector<Value> games;
+    std::vector<Value> sp;
     for (int n = 1; n <= 3; ++n) {
         const std::string key = "u" + std::to_string(n);
-        const std::string title = "Uncharted " + std::to_string(n);   // short: the game's name is the line under it
-        std::string name;
+        std::string title = "Uncharted " + std::to_string(n);
         if (names)
             for (auto &g : names->items)
-                if (str_or(g.get("key"), "") == key) name = str_or(g.get("title"), "");
+                if (str_or(g.get("key"), "") == key) title += ": " + str_or(g.get("title"), "");
         const Value *list = nullptr;
         if (saves)
             for (auto &s : saves->items)
                 if (str_or(s.get("game"), "") == key) list = s.get("saves");
         const bool any = list && !list->items.empty();
-        std::vector<Value> lines;
-        if (!name.empty()) lines.push_back(label(p + "name:" + key, name, DIM, CARD, 8));
+        std::string hint = "No campaign save yet.";
         if (any) {
             const Value &newest = list->items[0];
-            lines.push_back(label(p + "save:" + key, trimmed(str_or(newest.get("subtitle"), "Campaign save")), "#f2efe8", CARD, 9));
-            std::string more = trimmed(str_or(newest.get("detail"), ""));
+            hint = trimmed(str_or(newest.get("subtitle"), "Campaign save"));
+            const std::string detail = trimmed(str_or(newest.get("detail"), ""));
             const std::string on = saved_on(newest.get("time") ? newest.get("time")->i : 0);
-            if (!on.empty()) more += (more.empty() ? "" : "  \xc2\xb7  ") + std::string("saved ") + on;
-            if (!more.empty()) lines.push_back(label(p + "more:" + key, more, MUTED, CARD, 9));
-        } else {
-            lines.push_back(label(p + "save:" + key, "No campaign save yet.", MUTED, CARD, 9));
+            if (!detail.empty()) hint += "  \xc2\xb7  " + detail;
+            if (!on.empty()) hint += "  \xc2\xb7  " + on;
         }
-        games.push_back(tile(key, any ? "ok" : "todo", n, title, std::move(lines),
-                             button(p + "play:" + key, any ? "Continue" : "Play", any ? "primary" : "secondary")));
+        Value line = array();
+        line.items.push_back(packed(status_mark(p + "mark:" + key, any ? "ok" : "todo", n), "left"));
+        line.items.push_back(packed(button(p + "play:" + key, any ? "Continue" : "Play", any ? "primary" : "secondary"), "left"));
+        sp.push_back(row(p + "row:" + key, title, hint, box(p + "game:" + key, "h", std::move(line))));
     }
-    all.push_back(grid(p + "campaigns", std::move(games), {1.0, 1.0, 1.0}));
+    Value sp_items = array();
+    for (auto &v : with_separators(std::move(sp)).items) sp_items.items.push_back(v);
+    page.items.push_back(section(p + "singleplayer", "Singleplayer", std::move(sp_items)));
 
-    // multiplayer: both imports and the community server DNS, one tile each
+    // MULTIPLAYER (right): both imports as marks on one line, then the RPCN part (account, server, friends)
     const std::string mp_setup = str_or(o.get("mp_setup"), "");
-    all.push_back(gap(2));
-    all.push_back(label(p + "mp_head", "MULTIPLAYER", MUTED, CARD, 8));
+    std::vector<Value> mp;
     if (mp_setup != "done" && mp_setup != "wanted") {
-        std::vector<Value> lines;
-        lines.push_back(label(p + "mp_off", "Not set up. Set it up to play Uncharted 2 and 3 online with friends: the "
-                                            "launcher guides you step by step and checks every folder and file.",
-                              MUTED, CARD, 9));
-        all.push_back(tile("mp", "todo", 0, "Multiplayer", std::move(lines), button(p + "mp_start", "Set up multiplayer", "primary")));
+        mp.push_back(label(p + "mp_off", "Not set up. Set it up to play Uncharted 2 and 3 online with friends.", MUTED, CARD, 10));
+        Value b = array();
+        b.items.push_back(packed(button(p + "mp_start", "Set up multiplayer", "primary"), "left"));
+        mp.push_back(box(p + "mp_buttons", "h", std::move(b)));
     } else {
-        auto import_tile = [&](const char *game, const char *title, const char *tab) {
+        auto ready = [&](const char *game) {
             const Value &m = mp_of(state, game);
             const Value *st = m.get("state");
             const std::string status = st ? str_or(st->get("status"), "") : "";
             const bool running = m.get("running") && m.get("running")->truthy();
-            const bool ready = std::string(game) == "u3" ? m.get("ready") && m.get("ready")->truthy()
-                                                         : status == "imported" || status == "partial";
-            const std::string text = running ? "Importing..." : ready ? "Ready to play online."
-                                     : status == "failed" ? "The import stopped: see why on its tab."
-                                                          : "Not imported yet: finish its steps.";
-            std::vector<Value> lines;
-            lines.push_back(label(p + "mptext:" + game, text, MUTED, CARD, 9));
-            return tile(std::string("mp_") + game, ready ? "ok" : status == "failed" ? "bad" : "todo", 0, title,
-                        std::move(lines), button(p + "open:" + tab, "Open", "secondary"));
+            const bool ok = std::string(game) == "u3" ? m.get("ready") && m.get("ready")->truthy()
+                                                      : status == "imported" || status == "partial";
+            return std::string(ok ? "ok" : status == "failed" ? "bad" : running ? "now" : "todo");
         };
         const Value *dns = o.get("dns");
-        const std::string ip = dns ? str_or(dns->get("ip"), "") : "", ds = dns ? str_or(dns->get("state"), "") : "";
-        const std::string dns_text = ds == "unset" || ip.empty() ? "Not set: enter it in the Multiplayer setup."
-                                     : ds == "ok" ? ip + " answers from this PC."
-                                     : ds == "invalid" ? ip + " is not an IPv4 address."
-                                     : ds == "no_answer" ? ip + " does not answer: check the address, your network or firewall."
-                                                         : "Checking " + ip + "...";
-        std::vector<Value> dns_lines;
-        dns_lines.push_back(label(p + "dns_text", dns_text, MUTED, CARD, 9));
-        std::vector<Value> tiles;
-        tiles.push_back(import_tile("u3", "Uncharted 3", "u3mp"));
-        tiles.push_back(import_tile("u2", "Uncharted 2", "multiplayer"));
-        tiles.push_back(tile("dns", ds == "ok" ? "ok" : ds == "checking" || ds.empty() ? "now" : "bad", 0, "Community DNS",
-                             std::move(dns_lines), button(p + "open:u3mp", "Change", "secondary")));
-        all.push_back(grid(p + "mp", std::move(tiles), {1.0, 1.0, 1.0}));
-
-        // the online library's part (account, sign-in, switch account, friends, recent players): two columns
+        const std::string ds = dns ? str_or(dns->get("state"), "") : "";
+        Value line = array();
+        auto mark = [&](const std::string &key, const std::string &state_, const std::string &text) {
+            line.items.push_back(packed(status_mark(p + "imp:" + key, state_, 0), "left"));
+            line.items.push_back(packed(label(p + "imp_text:" + key, text, "#f2efe8", CARD, 10), "left"));
+        };
+        mark("u3", ready("u3"), "Uncharted 3");
+        mark("u2", ready("u2"), "Uncharted 2");
+        mark("dns", ds == "ok" ? "ok" : ds == "checking" || ds.empty() ? "now" : "bad", "Community DNS");
+        line.items.push_back(packed(button(p + "open:u3mp", "Setup", "secondary"), "right"));
+        mp.push_back(label(p + "imports_head", "IMPORTS", MUTED, CARD, 8));
+        mp.push_back(box(p + "imports", "h", std::move(line)));
+        // the online library's part: account and server switch, friends, recent players
         if (state.online_page.kind == Value::Array && !state.online_page.items.empty()) {
-            all.push_back(gap(2));
-            all.push_back(label(p + "online_head", "ACCOUNT AND FRIENDS", MUTED, CARD, 8));
-            std::vector<Value> parts;
             for (auto &sec : state.online_page.items) {
-                std::vector<Value> part;
+                mp.push_back(separator());
                 const std::string t = str_or(sec.get("title"), "");
-                if (!t.empty()) part.push_back(heading(p + "online:" + t, t));
+                if (!t.empty()) mp.push_back(label(p + "online_head:" + t, t == "RPCN online play" ? "ACCOUNT AND FRIENDS" : t,
+                                                   MUTED, CARD, 8));
                 if (const Value *its = sec.get("items"))
-                    for (auto &i : its->items) part.push_back(i);
-                parts.push_back(panel(p + "panel:online:" + t, std::move(part)));
+                    for (auto &i : its->items) mp.push_back(short_hint(i));
             }
-            all.push_back(grid(p + "online", std::move(parts), {1.0, 1.0}));
-        } else if (!(o.get("online") && o.get("online")->truthy())) {
-            all.push_back(label(p + "no_online", "The RPCN account, friends and recent players come with Uncharted 3's "
-                                                 "multiplayer import.", DIM, CARD, 9));
+        } else {
+            mp.push_back(label(p + "no_online", "Account and friends come with Uncharted 3's multiplayer import.", DIM, CARD, 9));
         }
     }
-    Value items = array();
-    for (auto &v : all) items.items.push_back(std::move(v));
-    Value page = array();
-    page.items.push_back(section(p + "overview", "Overview", std::move(items)));
+    Value mp_items = array();
+    for (auto &v : mp) mp_items.items.push_back(std::move(v));
+    Value right = section(p + "multiplayer", "Multiplayer", std::move(mp_items));
+    right.set("column", Value::text("right"));
+    page.items.push_back(std::move(right));
     return page;
 }
 
@@ -2897,6 +2867,57 @@ bool act_overview(const std::string &id, const std::string &kind, Changes &chang
         return false;
     }
     return true;
+}
+
+// CHEATS and EXPERIMENTAL as tiles: each setting row a small panel (its name and its switch or choice on one line,
+// its description cut to one sentence under it), two tiles side by side in a box with four or more settings.
+Value setting_tile(const Value &r) {
+    const std::string id = str_or(r.get("id"), "");
+    Value top = array();
+    Value name = label(id + ":tile_title", str_or(r.get("title"), ""), "#f2efe8", CARD, 11);
+    name.set("bold", Value::boolean(true));
+    top.items.push_back(packed(std::move(name), "left"));
+    // a switch sits beside the name; a wider control (a choice of several, a list, a text box) on its own line
+    const Value *c = r.get("control");
+    const std::string kind = c ? str_or(c->get("t"), "") : "";
+    const bool beside = kind == "toggle" || kind == "button" || kind == "chip";
+    if (c && c->kind != Value::Null && beside) top.items.push_back(packed(*c, "right"));
+    std::vector<Value> part;
+    part.push_back(box(id + ":tile_top", "h", std::move(top)));
+    if (c && c->kind != Value::Null && !beside) part.push_back(*c);
+    const Value cut = short_hint(r);
+    const std::string hint = str_or(cut.get("hint"), "");
+    if (!hint.empty()) part.push_back(label(id + ":tile_hint", hint, MUTED, CARD, 9));
+    if (const Value *extra = r.get("extra"))
+        for (auto &e : extra->items) part.push_back(e);
+    return panel(id + ":tile", std::move(part));
+}
+Value compact_page(Value page) {
+    for (auto &sec : page.items) {
+        if (str_or(sec.get("t"), "") != "section") continue;
+        const Value *its = sec.get("items");
+        if (!its) continue;
+        std::vector<Value> head, tiles, wide;   // wide: a tile with a choice of several, the box's whole width
+        for (auto &i : its->items) {
+            const std::string t = str_or(i.get("t"), "");
+            const Value *c = t == "row" ? i.get("control") : nullptr;
+            const std::string ck = c ? str_or(c->get("t"), "") : "";
+            if (t == "row" && (ck == "choice" || ck == "dropdown" || ck == "entry")) wide.push_back(setting_tile(i));
+            else if (t == "row") tiles.push_back(setting_tile(i));
+            else if (t != "sep" && tiles.empty()) head.push_back(i);   // a note above the settings stays
+            else if (t != "sep") tiles.push_back(i);
+        }
+        if (tiles.empty() && wide.empty()) continue;
+        const bool two = tiles.size() >= 4;
+        Value items = array();
+        for (auto &h : head) items.items.push_back(std::move(h));
+        if (!tiles.empty())
+            items.items.push_back(grid(str_or(sec.get("id"), "") + ":tiles", std::move(tiles), two ? std::vector<double>{1.0, 1.0}
+                                                                                                  : std::vector<double>{1.0}));
+        for (auto &w : wide) items.items.push_back(std::move(w));
+        sec.set("items", std::move(items));
+    }
+    return page;
 }
 
 Value page_experimental(const State &state) {
@@ -2929,7 +2950,7 @@ UN_API int un_page(const char *name, const char *state_json, char *out, int cap)
     State state;
     if (!read_state(state_json, state)) return 3;
     const std::string n = name ? name : "";
-    if (n == "cheats") return give(json::dump(page_cheats(state), false), out, cap);
+    if (n == "cheats") return give(json::dump(compact_page(page_cheats(state)), false), out, cap);
     if (n == "performance") return give(json::dump(page_performance(state), false), out, cap);
     if (n == "display") return give(json::dump(page_display(state), false), out, cap);
     if (n == "overview") return give(json::dump(page_overview(state), false), out, cap);
@@ -2942,7 +2963,7 @@ UN_API int un_page(const char *name, const char *state_json, char *out, int cap)
     if (n == "multiplayer") return give(json::dump(page_u2mp(state), false), out, cap);
     if (n == "graphics") return give(json::dump(page_graphics(state), false), out, cap);
     if (n == "game") return give(json::dump(page_game(state), false), out, cap);
-    if (n == "experimental") return give(json::dump(page_experimental(state), false), out, cap);
+    if (n == "experimental") return give(json::dump(compact_page(page_experimental(state)), false), out, cap);
     return 2;
 }
 
