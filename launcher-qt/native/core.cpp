@@ -1713,7 +1713,9 @@ U2Dlc u2_dlc_source() {
 // the Uncharted 2 import (u2mp/patcher/importer, C++): u2mp/bin/u2import.exe of the package
 std::string u2import_exe() { return join(join(join(g.root, "u2mp"), "bin"), port::program_name("u2import.exe")); }
 
-void u2_import(bool silent, const std::string &reason = "") {
+// keep: "" (an import or update; with u2mp_keep_ps3 on it also keeps the PS3 files), "only" (just keep them now),
+// "off" (delete the kept copies): u2import.exe --keep-ps3 / --keep-ps3-only / --keep-ps3-off, as for Uncharted 3
+void u2_import(bool silent, const std::string &reason = "", const std::string &keep = "") {
     if (u2_running()) {
         if (!silent) tell("info", "The import is already running.");
         return;
@@ -1750,6 +1752,8 @@ void u2_import(bool silent, const std::string &reason = "") {
     const std::string elf = text(g.config, "u2mp_ps3_elf");   // else the import looks for USRDIR/EBOOT.elf
     if (!elf.empty()) { cmd.push_back("--ps3-elf"); cmd.push_back(elf); }
     if (silent) cmd.push_back("--update");
+    if (!keep.empty()) cmd.push_back("--keep-ps3-" + keep);
+    else if (truthy(g.config.get("u2mp_keep_ps3"))) cmd.push_back("--keep-ps3");
     std::string error;
     ProcessHandle proc = spawn_logged(cmd, join(join(g.root, "u2mp"), "bin"), join(out, "launcher-run.log"), false, error);
     if (!proc) {
@@ -1761,7 +1765,36 @@ void u2_import(bool silent, const std::string &reason = "") {
     g.u2.automatic = silent ? reason : "";
     g.u2.log_pos = 0;
     g.u2.n = g.u2.total = 0;
-    g.u2.step = silent ? "Updating the multiplayer files: " + reason + "..." : "Starting the import...";
+    g.u2.step = silent ? "Updating the multiplayer files: " + reason + "..."
+                : keep == "only" ? "Keeping the PS3 files..." : !keep.empty() ? "Removing the kept PS3 files..."
+                                                                : "Starting the import...";
+}
+// the Uncharted 2 Storage option: keep only the PS3 files updates need (the import does the work)
+void u2_keep_ps3(bool on) {
+    const Value s = u2_state();
+    const Value *kept_v = s.get("ps3_kept");
+    const bool kept = kept_v && truthy(kept_v->get("complete"));
+    std::string ps3 = text(g.config, "u2mp_ps3");
+    if (ps3.empty()) ps3 = text(g.config, "u3mp_ps3_u2");
+    const bool folder = !ps3.empty() && is_dir(ps3);
+    auto apply = [on]() {
+        if (u2_running()) {
+            tell("info", "The import is running. Change this when it has finished.");
+            return;
+        }
+        change_config("u2mp_keep_ps3", Value::boolean(on));
+        const std::string status = text(u2_state(), "status");
+        if (on && (status == "imported" || status == "partial")) u2_import(false, "", "only");
+        else if (!on && exists(join(u2_dir(), "ps3-kept"))) u2_import(false, "", "off");
+    };
+    if (!on && kept && !folder) {
+        ask("yesno", "Your PS3 Uncharted 2 folder is not there any more, so the kept PS3 files are the only copy the "
+                     "import has. Turning this off deletes them, and the next update will need your PS3 folder again. "
+                     "Turn it off?",
+            [apply](const Value &yes) { if (yes.truthy()) apply(); });
+        return;
+    }
+    apply();
 }
 
 void u2_cancel() {
@@ -3036,6 +3069,7 @@ void call(const std::string &name, const Value *value) {
     else if (name == "u3mp_cancel") u3_cancel();
     else if (name == "u3mp_log") action("open_folder", Value::text(join(u3_data(), "import.log")));
     else if (name == "u3mp_keep_ps3") u3_keep_ps3(v.truthy());
+    else if (name == "u2mp_keep_ps3") u2_keep_ps3(v.truthy());
     else if (name == "u2mp_ps3_choose")
         ask_path("directory", "Pick the PS3 Uncharted 2 folder", "", array(), [](const Value &a) {
             if (!text(&a).empty()) change_config("u2mp_ps3", a);

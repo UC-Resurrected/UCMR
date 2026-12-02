@@ -621,10 +621,11 @@ QQuickItem *NodeView::buildHBox()
 // "dim": a darker plate for what comes later.
 QQuickItem *NodeView::buildPanel()
 {
-    const bool accent = has(m_node, "accent"), dim = has(m_node, "dim");
-    auto *plate = rect(this, dim ? QColor("#70101014") : QColor("#a01c1c22"));
+    const bool accent = has(m_node, "accent"), dim = has(m_node, "dim"), lit = has(m_node, "lit");
+    // lit: a setting card whose switch is on (a warm gold tint and edge)
+    auto *plate = rect(this, lit ? QColor("#30e8b23e") : dim ? QColor("#70101014") : QColor("#a01c1c22"));
     plate->setRadius(14);
-    border(plate, accent ? QColor("#b0e8b23e") : QColor("#2affffff"), accent ? 1.5 : 1);
+    border(plate, accent ? QColor("#b0e8b23e") : lit ? QColor("#80e8b23e") : QColor("#2affffff"), accent ? 1.5 : 1);
     constexpr qreal pad = 14;
     auto *col = column(plate, 7);
     col->setPosition(QPointF(pad, pad));
