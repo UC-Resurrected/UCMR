@@ -52,7 +52,9 @@ protected:
     }
 };
 
-// a thin strip along an edge (or a corner) that resizes the window through the window system
+// a thin strip along an edge (or a corner) that resizes the window. Windows: the strip follows the mouse itself (the
+// system's own sizing, which startSystemResize asks for, does nothing for a window without a system frame); elsewhere
+// the window system does it (X11, Wayland, macOS).
 class ResizeGrip : public QQuickItem {
 public:
     ResizeGrip(QQuickItem *parent, Qt::Edges edges) : QQuickItem(parent), m_edges(edges) {
@@ -64,11 +66,42 @@ public:
     }
 protected:
     void mousePressEvent(QMouseEvent *e) override {
-        if (QQuickWindow *w = window()) w->startSystemResize(m_edges);
+        QQuickWindow *w = window();
+#ifdef _WIN32
+        if (w) {
+            m_from = e->globalPosition().toPoint();
+            m_start = w->geometry();
+        }
+#else
+        if (w) w->startSystemResize(m_edges);
+#endif
         e->accept();
     }
+#ifdef _WIN32
+    void mouseMoveEvent(QMouseEvent *e) override {
+        QQuickWindow *w = window();
+        if (!w || m_start.isNull()) return;
+        const QPoint d = e->globalPosition().toPoint() - m_from;
+        const QSize least = w->minimumSize();
+        QRect g = m_start;
+        if (m_edges & Qt::LeftEdge) g.setLeft(std::min(m_start.left() + d.x(), m_start.right() + 1 - least.width()));
+        if (m_edges & Qt::RightEdge) g.setRight(std::max(m_start.right() + d.x(), m_start.left() - 1 + least.width()));
+        if (m_edges & Qt::TopEdge) g.setTop(std::min(m_start.top() + d.y(), m_start.bottom() + 1 - least.height()));
+        if (m_edges & Qt::BottomEdge) g.setBottom(std::max(m_start.bottom() + d.y(), m_start.top() - 1 + least.height()));
+        if (g != w->geometry()) w->setGeometry(g);
+        e->accept();
+    }
+    void mouseReleaseEvent(QMouseEvent *e) override {
+        m_start = QRect();
+        e->accept();
+    }
+#endif
 private:
     Qt::Edges m_edges;
+#ifdef _WIN32
+    QPoint m_from;
+    QRect m_start;
+#endif
 };
 
 // Rounded window corners, the one platform call here: Windows 11 rounds a window's corners itself when asked
@@ -596,8 +629,16 @@ void LauncherWindow::chrome()
     const QUrl hero = QUrl(m_backend->fileUrl(c.value("hero").toString()));
     m_background->setSource(hero);
     m_art->setSource(hero);
-    buildCards(c.value("games").toList());
-    buildTabs(c.value("tabs").toList());
+    // the game cards (with their blur) and the side bar are made again only when they changed, not for every new
+    // model (a status line somewhere changes several times a second)
+    if (const QVariantList games = c.value("games").toList(); games != m_games || m_cards->childItems().isEmpty()) {
+        m_games = games;
+        buildCards(games);
+    }
+    if (const QVariantList tabs = c.value("tabs").toList(); tabs != m_tabs) {
+        m_tabs = tabs;
+        buildTabs(tabs);
+    }
     for (const QVariant &g : c.value("games").toList()) {   // the selected game, big on the picture
         const QVariantMap game = g.toMap();
         if (!truthy(game.value("selected")))
@@ -958,15 +999,25 @@ void LauncherWindow::restoreGeometry(bool show)
     const bool maximized = saved.value("maximized", false).toBool();
     if (sw >= minimumWidth() && sh >= minimumHeight())
         resize(sw, sh);
+    else   // no usable saved size: the default one, never under the minimum (the window must fit the screen)
+        resize(std::max(width(), minimumWidth()), std::max(height(), minimumHeight()));
     if (QScreen *s = screen()) {
         const QRect g = s->geometry(), avail = s->availableVirtualGeometry();
         if (sx >= g.x() - 50 && sx <= g.x() + avail.width() - 200 && sy >= g.y() && sy <= g.y() + avail.height() - 200)
             setPosition(sx, sy);
     }
-    if (maximized)
-        setWindowStates(Qt::WindowMaximized);
-    if (show)
+    // shown first, then maximized as the title button does: a window without a system frame that is shown already
+    // maximized never leaves that state on Windows (restoring it did nothing)
+    if (show) {
         setVisible(true);
+        // the window's screen scale is known once it is shown: a size it shrank to under the minimum goes back to that
+        if (width() < minimumWidth() || height() < minimumHeight())
+            resize(std::max(width(), minimumWidth()), std::max(height(), minimumHeight()));
+        if (maximized)
+            showMaximized();
+    } else if (maximized) {
+        setWindowStates(Qt::WindowMaximized);
+    }
 }
 
 void LauncherWindow::saveGeometry()

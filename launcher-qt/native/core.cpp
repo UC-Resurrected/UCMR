@@ -35,6 +35,7 @@ extern char **environ;
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1079,9 +1080,26 @@ std::string u3_data() {
     const std::string chosen = text(g.config, "u3mp_data");
     return as_path(!chosen.empty() ? chosen : sys("u3mp_default_data", g.data));
 }
+// A JSON file read again only when it changed (its size or time): the imports' state.json files are read many times
+// for each model (Uncharted 2's is about 1 MB), five models a second.
 Value read_json(const std::string &path) {
+    struct Entry { std::filesystem::file_time_type time; std::uintmax_t size = 0; Value value; };
+    static std::mutex lock;
+    static std::map<std::string, Entry> cache;
+    std::error_code ec;
+    const std::filesystem::path p = port::path_utf8(path);
+    const auto time = std::filesystem::last_write_time(p, ec);
+    const std::uintmax_t size = ec ? 0 : std::filesystem::file_size(p, ec);
+    if (!ec) {
+        std::lock_guard<std::mutex> hold(lock);
+        auto it = cache.find(path);
+        if (it != cache.end() && it->second.time == time && it->second.size == size) return it->second.value;
+    }
     Value v;
-    if (!json::parse(read_file(path), v) || !v.is_object()) return Value::object();
+    if (!json::parse(read_file(path), v) || !v.is_object()) v = Value::object();
+    std::lock_guard<std::mutex> hold(lock);
+    if (ec) cache.erase(path);
+    else cache[path] = Entry{time, size, v};
     return v;
 }
 Value u3_state() { return read_json(join(u3_data(), "state.json")); }
