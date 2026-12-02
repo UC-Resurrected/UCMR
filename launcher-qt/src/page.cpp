@@ -372,6 +372,13 @@ QQuickItem *NodeView::build()
         mark->setImplicitWidth(24);
         mark->setImplicitHeight(24);
         mark->setSize(QSizeF(24, 24));
+        if (has(n, "click")) {   // a done step's check: a click goes back to that step
+            auto *m = mouseArea(mark, true, Qt::PointingHandCursor);
+            connect(m, &QQuickMouseArea::clicked, mark, [b, id] { b->act(id, "button"); });
+            connect(m, &QQuickMouseArea::hoveredChanged, mark, [mark, m] { mark->setScale(m->hovered() ? 1.12 : 1.0); });
+            navTarget(mark, id, [b, id] { b->act(id, "button"); });
+            focusRing(mark, 2, 14);
+        }
         return mark;
     }
     return nullptr;

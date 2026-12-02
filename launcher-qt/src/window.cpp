@@ -461,6 +461,27 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
         p->fillRect(QRectF(-2, -2, w + 4, h + 4), fade);
     });
     fill(m_picture, m_hero);
+    // a dark veil over the picture where text and buttons sit (the left with the game title, the top right with the
+    // title buttons), so they stay readable on a bright cover
+    auto *veil = new PaintedItem(m_hero, [](QPainter *p, qreal w, qreal h) {
+        QLinearGradient left(0, 0, w * 0.55, 0);
+        left.setColorAt(0.0, QColor(0, 0, 0, 170));
+        left.setColorAt(0.6, QColor(0, 0, 0, 90));
+        left.setColorAt(1.0, QColor(0, 0, 0, 0));
+        p->fillRect(QRectF(0, 0, w, h), left);
+        QRadialGradient corner(QPointF(w, 0), 260);
+        corner.setColorAt(0.0, QColor(0, 0, 0, 150));
+        corner.setColorAt(1.0, QColor(0, 0, 0, 0));
+        p->fillRect(QRectF(0, 0, w, h), corner);
+        // faded out toward the bottom, as the picture itself is: no edge where the header ends
+        p->setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        QLinearGradient down(0, 0, 0, h);
+        down.setColorAt(0.0, QColor(0, 0, 0, 255));
+        down.setColorAt(0.45, QColor(0, 0, 0, 255));
+        down.setColorAt(0.92, QColor(0, 0, 0, 0));
+        p->fillRect(QRectF(0, 0, w, h), down);
+    });
+    fill(veil, m_hero);
     connect(m_art, &ArtItem::paintedGeometryChanged, m_picture, [this] { m_picture->update(); });
     connect(m_art, &ArtItem::sourceChanged, m_picture, [this] { m_picture->update(); });
     // the empty part of the header moves the window (it has no system title bar); a double click maximizes it
@@ -685,11 +706,10 @@ void LauncherWindow::buildSidebar()
     fill(drag, logo);
     auto *names = column(logo, 3);
     names->setPosition(QPointF(24, 30));
-    text(names, QStringLiteral("UNCHARTED"), theme::gold, 28, theme::serif, true);
-    auto *collection = text(names, QStringLiteral("THE NATHAN DRAKE COLLECTION"), theme::muted, 9, sansSemi);
-    QFont spaced = collection->font();
-    spaced.setLetterSpacing(QFont::AbsoluteSpacing, 1.6);
-    collection->setFont(spaced);
+    auto *name = text(names, QStringLiteral("UCMR"), theme::gold, 34, theme::serif, true);
+    QFont spaced = name->font();
+    spaced.setLetterSpacing(QFont::AbsoluteSpacing, 3);
+    name->setFont(spaced);
     auto *underline = rect(names, QColor("#b98d45"));
     underline->setSize(QSizeF(theme::sidebarWidth - 48, 1));
 
@@ -778,13 +798,13 @@ void LauncherWindow::buildTitleButtons()
     m_titleButtons->setZ(900);
     enum Kind { Minimize, Maximize, Close };
     for (Kind kind : {Minimize, Maximize, Close}) {
-        auto *b = rect(m_titleButtons, theme::transparent);
+        auto *b = rect(m_titleButtons, QColor("#8c0c0c0e"));   // a dark plate: visible on any picture
         b->setSize(QSizeF(40, 30));
         b->setRadius(8);
         auto *m = mouseArea(b, true, Qt::PointingHandCursor);
         auto *icon = new PaintedItem(b, [this, kind, m](QPainter *p, qreal w, qreal h) {
             p->setRenderHint(QPainter::Antialiasing);
-            p->setPen(QPen(m->hovered() ? (kind == Close ? QColor(Qt::white) : theme::text) : theme::muted, 1.3));
+            p->setPen(QPen(m->hovered() && kind == Close ? QColor(Qt::white) : theme::text, 1.4));
             p->setBrush(Qt::NoBrush);
             const qreal cx = w / 2, cy = h / 2;
             if (kind == Minimize) p->drawLine(QPointF(cx - 5, cy), QPointF(cx + 5, cy));
@@ -800,7 +820,7 @@ void LauncherWindow::buildTitleButtons()
         fill(icon, b);
         if (kind == Maximize) m_maxIcon = icon;
         connect(m, &QQuickMouseArea::hoveredChanged, b, [b, m, icon, kind] {
-            animate(b, "color", m->hovered() ? (kind == Close ? QColor("#c42b1c") : QColor("#2affffff")) : theme::transparent, 100);
+            animate(b, "color", m->hovered() ? (kind == Close ? QColor("#c42b1c") : QColor("#d02a2a30")) : QColor("#8c0c0c0e"), 100);
             icon->update();
         });
         connect(m, &QQuickMouseArea::clicked, b, [this, kind] {

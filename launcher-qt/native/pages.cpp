@@ -60,6 +60,7 @@ struct State {
     Value game_dir;                // the game folder (the launcher's game_dir())
     Value tools = Value::object(); // TOOLS' lines: {"game_dir", "update", "ini"}
     Value ui = Value::object();    // what the window keeps for the page (CONTROLS: the slot waiting for an input)
+    Value online_page = Value();       // the online library's sections, for the Multiplayer setup's account step
     Value overview = Value::object();  // OVERVIEW: saves, the DNS check, mp_setup (core.cpp overview_state)
     Value mp = Value::object();    // the Multiplayer tabs' imports (state, running, progress ...): {"u3", "u2"}
 };
@@ -84,6 +85,7 @@ bool read_state(const char *state_json, State &state) {
     if (const Value *u = v.get("ui")) if (u->is_object()) state.ui = *u;
     if (const Value *m = v.get("mp")) if (m->is_object()) state.mp = *m;
     if (const Value *o = v.get("overview")) if (o->is_object()) state.overview = *o;
+    if (const Value *o = v.get("online_page")) if (o->kind == Value::Array) state.online_page = *o;
     return true;
 }
 
@@ -815,6 +817,41 @@ Value status_mark(const std::string &id, const std::string &state, int number) {
     s.set("n", Value::integer(number));
     return s;
 }
+// A setup's steps, top to bottom: the done ones with a green check (a click on it goes back to that step) and their
+// result, the current one open (its rows, then Back / Next), the ones after it dimmed with their number.
+struct StepLine { std::string title, state, reason; };   // state: the step's check: ok | bad | none | now
+void stepper(std::vector<Value> &items, const std::string &p, const std::vector<StepLine> &steps, int now,
+             std::vector<Value> body, Value nav) {
+    for (int i = 1; i <= (int)steps.size(); ++i) {
+        const StepLine &s = steps[i - 1];
+        const std::string n = std::to_string(i);
+        Value line = array();
+        if (i < now) {
+            Value mark = status_mark(p + "goto:" + n, "ok", i);
+            mark.set("click", Value::boolean(true));
+            line.items.push_back(packed(std::move(mark), "left"));
+            Value title = label(p + "done_title:" + n, s.title, "#f2efe8", CARD, 11);
+            title.set("bold", Value::boolean(true));
+            line.items.push_back(packed(std::move(title), "left"));
+            items.push_back(box(p + "done:" + n, "h", std::move(line)));
+            if (!s.reason.empty()) items.push_back(label(p + "done_why:" + n, s.reason, OK_GREEN, CARD, 9));
+        } else if (i == now) {
+            if (now > 1) items.push_back(separator());
+            line.items.push_back(packed(status_mark(p + "now_mark", s.state == "bad" ? "bad" : s.state == "ok" ? "ok" : "now", i), "left"));
+            line.items.push_back(packed(bold_label(p + "now_title", "Step " + n + " of " + std::to_string(steps.size()) +
+                                                                        ": " + s.title, GOLD), "left"));
+            items.push_back(box(p + "now", "h", std::move(line)));
+            for (auto &b : body) items.push_back(std::move(b));
+            items.push_back(box(p + "nav", "h", std::move(nav)));
+            if (i < (int)steps.size()) items.push_back(separator());
+        } else {
+            line.items.push_back(packed(status_mark(p + "later_mark:" + n, "todo", i), "left"));
+            line.items.push_back(packed(label(p + "later:" + n, s.title, DIM, CARD, 11), "left"));
+            items.push_back(box(p + "later_line:" + n, "h", std::move(line)));
+        }
+    }
+}
+
 // a number from launcher.json (the setups' step counters), else the fallback
 long long config_num(const State &state, const std::string &key, long long fallback) {
     const Value *v = state.config.get(key);
@@ -876,7 +913,7 @@ Value page_setup(const State &state) {
         return out;
     };
     auto game_step = [&](std::vector<Value> &items) {
-        items.push_back(row(p + "row:game", "Your game dump",
+        items.push_back(row(p + "row:game", "Your game folder",
                             "Your own dump of Uncharted: The Nathan Drake Collection from your PS4 or PS5: the folder "
                             "that holds eboot.bin and sce_sys. The launcher checks its title and every game file "
                             "against the retail listing, so a dump that is short a file is caught now, not in "
@@ -887,7 +924,7 @@ Value page_setup(const State &state) {
         for (auto &v : status_line("game", game_check)) items.push_back(std::move(v));
     };
     auto update_step = [&](std::vector<Value> &items) {
-        items.push_back(row(p + "row:update", "Update 1.02",
+        items.push_back(row(p + "row:update", "Your update 1.02 folder (when needed)",
                             "The port's fixes need the game's update 1.02. If your game folder already has it (the "
                             "update installed into the dump), it is found by itself; else choose your own extracted "
                             "update 1.02 folder. Its version, region and files are checked.",
@@ -904,7 +941,6 @@ Value page_setup(const State &state) {
             intro = "Best match for your graphics card (" + gpu_name + "): " + name +
                     ". Every setting stays adjustable on the Graphics tab.";
         }
-        items.push_back(bold_label(p + "quality_title", "Quality level", TEXT));
         items.push_back(label(p + "intro", intro, MUTED, CARD, 10));
         Value grid = array();
         Value line = array();
@@ -961,38 +997,29 @@ Value page_setup(const State &state) {
         return page;
     }
 
-    // the step bar: 1 Game dump, 2 Update 1.02, 3 Quality, each with its mark (done, now, to do, or bad)
-    std::vector<Value> items;
-    const char *titles[] = {"Game dump", "Update 1.02", "Quality level"};
-    const std::string states[] = {str_or(game_check.get("state"), "none"), str_or(update_check.get("state"), "none"),
-                                  quality_done && now == 3 ? "ok" : "none"};
-    Value bar = array();
-    for (int i = 1; i <= 3; ++i) {
-        const std::string st = i < now ? "ok" : i == now ? (states[i - 1] == "bad" ? "bad" : "now") : "todo";
-        bar.items.push_back(packed(status_mark(p + "bar:mark" + std::to_string(i), st, i), "left"));
-        bar.items.push_back(packed(label(p + "bar:title" + std::to_string(i), titles[i - 1],
-                                         i == now ? GOLD : i < now ? TEXT : DIM, CARD, 11), "left"));
-        if (i < 3) bar.items.push_back(packed(label(p + "bar:line" + std::to_string(i), "\xe2\x80\x94\xe2\x80\x94", DIM, CARD, 11), "left"));
-    }
-    items.push_back(box(p + "bar", "h", std::move(bar)));
-    items.push_back(label(p + "steps_intro", "Step " + std::to_string(now) + " of 3. Each step is checked; the next one "
-                                             "opens when this one is good.", MUTED, CARD, 10));
-    items.push_back(separator());
-    if (now == 1) game_step(items);
-    else if (now == 2) update_step(items);
-    else quality_step(items);
-
+    // the steps top to bottom: done ones with their check (a click goes back), this one open, the rest dimmed
+    std::vector<Value> body;
+    if (now == 1) game_step(body);
+    else if (now == 2) update_step(body);
+    else quality_step(body);
+    const std::vector<StepLine> lines = {
+        {"Game dump", str_or(game_check.get("state"), "none"), str_or(game_check.get("reason"), "")},
+        {"Update 1.02", str_or(update_check.get("state"), "none"), str_or(update_check.get("reason"), "")},
+        {"Quality level", quality_done ? "ok" : "none", ""},
+    };
     // Back / Next (Finish on the last step); Next stays off until the step is good
     const bool step_ok = now == 1 ? game_done : now == 2 ? update_done : quality_done;
     Value nav = array();
     if (now > 1) nav.items.push_back(packed(button(p + "back", "Back", "secondary"), "left"));
-    Value recheck = button("native:setup:recheck", "Check again", "secondary");
-    if (now < 3) nav.items.push_back(packed(std::move(recheck), "left"));
+    if (now < 3) nav.items.push_back(packed(button("native:setup:recheck", "Check again", "secondary"), "left"));
     Value next = button(p + (now < 3 ? "next" : "finish"), now < 3 ? "Next" : "Finish setup", "primary");
     if (!step_ok) next.set("disabled", Value::boolean(true));
     nav.items.push_back(packed(std::move(next), "right"));
+    std::vector<Value> items;
+    items.push_back(label(p + "steps_intro", "Each step is checked; the next one opens when this one is good. Click a "
+                                             "green check to go back to that step.", MUTED, CARD, 10));
     items.push_back(separator());
-    items.push_back(box(p + "nav", "h", std::move(nav)));
+    stepper(items, p, lines, now, std::move(body), std::move(nav));
     add_section("wizard", "Set up your game", items);
     return page;
 }
@@ -1002,6 +1029,11 @@ Value page_setup(const State &state) {
 bool act_setup(const State &state, const std::string &id, const std::string &kind, Changes &changes) {
     // the step-by-step setup's buttons: Back / Next move the step counter (Next only past a good step), Check again
     // and Finish setup are launcher actions (core.cpp: setup_recheck, setup_finish)
+    const std::string go = "native:setup:goto:";
+    if (kind == "button" && id.compare(0, go.size(), go) == 0) {   // a done step's check: back to that step
+        changes.config.set("setup_step", Value::integer(std::max(1, std::atoi(id.c_str() + go.size()))));
+        return true;
+    }
     if (kind == "button" && (id == "native:setup:next" || id == "native:setup:back")) {
         const Value *steps = state.tools.get("steps");
         auto good = [&](const char *key) {
@@ -2128,21 +2160,7 @@ Value mp_wizard(const State &state, const char *page, const std::string &game, c
     const std::vector<std::string> states = mp_step_states(mp, steps, imported, running, failed);
     const int now = (int)mp_step_now(state, page, states);
     const MpStep &step = steps[now - 1];
-    std::vector<Value> items;
-
-    Value bar = array();
-    for (int i = 1; i <= (int)steps.size(); ++i) {
-        const std::string &st = states[i - 1];
-        const std::string mark = i < now ? "ok" : i == now ? (st == "bad" ? "bad" : st == "ok" ? "ok" : "now") : "todo";
-        bar.items.push_back(packed(status_mark(p + "bar:mark" + std::to_string(i), mark, i), "left"));
-        bar.items.push_back(packed(label(p + "bar:title" + std::to_string(i), steps[i - 1].title,
-                                         i == now ? GOLD : i < now ? TEXT : DIM, CARD, 10), "left"));
-    }
-    items.push_back(box(p + "wizard_bar", "h", std::move(bar)));
-    items.push_back(label(p + "steps_intro", "Step " + std::to_string(now) + " of " + std::to_string(steps.size()) +
-                                                 ": " + step.title + ". Each step is checked; the next one opens when "
-                                                 "this one is good.", MUTED, CARD, 10));
-    items.push_back(separator());
+    const Value *checks = mp.get("checks");
 
     // this step's rows: those named by it, or for the import step every row no other step names
     auto claimed = [&](const std::string &id) {
@@ -2151,20 +2169,34 @@ Value mp_wizard(const State &state, const char *page, const std::string &game, c
                 if (id == p + k) return true;
         return false;
     };
+    std::vector<Value> body;
     for (auto &r : rows) {
         const std::string id = str_or(r.get("id"), "");
         bool mine = false;
         if (step.ids.empty()) mine = std::string(step.check) == "import" && !claimed(id) && !id.empty();
         else for (auto &k : step.ids) mine = mine || id == p + k;
-        if (mine) items.push_back(r);
+        if (!mine) continue;
+        Value row_copy = r;   // the full page numbers its rows ("1b. ..."); the steps number themselves
+        for (const char *field : {"title", "text"}) {
+            const std::string t = str_or(r.get(field), "");
+            size_t k = 0;
+            while (k < t.size() && ((t[k] >= 0x30 && t[k] <= 0x39) || (t[k] >= 0x61 && t[k] <= 0x63))) ++k;
+            if (k > 0 && t.compare(k, 2, ". ") == 0) row_copy.set(field, Value::text(t.substr(k + 2)));
+        }
+        body.push_back(std::move(row_copy));
     }
-    if (std::string(step.check) == "") {   // the account step
-        items.push_back(label(p + "account_note", "Sign in to your RPCN account below (or create one): it is your name "
-                                                  "online, and it keeps your friends list. Then press Finish.",
-                              MUTED, CARD, 10));
+    if (std::string(step.check).empty()) {   // the account: the online library's sign-in, account creation, server
+        body.push_back(label(p + "account_note", "Sign in with your RPCN account, or create one: it is your name online "
+                                                 "and keeps your friends list. Then press Finish.", MUTED, CARD, 10));
+        if (const Value *online = state.online_page.kind == Value::Array ? &state.online_page : nullptr)
+            for (auto &sec : online->items) {
+                const std::string t = str_or(sec.get("title"), "");
+                if (!t.empty()) body.push_back(bold_label(p + "online_title:" + t, t, TEXT));
+                if (const Value *its = sec.get("items"))
+                    for (auto &i : its->items) body.push_back(i);
+            }
     }
     // the step's check: the reason, green or red
-    const Value *checks = mp.get("checks");
     const Value *check = checks && std::string(step.check) != "import" && step.check[0] ? checks->get(step.check) : nullptr;
     if (check) {
         const std::string st = str_or(check->get("state"), "none");
@@ -2172,7 +2204,7 @@ Value mp_wizard(const State &state, const char *page, const std::string &game, c
         line.items.push_back(packed(status_mark(p + "check:mark", st, 0), "left"));
         line.items.push_back(packed(label(p + "check:why", str_or(check->get("reason"), ""),
                                           st == "ok" ? OK_GREEN : st == "bad" ? BAD_RED : MUTED, CARD, 10), "left"));
-        items.push_back(box(p + "check", "h", std::move(line)));
+        body.push_back(box(p + "check", "h", std::move(line)));
     }
 
     Value nav = array();
@@ -2183,8 +2215,19 @@ Value mp_wizard(const State &state, const char *page, const std::string &game, c
     Value next = button(p + (last ? "wizard_finish" : "wizard_next"), last ? "Finish" : "Next", "primary");
     if (states[now - 1] != "ok") next.set("disabled", Value::boolean(true));
     nav.items.push_back(packed(std::move(next), "right"));
+
+    std::vector<StepLine> lines;
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const Value *c = checks && steps[i].check[0] ? checks->get(steps[i].check) : nullptr;
+        const std::string why = std::string(steps[i].check) == "import" ? (imported ? "Imported." : "")
+                                : c ? str_or(c->get("reason"), "") : "";
+        lines.push_back({steps[i].title, states[i], why});
+    }
+    std::vector<Value> items;
+    items.push_back(label(p + "steps_intro", "Each step is checked; the next one opens when this one is good. Click a "
+                                             "green check to go back to that step.", MUTED, CARD, 10));
     items.push_back(separator());
-    items.push_back(box(p + "nav", "h", std::move(nav)));
+    stepper(items, p, lines, now, std::move(body), std::move(nav));
 
     Value list = array();
     for (auto &i : items) list.items.push_back(std::move(i));
@@ -2195,6 +2238,10 @@ Value mp_wizard(const State &state, const char *page, const std::string &game, c
 // Back / Next / Check again / Finish of a Multiplayer tab's steps; Next only past a good step (checked again here)
 bool act_mp_wizard(const State &state, const char *page, const std::vector<MpStep> &steps, const std::string &key,
                    Changes &changes) {
+    if (key.compare(0, 5, "goto:") == 0) {   // a done step's check: back to that step
+        changes.config.set(std::string(page) + "_setup_step", Value::integer(std::max(1, std::atoi(key.c_str() + 5))));
+        return true;
+    }
     if (key != "wizard_back" && key != "wizard_next" && key != "wizard_finish" && key != "wizard_recheck") return false;
     const Value &mp = mp_of(state, page == std::string("u3mp") ? "u3" : "u2");
     const Value *st = mp.get("state");
@@ -2259,7 +2306,7 @@ Value page_u3mp(const State &state) {
                         "disc also holds the four DLC map packs).\n"
                         "\xe2\x80\xa2 RPCS3's dev_hdd0/game: it holds update 1.19 (e.g. BCES01670) and the DLC map packs you have, "
                         "from any region's release. Map packs that are not there are left out: their maps stay off. "
-                        "With the DNS of step 1b that is all it needs: the game data the game downloads when it goes "
+                        "With the community server DNS that is all it needs: the game data the game downloads when it goes "
                         "online (BCES01670DATA2) is downloaded by the import.",
                         buttons_box(p, "ps3_u3", {{"add", "Add folder"}, {"clear", "Clear"}})));
     const Value *folders = state.config.get("u3mp_ps3_u3");
@@ -2410,12 +2457,12 @@ Value page_u2mp(const State &state) {
                                                   : "Not an IPv4 address (four numbers with dots, e.g. 10.0.0.1).",
                           DIM, CARD, 9));
     setup.push_back(row(p + "row:data", "1c. RPCS3's game data folder",
-                        "Not needed with the DNS of step 1b. RPCS3's dev_hdd0/game: it holds the game data Uncharted 2 "
+                        "Not needed with the community server DNS. RPCS3's dev_hdd0/game: it holds the game data Uncharted 2 "
                         "downloads when it goes online (NPUA80698DATA2). Found by itself when your game folder is inside it.",
                         buttons_box(p, "data", {{"choose", "Choose folder"}, {"clear", "Clear"}})));
     const std::string found = mp.get("found") ? text_of(*mp.get("found")) : "";
     setup.push_back(label(p + "line:data",
-                          found.empty() ? "Not found: with no DNS in step 1b, start Uncharted 2 GOTY once in RPCS3 and enter "
+                          found.empty() ? "Not found: with no community server DNS, start Uncharted 2 GOTY once in RPCS3 and enter "
                                           "multiplayer, then choose RPCS3's dev_hdd0/game folder."
                                         : found + (config_set(state, "u2mp_ps3_data").empty() ? "  (found by itself)" : ""),
                           DIM, CARD, 9));
@@ -2685,7 +2732,7 @@ Value page_overview(const State &state) {
         mp.push_back(separator());
         const Value *dns = o.get("dns");
         const std::string ip = dns ? str_or(dns->get("ip"), "") : "", ds = dns ? str_or(dns->get("state"), "") : "";
-        const std::string dns_text = ds == "unset" || ip.empty() ? "Not set: enter it on the Multiplayer tab (step 1b)."
+        const std::string dns_text = ds == "unset" || ip.empty() ? "Not set: enter it in the Multiplayer setup."
                                      : ds == "ok" ? ip + " answers from this PC."
                                      : ds == "invalid" ? ip + " is not an IPv4 address (four numbers with dots)."
                                      : ds == "no_answer" ? ip + " does not answer from this PC: check the address, your "

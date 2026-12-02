@@ -2830,8 +2830,14 @@ Value model() {
     Value m = Value::object();
     m.set("chrome", chrome());
     m.set("tab", Value::text(g.tab));
-    m.set("page", g.tab == "u3mp" ? online_page("u3") : g.tab == "multiplayer" ? online_page("u2")
-                  : g.tab == "overview" && (mp_setup == "done" || mp_setup == "wanted") ? online_page("u3") : array());
+    const bool mp_tab = g.tab == "u3mp" || g.tab == "multiplayer";
+    Value online = mp_tab ? online_page(g.tab == "u3mp" ? "u3" : "u2")
+                   : g.tab == "overview" && (mp_setup == "done" || mp_setup == "wanted") ? online_page("u3") : array();
+    if (mp_tab && mp_setup != "done") {   // the Multiplayer setup's steps: the online part is its account step
+        native.set("online_page", online);
+        online = array();
+    }
+    m.set("page", online);
     m.set("native", native);
     return m;
 }
