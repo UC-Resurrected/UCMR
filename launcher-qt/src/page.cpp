@@ -330,6 +330,13 @@ QQuickItem *NodeView::build()
     }
     if (m_kind == "group")
         return collapsibleGroup(this, n);
+    if (m_kind == "panel")
+        return buildPanel();
+    if (m_kind == "gap") {   // empty room between parts of a page
+        auto *gap = item(this);
+        gap->setImplicitHeight(n.value("h").toDouble() > 0 ? n.value("h").toDouble() : 8);
+        return gap;
+    }
     if (m_kind == "status") {   // a setup step's mark: a green check, a red X, or its number (gold now, dim later)
         const QString state = textOf(n, "state");
         const int number = n.value("n").toInt();
@@ -551,6 +558,34 @@ QQuickItem *NodeView::buildHBox()
     for (NodeView *cell : leftCells + rightCells)
         connect(cell, &NodeView::naturalWidthChanged, hbox, layout);
     return hbox;
+}
+
+// A rounded inner panel inside a section (a setup step, a part of a page): a slightly lighter plate with a thin
+// border, its items one under the other with room around them. "accent": the gold border of the step under way;
+// "dim": a darker plate for what comes later.
+QQuickItem *NodeView::buildPanel()
+{
+    const bool accent = has(m_node, "accent"), dim = has(m_node, "dim");
+    auto *plate = rect(this, dim ? QColor("#70101014") : QColor("#a01c1c22"));
+    plate->setRadius(14);
+    border(plate, accent ? QColor("#b0e8b23e") : QColor("#2affffff"), accent ? 1.5 : 1);
+    constexpr qreal pad = 18;
+    auto *col = column(plate, 10);
+    col->setPosition(QPointF(pad, pad));
+    QList<NodeView *> cells;
+    for (const QVariant &v : m_node.value("items").toList()) {
+        auto *cell = new NodeView(col, v.toMap());
+        cells << cell;
+    }
+    connect(plate, &QQuickItem::widthChanged, col, [plate, col, cells] {
+        col->setWidth(std::max<qreal>(0, plate->width() - 2 * pad));
+        for (NodeView *cell : cells)
+            cell->setWidth(col->width());
+    });
+    auto height = [plate, col] { plate->setImplicitHeight(col->implicitHeight() + 2 * pad); };
+    height();
+    connect(col, &QQuickItem::implicitHeightChanged, plate, height);
+    return plate;
 }
 
 QQuickItem *NodeView::buildVBox()

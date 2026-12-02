@@ -2642,28 +2642,45 @@ StepCheck dns_check(const std::string &key, bool data_there) {
 }
 Value list_of(const Value *v) { return v && v->kind == Value::Array ? *v : array(); }
 
+// a folder the player chose for Uncharted 3's import: the disc dump (its PS3_GAME/USRDIR, or the disc's root) or
+// RPCS3's dev_hdd0/game (title folders with USRDIR: the update, the DLC, the game data)
+bool u3_disc_folder(const std::string &f) { return ps3_has_disc(f) || ps3_has_disc(join(join(f, "PS3_GAME"), "USRDIR")); }
+
 Value u3_checks(const Value &state) {
     std::vector<std::string> folders;
     for (auto &f : list_of(g.config.get("u3mp_ps3_u3")).items) if (!text(&f).empty()) folders.push_back(text(&f));
-    StepCheck ps3;
-    bool disc = false, update = false, data2 = false;
-    std::string missing;
+    StepCheck disc, rpcs3;
+    std::string disc_at, update_at, missing;
+    bool data2 = false;
     for (auto &f : folders) {
         if (!exists(f)) { missing = f; continue; }
-        disc = disc || ps3_has_disc(f) || ps3_has_disc(join(join(f, "PS3_GAME"), "USRDIR"));
+        if (u3_disc_folder(f) && disc_at.empty()) disc_at = f;
         for (auto &t : ps3_titles(f)) {
             const std::string name = port::utf8(port::path_utf8(t).filename());
             if (name.find("DATA") != std::string::npos) data2 = true;
-            else if (is_file(join(join(t, "USRDIR"), "EBOOT.BIN"))) update = true;
+            else if (!u3_disc_folder(f) && is_file(join(join(t, "USRDIR"), "EBOOT.BIN")) && update_at.empty()) update_at = f;
         }
     }
-    if (folders.empty()) { ps3.reason = "Add your disc dump's PS3_GAME/USRDIR and RPCS3's dev_hdd0/game."; }
-    else if (!missing.empty()) { ps3.state = "bad"; ps3.reason = "This folder is not there any more: " + missing + ". Clear and add it again."; }
-    else if (!disc) { ps3.state = "bad"; ps3.reason = "No Uncharted 3 disc dump found: add the disc's PS3_GAME/USRDIR (it holds build/main/pak23.psarc)."; }
-    else if (!update) { ps3.state = "bad"; ps3.reason = "No game update found: add RPCS3's dev_hdd0/game, which holds update 1.19 (e.g. BCES01670)."; }
-    else { ps3.state = "ok"; ps3.reason = "Disc dump and update found" + std::string(data2 ? ", with the online game data." : "."); }
+    // the disc dump
+    if (!disc_at.empty()) { disc.state = "ok"; disc.reason = "Disc dump found: " + disc_at; }
+    else if (!missing.empty()) { disc.state = "bad"; disc.reason = "This folder is not there any more: " + missing + ". Choose it again."; }
+    else if (!folders.empty()) {
+        disc.state = "bad";
+        disc.reason = "No Uncharted 3 disc dump in the chosen folders: choose the disc's PS3_GAME/USRDIR (it holds "
+                      "build/main/pak23.psarc).";
+    } else disc.reason = "Choose your disc dump's PS3_GAME/USRDIR (it holds build/main/pak23.psarc).";
+    // RPCS3's game folder with update 1.19
+    if (!update_at.empty()) {
+        rpcs3.state = "ok";
+        rpcs3.reason = "Update found in " + update_at + (data2 ? ", with the online game data." : ".");
+    } else if (folders.size() > (disc_at.empty() ? 0u : 1u)) {
+        rpcs3.state = "bad";
+        rpcs3.reason = "No game update in the chosen folder: choose RPCS3's dev_hdd0/game, which holds update 1.19 "
+                       "(e.g. BCES01670).";
+    } else rpcs3.reason = "Choose RPCS3's dev_hdd0/game: it holds update 1.19 (e.g. BCES01670) and your DLC map packs.";
     Value c = Value::object();
-    c.set("ps3", step_value(ps3));
+    c.set("disc", step_value(disc));
+    c.set("rpcs3", step_value(rpcs3));
     c.set("dns", step_value(dns_check("u3mp_dns", data2)));
     std::string elf = text(g.config, "u3mp_ps3_elf");
     if (elf.empty()) elf = text(state, "ps3_elf");
@@ -2682,8 +2699,16 @@ Value u2_checks() {
         folder.reason = "No Uncharted 2 game found here: choose the disc dump's PS3_GAME/USRDIR (it holds EBOOT.BIN).";
     } else { folder.state = "ok"; folder.reason = "Uncharted 2 found: " + ps3; }
     Value c = Value::object();
+    // RPCS3 game data (dev_hdd0/game): found by itself or chosen; without it the community server DNS is needed
+    const std::string found = u2_data_folder();
+    StepCheck rdata;
+    rdata.state = "ok";
+    rdata.reason = !found.empty() ? "Game data found: " + found
+                                  : "Not found: then the community server DNS of the next step is needed (or start "
+                                    "Uncharted 2 GOTY once in RPCS3 and enter multiplayer, then check again).";
     c.set("ps3", step_value(folder));
-    c.set("dns", step_value(dns_check("u2mp_dns", !u2_data_folder().empty())));
+    c.set("rdata", step_value(rdata));
+    c.set("dns", step_value(dns_check("u2mp_dns", !found.empty())));
     c.set("elf", step_value(elf_check(text(g.config, "u2mp_ps3_elf"), {ps3}, "Uncharted 2")));
     c.set("data", step_value(space_check(u2_dir(), 4)));
     return c;
@@ -2833,7 +2858,7 @@ Value model() {
     const bool mp_tab = g.tab == "u3mp" || g.tab == "multiplayer";
     Value online = mp_tab ? online_page(g.tab == "u3mp" ? "u3" : "u2")
                    : g.tab == "overview" && (mp_setup == "done" || mp_setup == "wanted") ? online_page("u3") : array();
-    if (mp_tab && mp_setup != "done") {   // the Multiplayer setup's steps: the online part is its account step
+    if ((mp_tab && mp_setup != "done") || g.tab == "overview") {   // the Multiplayer setup's account step, or a panel of OVERVIEW
         native.set("online_page", online);
         online = array();
     }
@@ -2910,6 +2935,24 @@ void call(const std::string &name, const Value *value) {
             change_config("u3mp_ps3_u3", list);
         });
     else if (name == "u3mp_ps3_u3_clear") change_config("u3mp_ps3_u3", array());
+    // the Multiplayer setup's own steps: the disc dump and RPCS3's game folder, each chosen on its own; a choice
+    // replaces the earlier folder of its kind in the import's list (u3mp_ps3_u3)
+    else if (name == "u3mp_disc_choose" || name == "u3mp_rpcs3_choose") {
+        const bool disc = name == "u3mp_disc_choose";
+        ask_path("directory", disc ? "Pick your Uncharted 3 disc dump's PS3_GAME/USRDIR" : "Pick RPCS3's dev_hdd0/game folder",
+                 "", array(), [disc](const Value &a) {
+                     const std::string folder = text(&a);
+                     if (folder.empty()) return;
+                     Value list = array();
+                     if (const Value *old = g.config.get("u3mp_ps3_u3"))
+                         for (auto &f : old->items) {
+                             const std::string o = text(&f);
+                             if (o != folder && exists(o) && u3_disc_folder(o) != disc) list.items.push_back(f);
+                         }
+                     list.items.push_back(Value::text(folder));
+                     change_config("u3mp_ps3_u3", list);
+                 });
+    }
     else if (name == "u3mp_ps3_elf_choose") {
         Value types = array();
         types.items = {pair("Decrypted PS3 executable", "*.elf"), pair("All files", "*.*")};
