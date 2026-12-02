@@ -2439,7 +2439,7 @@ void select_game(std::string key, bool save) {
 
 // ------------------------------------------------------------------------------------------------ the model
 
-const char *const TABS[][2] = {{"overview", "OVERVIEW"}, {"setup", "SETUP"}, {"graphics", "GRAPHICS"},{"controls", "CONTROLS"}, {"game", "GAME"},
+const char *const TABS[][2] = {{"overview", "OVERVIEW"}, {"setup", "SETUP"}, {"graphics", "VIDEO"}, {"audio", "AUDIO"}, {"controls", "CONTROLS"}, {"game", "GAME"},
                                {"cheats", "CHEATS"}, {"experimental", "EXPERIMENTAL"}, {"tools", "TOOLS"},
                                {"u3mp", "MULTIPLAYER"}, {"multiplayer", "MULTIPLAYER"}, {"launcher", "LAUNCHER"}};
 

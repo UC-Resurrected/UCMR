@@ -1025,7 +1025,7 @@ Value page_setup(const State &state) {
             const Preset *r = preset_named(list, recommended);
             items.push_back(label(p + "intro", "Best match for your " + gpu_name + ": " +
                                                    (recommended == "igpu" ? std::string("iGPU") : r ? title_case(r->title) : recommended) +
-                                                   ". Every setting stays adjustable on the Graphics tab.", MUTED, CARD, 9));
+                                                   ". Every setting stays adjustable on the Video tab.", MUTED, CARD, 9));
         }
         Value line = array();
         std::string detail;
@@ -1361,10 +1361,6 @@ Value page_advanced(const State &state) {
                        "skies and highlights. -0.3 is a small step, -1.0 roughly halves the brightness, and Game's "
                        "keeps the original look.",
                        choice(p + "u3_exposure", Value::text(config_str(state, "u3_exposure", "0")), EXPOSURES, "0")));
-    game.push_back(row(p + "row:speakers", "Speakers",
-                       "Every game ships stereo, 5.1 and 7.1 mixes. Auto follows the speaker setup chosen in "
-                       "Windows (Sound settings -> speaker configuration), and headphones get stereo.",
-                       choice(p + "speakers", Value::text(config_str(state, "speakers", "auto")), SPEAKERS, "auto")));
     const Value *shortcut = state.ini.get("menu_shortcut");
     game.push_back(row(p + "row:menu_shortcut", "In-game menu shortcut",
                        "Controller combo for the in-game menu. Some weapon scopes also zoom on L2 + R3; if that "
@@ -2353,36 +2349,36 @@ Value mp_part(const std::string &id, const std::string &title, std::vector<Value
 Value mp_layout(const State &state, const std::string &p, const std::string &game, Value wizard,
                 std::vector<std::pair<std::string, std::vector<Value>>> settings, Value crossplay) {
     const bool done = config_set(state, "mp_setup") == "done";
-    std::vector<Value> parts;
-    // the steps: the wizard's own section, its items in a part
+    Value page = array();
+    // a box of its own, full width, that folds away under its title (page.cpp sectionCard "fold")
+    auto add = [&](const std::string &key, const std::string &title, std::vector<Value> items, bool folded) {
+        Value list = array();
+        for (auto &i : items) list.items.push_back(std::move(i));
+        Value sec = section(p + "box:" + key, title, std::move(list));
+        sec.set("column", Value::text("wide"));
+        sec.set("fold", Value::boolean(true));
+        if (folded) sec.set("folded", Value::boolean(true));
+        page.items.push_back(std::move(sec));
+    };
     std::vector<Value> steps;
     if (wizard.kind == Value::Array && !wizard.items.empty())
         if (const Value *its = wizard.items[0].get("items"))
             for (auto &i : its->items) steps.push_back(i);
-    parts.push_back(mp_part(p + "part:setup", "Setup steps", std::move(steps), done));
-    // the RPCN account (the online library's sections: sign-in, account creation, server, friends)
+    add("setup", game + " setup steps", std::move(steps), done);
     if (state.online_page.kind == Value::Array)
         for (auto &sec : state.online_page.items) {
             std::vector<Value> items;
             if (const Value *its = sec.get("items"))
                 for (auto &i : its->items) items.push_back(i);
-            const std::string t = str_or(sec.get("title"), "RPCN online play");
-            parts.push_back(mp_part(p + "part:online:" + t, t, std::move(items), false));
+            add("online", str_or(sec.get("title"), "RPCN online play"), std::move(items), false);
         }
-    for (auto &s : settings) parts.push_back(mp_part(p + "part:" + s.first, s.first, std::move(s.second), true));
+    for (auto &s : settings) add(s.first, s.first, with_separators(std::move(s.second)).items, true);
     if (crossplay.is_object()) {
         std::vector<Value> items;
         if (const Value *its = crossplay.get("items"))
-            for (auto &i : its->items) if (str_or(i.get("t"), "") != "sep") items.push_back(i);
-        parts.push_back(mp_part(p + "part:crossplay", str_or(crossplay.get("title"), "Crossplay"), std::move(items), true));
+            for (auto &i : its->items) items.push_back(i);
+        add("crossplay", str_or(crossplay.get("title"), "Crossplay"), std::move(items), true);
     }
-    Value list = array();
-    for (size_t i = 0; i < parts.size(); ++i) {
-        if (i) list.items.push_back(gap(2));
-        list.items.push_back(std::move(parts[i]));
-    }
-    Value page = array();
-    page.items.push_back(section(p + "box", game + " multiplayer", std::move(list)));
     return page;
 }
 
@@ -2525,7 +2521,8 @@ Value page_u3mp(const State &state) {
                         "stay off.",
                         buttons_box(p, "rpcs3", {{"choose", "Choose folder"}})));
     Value wizard = mp_wizard(state, "u3mp", "Uncharted 3", mp, setup, u3_steps(), ready, running, status == "failed");
-    return mp_layout(state, p, "Uncharted 3", std::move(wizard), {{"Storage", std::move(storage)}, {"Voice chat", std::move(voice)}},
+    (void)voice;   // on AUDIO now
+    return mp_layout(state, p, "Uncharted 3", std::move(wizard), {{"Storage", std::move(storage)}},
                      crossplay_section(p, "Uncharted 3"));
 }
 
@@ -2630,7 +2627,8 @@ Value page_u2mp(const State &state) {
                     return id == p + "row:dns" || id == p + "line:dns";
                 }), setup.end());
     Value wizard = mp_wizard(state, "multiplayer", "Uncharted 2", mp, setup, u2_steps(), imported, running, status == "failed");
-    return mp_layout(state, p, "Uncharted 2", std::move(wizard), {{"Voice chat", std::move(voice)}},
+    (void)voice;   // on AUDIO now
+    return mp_layout(state, p, "Uncharted 2", std::move(wizard), {},
                      crossplay_section(p, "Uncharted 2"));
 }
 
@@ -2897,27 +2895,61 @@ Value compact_page(Value page) {
         if (str_or(sec.get("t"), "") != "section") continue;
         const Value *its = sec.get("items");
         if (!its) continue;
-        std::vector<Value> head, tiles, wide;   // wide: a tile with a choice of several, the box's whole width
+        // the settings in their order: runs of small tiles side by side (two columns in a box with four or more of
+        // them), a tile with a wide control (a choice of several, a list, a text box) across the whole width
+        std::vector<Value> head;
+        std::vector<std::pair<bool, Value>> tiles;   // (wide, tile)
+        size_t small = 0;
         for (auto &i : its->items) {
             const std::string t = str_or(i.get("t"), "");
-            const Value *c = t == "row" ? i.get("control") : nullptr;
+            if (t == "sep") continue;
+            if (t != "row") { head.push_back(i); continue; }   // a note above the settings stays
+            const Value *c = i.get("control");
             const std::string ck = c ? str_or(c->get("t"), "") : "";
-            if (t == "row" && (ck == "choice" || ck == "dropdown" || ck == "entry")) wide.push_back(setting_tile(i));
-            else if (t == "row") tiles.push_back(setting_tile(i));
-            else if (t != "sep" && tiles.empty()) head.push_back(i);   // a note above the settings stays
-            else if (t != "sep") tiles.push_back(i);
+            const bool wide = !(ck == "toggle" || ck == "button" || ck == "chip");
+            if (!wide) small++;
+            tiles.push_back({wide, setting_tile(i)});
         }
-        if (tiles.empty() && wide.empty()) continue;
-        const bool two = tiles.size() >= 4;
+        if (tiles.empty()) continue;
+        const std::vector<double> cols = small >= 4 ? std::vector<double>{1.0, 1.0} : std::vector<double>{1.0};
         Value items = array();
         for (auto &h : head) items.items.push_back(std::move(h));
-        if (!tiles.empty())
-            items.items.push_back(grid(str_or(sec.get("id"), "") + ":tiles", std::move(tiles), two ? std::vector<double>{1.0, 1.0}
-                                                                                                  : std::vector<double>{1.0}));
-        for (auto &w : wide) items.items.push_back(std::move(w));
+        std::vector<Value> run;
+        int runs = 0;
+        auto flush = [&] {
+            if (run.empty()) return;
+            items.items.push_back(grid(str_or(sec.get("id"), "") + ":tiles" + std::to_string(runs++), std::move(run), cols));
+            run.clear();
+        };
+        for (auto &t : tiles) {
+            if (t.first) { flush(); items.items.push_back(std::move(t.second)); }
+            else run.push_back(std::move(t.second));
+        }
+        flush();
         sec.set("items", std::move(items));
     }
     return page;
+}
+
+// AUDIO: the speaker setup and both games' voice chat (and later audio settings). The rows keep the ids of the pages
+// they came from (GAME's speakers, the Multiplayer tabs' voice chat), so a click still goes to that page's code.
+Value page_audio(const State &state) {
+    Value page = array();
+    std::vector<Value> sound;
+    sound.push_back(row("native:advanced:row:speakers", "Speakers",
+                        "Every game ships stereo, 5.1 and 7.1 mixes. Auto follows the speaker setup chosen in the "
+                        "system's sound settings, and headphones get stereo.",
+                        choice("native:advanced:speakers", Value::text(config_str(state, "speakers", "auto")), SPEAKERS, "auto")));
+    page.items.push_back(section("native:audio:sound", "Sound", with_separators(std::move(sound))));
+    page.items.push_back(section("native:audio:voice_u3", "Voice chat · Uncharted 3",
+                                 with_separators(voice_rows(state, "native:u3mp:", "u3mp_",
+                                     "Talk with the other PC players in the party and the match (PS3 and PS4 players "
+                                     "can't hear you). Ctrl+M mutes your microphone."))));
+    page.items.push_back(section("native:audio:voice_u2", "Voice chat · Uncharted 2",
+                                 with_separators(voice_rows(state, "native:multiplayer:", "u2mp_",
+                                     "Talk with the other PC players in the party and the match (PS3 players can't "
+                                     "hear you). Ctrl+M mutes your microphone."))));
+    return compact_page(page);
 }
 
 Value page_experimental(const State &state) {
@@ -2964,6 +2996,7 @@ UN_API int un_page(const char *name, const char *state_json, char *out, int cap)
     if (n == "graphics") return give(json::dump(page_graphics(state), false), out, cap);
     if (n == "game") return give(json::dump(page_game(state), false), out, cap);
     if (n == "experimental") return give(json::dump(compact_page(page_experimental(state)), false), out, cap);
+    if (n == "audio") return give(json::dump(page_audio(state), false), out, cap);
     return 2;
 }
 
