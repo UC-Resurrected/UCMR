@@ -36,6 +36,7 @@
 // rerun after an update costs about a second). Progress: lines "@U2MP <json>".
 // Nothing is written outside --out.
 #include "u2conv.hpp"
+#include "servers.hpp"       // u3mp/patcher/importer: the server sets
 #include "log_history.h"   // launcher-qt/native/log_history.h
 #include "port.h"          // launcher-qt/native/port.h: library names
 
@@ -208,6 +209,8 @@ Value sorted_keys(const Value &v) {
 struct Args {
     std::string ps4, ps3, ps3_dlc, ps3_data, out, groups = "A,B,C,D,E", speech_langs, list, only, ffmpeg, ps3_elf, objdump, dns, jobs;   // jobs: conversion threads (default up to 8)
     bool dlc_ruins = false, no_dlc_ruins = false, drop_navmesh = false, no_verify = false, update = false, force = false, validate = false;
+    bool server_only = false, no_check = false;   // --server-only: the server phase (servers.hpp); --no-check: checked since the launcher started
+    std::string server_data;                      // --server-data-from <folder> (tests): a local game-data folder instead of the download
 };
 
 struct Row {
@@ -634,10 +637,33 @@ private:
     void registries();
     void texts();
     int finish(const std::string &status, std::vector<std::pair<std::string, Value>> kw = {});
+
+    // the server sets (servers.hpp): what of this import depends on the server's game data, kept per server
+    struct Part {
+        std::vector<std::string> keys, files;   // item records; files relative to recipe/work
+    };
+    Part server_part();
+    Value server_records(const Part &p);
+    void put_server_records(const Value &r);
+    bool server_set_fits(std::string &why);
+    std::optional<servers::Build> build;   // a server phase making its set on top of the import
+    Part part_before;
+    void keep_server_set();
 };
 
 int Importer::run() {
     std::error_code ec;
+    // --server-only (the launcher: before the game starts, when the DNS changed, once per launcher start) needs a
+    // finished import of this importer: else exit 3 and the launcher runs the import instead
+    if (a.server_only) {
+        const bool done = prev_status == "imported" || prev_status == "partial";
+        if (!done || text_of(state.get("recipe_id")) != shipped_id_text()) {
+            const std::string note = done ? "an update of the import is due first: the import runs it" : "no finished import yet";
+            event(obj({{"phase", str("server")}, {"status", str("later")}, {"note", str(note)}}));
+            log("server phase: later: " + note);
+            return 3;
+        }
+    }
     // the folders of a "U2 Multiplayer" folder, named as in "U3 Multiplayer" (image: the launcher's menu overlay)
     for (const fs::path &d : {out / "image", out / "tools", out / "recipe" / "_recipe", work, files})
         fs::create_directories(d, ec);
@@ -706,6 +732,28 @@ int Importer::run() {
     }
     lg("PS3 EBOOT.elf: " + elf);
     ensure_data2(elf);
+    if (a.server_only) {
+        // the server's set in place when it fits; else it is made by the steps below, on top of the import (only the steps
+        // that read the server's game data run again), and kept at the end (keep_server_set)
+        const std::string id = servers::id_of(a.dns);
+        std::string why;
+        if (server_set_fits(why)) {
+            const servers::Active act = servers::active(out);
+            if (act.id != id || act.state != "active")
+                try {
+                    servers::activate(out, files, *servers::load(out, id), [&](const Value &r) { put_server_records(r); });
+                } catch (const std::exception &e) {
+                    return finish("failed", {{"error", str(std::string("the server set could not be put in place: ") + e.what())}});
+                }
+            state.set("server", str(id));
+            event(obj({{"phase", str("server")}, {"status", str("ok")}, {"id", str(id)}, {"note", str("server set " + id + " is in place")}}));
+            return finish(prev_status);
+        }
+        lg("server phase: the set of " + id + " is made now (" + why + ")");
+        event(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(id)}, {"note", str("Server data " + id + ": converting...")}}));
+        part_before = server_part();
+        build = servers::build_begin(out, files, files, id, part_before.files);
+    }
     music_refs_ = ps4->music_refs();
     if (!a.speech_langs.empty())
         for (const std::string &l : split(a.speech_langs, ',')) langs.insert(strip(l));
@@ -890,8 +938,9 @@ std::string Importer::step_fingerprint(const std::string &sid, bool first, Value
             base_digest = sha256_hex(dumps(both, true));
         }
         h.update(base_digest.data(), base_digest.size());
-        // the game data the net steps read (a download or an RPCS3 folder may change under the same path)
-        const std::string d = data2_digest();
+        // the game data, for the steps that read it (a download or an RPCS3 folder may change under the same path; the
+        // same data in another server's folder changes nothing)
+        const std::string d = sid == "net-spawn-paks" || sid == "net-patch" || sid == "registries" ? data2_digest() : "";
         h.update(d.data(), d.size());
         up = base_digest + d;
     }
@@ -899,20 +948,95 @@ std::string Importer::step_fingerprint(const std::string &sid, bool first, Value
     return h.hex();
 }
 
-// sha256 over the game-data files the net steps read: net-patch9.bin and the spawn paks (path, size, time)
+// sha256 over the game-data files the net steps read: net-patch9.bin and the spawn paks (name and SHA-1, through the
+// SHA-1 memo), wherever the folder is
 std::string Importer::data2_digest() {
+    sha1_memo_load(work);
     Value l = Value::object();
     l.kind = Value::Array;
     auto add = [&](const fs::path &p) {
-        std::error_code ec;
-        const auto t = fs::last_write_time(p, ec);
-        l.items.push_back(obj({{"path", str(S(p))}, {"size", num(fsize(p))}, {"mtime", num(ec ? 0 : (long long)t.time_since_epoch().count())}}));
+        std::string sha;
+        if (!sha1_memo_get(p, sha)) {
+            sha = sha1_hex(read_bytes(p));
+            sha1_memo_put(p, sha);
+        }
+        l.items.push_back(obj({{"name", str(S(p.filename()))}, {"sha1", str(sha)}}));
     };
     if (const auto f = ps3_data_file("net-patch9.bin")) add(*f);
     if (const auto d = ps3_data_pak22())
         for (const std::string &f : listdir_sorted(*d))
             if (ends(f, "-pak-ingame10.pak")) add(*d / P(f));
     return sha256_hex(dumps(l, true));
+}
+
+// ------------------------------------------------------------------------------------------------ server sets
+// The import's server part: the records of net-patch9 and audio.bin (step net-patch) and of the spawn packages (step
+// net-spawn-paks), their files, and the registries (pak22_ps4.txt and banks.txt: step registries names the spawn levels)
+Importer::Part Importer::server_part() {
+    Part p;
+    for (const auto &[k, it] : items().fields)
+        if (k == "dc1/net-patch9.bin" || k == "dc1/audio.bin" || (starts(k, "pak22/") && ends(k, "-pak-ingame10.pak"))) {
+            p.keys.push_back(k);
+            if (const std::string o = text_of(it.get("out")); !o.empty()) p.files.push_back(o);
+        }
+    p.files.push_back(OUT_MAIN + "/pak22_ps4.txt");
+    p.files.push_back(OUT_MAIN + "/sound1/config/ps4/banks.txt");
+    return p;
+}
+Value Importer::server_records(const Part &p) {
+    Value its = Value::object(), steps = Value::object();
+    for (const std::string &k : p.keys) its.set(k, item(k) ? *item(k) : Value::null());
+    for (const char *s : {"net-spawn-paks", "net-patch", "registries"})
+        steps.set(s, state.get("steps") && state.get("steps")->get(s) ? *state.get("steps")->get(s) : Value::null());
+    Value r = obj({{"items", its}, {"steps", steps}});
+    for (const char *k : {"registry", "banks_txt"}) r.set(k, state.get(k) ? *state.get(k) : Value::null());
+    return r;
+}
+void Importer::put_server_records(const Value &r) {
+    for (const std::string &k : server_part().keys) items().remove(k);   // another server's spawn packages go
+    if (const Value *its = r.get("items"))
+        for (const auto &[k, v] : its->fields)
+            if (v.kind != Value::Null) items().set(k, v);
+    if (!state.get("steps") || !state.get("steps")->is_object()) state.set("steps", Value::object());
+    if (const Value *st = r.get("steps"))
+        for (const auto &[k, v] : st->fields) {
+            if (v.kind == Value::Null) state.get("steps")->remove(k);
+            else state.get("steps")->set(k, v);
+        }
+    for (const char *k : {"registry", "banks_txt"})
+        if (const Value *v = r.get(k); v && v->kind != Value::Null) state.set(k, *v);
+        else state.remove(k);
+    save();
+}
+bool Importer::server_set_fits(std::string &why) {
+    const std::optional<servers::Set> s = servers::load(out, servers::id_of(a.dns));
+    if (!s) why = "no set yet";
+    else if (s->recipe != shipped_id_text()) why = "made for another import version";
+    else if (s->data != data2_digest()) why = "the server's game data changed";
+    else
+        for (const std::string &f : server_part().files)
+            if (!s->has(f)) {
+                why = "it lacks " + f;
+                break;
+            }
+    return why.empty();
+}
+// at the end of a good run: the set of the server whose game data it read
+void Importer::keep_server_set() {
+    const std::string id = servers::id_of(a.dns), recipe = text_of(state.get("recipe_id")), digest = data2_digest();
+    Part p = server_part();
+    if (build) {
+        for (const auto &k : part_before.keys)
+            if (std::find(p.keys.begin(), p.keys.end(), k) == p.keys.end()) p.keys.push_back(k);
+        std::vector<std::string> f = p.files;
+        f.insert(f.end(), part_before.files.begin(), part_before.files.end());
+        servers::build_end(out, files, id, *build, f, recipe, digest, server_records(p));
+    } else {
+        const servers::Set s = servers::capture(out, id, files, p.files, recipe, digest, server_records(p));
+        servers::set_active(out, id, "active");
+        lg(fmt("server set %s kept: %zu files", id.c_str(), s.files.size()));
+    }
+    state.set("server", str(id));
 }
 
 // a skipped step must still have its files: the import-list step's converted files and its level lists (the later
@@ -1215,13 +1339,32 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
 // goes online: first only net-patch9.bin, compared with the copy the import would read; the rest only when it differs.
 // The download goes to a new folder that replaces the old copy only when it is usable. Without a DNS, or when the
 // download fails, an earlier download or the --ps3-data folder (RPCS3's) is used as before.
+// Each server has its own folder, <out>/servers/<id>/data2 (servers.hpp): another DNS never replaces the previous
+// one's data. The one folder of earlier launchers, <out>/ps3-data2, becomes the folder of the DNS set now. --no-check:
+// checked since the launcher started (nothing asked); --server-data-from (tests): a local folder instead of the download.
 void Importer::ensure_data2(const std::string &elf) {
-    const fs::path own = out / "ps3-data2" / DATA2_ID, usrdir = own / "USRDIR";
+    const std::string dns = strip(a.dns), id = servers::id_of(dns);
+    const fs::path own = servers::folder(out, id) / "data2" / DATA2_ID, usrdir = own / "USRDIR";
+    std::error_code ec;
+    if (const fs::path old = out / "ps3-data2" / DATA2_ID; isdir(old) && !isdir(own)) {
+        fs::create_directories(own.parent_path(), ec);
+        fs::rename(old, own, ec);
+        if (!ec) {
+            fs::remove(out / "ps3-data2", ec);   // only when empty
+            lg("game data: the game data of this import is now server " + id + "'s (" + S(own) + ")");
+        }
+        ec.clear();
+    }
     const bool own_ok = data2_usable(usrdir);
     if (own_ok) data2 = own;
-    const std::string dns = strip(a.dns);
-    if (dns.empty() || !a.only.empty()) {
-        if (own_ok) lg("game data: using the copy downloaded earlier (" + S(own) + ")");
+    // an import of an earlier launcher has no set yet: its files are the set of the game data it was made from
+    if (a.server_only && servers::active(out).id.empty()) {
+        keep_server_set();
+        save();
+    }
+    if (dns.empty() || !a.only.empty() || (a.no_check && own_ok)) {
+        if (own_ok) lg(a.no_check && !dns.empty() ? "game data: this server's copy was checked since the launcher started: nothing asked"
+                                                  : "game data: using the copy downloaded earlier (" + S(own) + ")");
         return;
     }
     lg("game data: downloading the server's current game data through the Uncharted 2 community server DNS, as "
@@ -1231,11 +1374,24 @@ void Importer::ensure_data2(const std::string &elf) {
     fs::path have = own_ok ? usrdir : fs::path();
     if (have.empty())
         if (const auto f = ps3_data_file("net-patch9.bin"); f && data2_usable(f->parent_path())) have = f->parent_path();
-    const fs::path fresh = out / "ps3-data2-new";
-    std::error_code ec;
+    const fs::path fresh = servers::folder(out, id) / "data2-new";
     fs::remove_all(fresh, ec);
     bool same = false;
-    const std::string why = fetch_data2(elf, fresh / DATA2_ID, have, same);
+    std::string why;
+    if (!a.server_data.empty()) {   // tests: a game-data folder on this PC (holding USRDIR) as the server's download
+        const fs::path from = P(a.server_data), n9 = from / "USRDIR" / "net-patch9.bin";
+        if (!isfile(n9)) why = "the test game data has no USRDIR/net-patch9.bin";
+        else if (!have.empty() && isfile(have / "net-patch9.bin") && read_bytes(have / "net-patch9.bin") == read_bytes(n9)) {
+            lg("game data: (test copy) same net-patch9.bin");
+            same = true;
+        } else {
+            lg("game data: (test copy) copying the test game data instead of a download");
+            fs::create_directories(fresh, ec);
+            fs::copy(from, fresh / DATA2_ID, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+            if (ec) why = "the test copy failed (" + ec.message() + ")";
+        }
+    } else
+        why = fetch_data2(elf, fresh / DATA2_ID, have, same);
     if (same && why.empty()) {
         fs::remove_all(fresh, ec);
         event(obj({{"phase", str("data2")}, {"status", str("ok")}, {"note", str("Game data is current.")}}));
@@ -1664,7 +1820,37 @@ void Importer::texts() {
     save();
 }
 
-int Importer::finish(const std::string &status, std::vector<std::pair<std::string, Value>> kw) {
+int Importer::finish(const std::string &status_in, std::vector<std::pair<std::string, Value>> kw) {
+    std::string status = status_in;
+    if (a.server_only) {
+        // a server phase never changes what the import is: what went wrong is its note, and the set in place stays
+        const bool ok = status == "imported" || status == "partial";
+        for (auto &[k, v] : kw)
+            if (k == "error") state.set("server_note", v);
+        if (!ok) {
+            kw.clear();
+            if (build && !build->prev.empty())
+                if (const auto prev = servers::load(out, build->prev)) {
+                    try {
+                        servers::activate(out, files, *prev, [&](const Value &r) { put_server_records(r); });
+                    } catch (const std::exception &e) {
+                        lg(std::string("server set: the previous set could not be put back: ") + e.what());
+                    }
+                }
+            build.reset();
+            event(obj({{"phase", str("server")}, {"status", str("failed")}, {"note", str(text_of(state.get("server_note")))}}));
+            status = prev_status;
+        }
+    }
+    if ((status == "imported" || status == "partial") && a.only.empty() && (!a.server_only || build)) {
+        try {
+            keep_server_set();
+            if (a.server_only)
+                event(obj({{"phase", str("server")}, {"status", str("ok")}, {"id", str(servers::id_of(a.dns))}, {"note", str("server set made")}}));
+        } catch (const std::exception &e) {
+            lg(std::string("server set: not kept: ") + e.what());
+        }
+    }
     for (auto &[k, v] : kw) state.set(k, v);
     state.set("status", str(status));
     state.set("finished", str(now_text()));
@@ -1800,10 +1986,10 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
         const std::map<std::string, std::string *> vals = {{"--ps4", &a.ps4},         {"--ps3", &a.ps3},       {"--ps3-dlc", &a.ps3_dlc}, {"--ps3-data", &a.ps3_data},
                                                            {"--out", &a.out},         {"--groups", &a.groups}, {"--speech-langs", &a.speech_langs},
                                                            {"--list", &a.list},       {"--only", &a.only},     {"--ffmpeg", &a.ffmpeg},
-                                                           {"--ps3-elf", &a.ps3_elf}, {"--objdump", &a.objdump},  {"--dns", &a.dns}, {"--jobs", &a.jobs}};
+                                                           {"--ps3-elf", &a.ps3_elf}, {"--objdump", &a.objdump},  {"--dns", &a.dns}, {"--jobs", &a.jobs}, {"--server-data-from", &a.server_data}};
         const std::map<std::string, bool *> flags = {{"--dlc-ruins", &a.dlc_ruins}, {"--no-dlc-ruins", &a.no_dlc_ruins}, {"--drop-navmesh", &a.drop_navmesh},
                                                      {"--no-verify", &a.no_verify}, {"--update", &a.update},             {"--force", &a.force},
-                                                     {"--validate", &a.validate}};
+                                                     {"--validate", &a.validate}, {"--server-only", &a.server_only}, {"--no-check", &a.no_check}};
         for (size_t i = 0; i < v.size(); i++) {
             if (flags.count(v[i])) *flags.at(v[i]) = true;
             else if (vals.count(v[i]) && i + 1 < v.size()) {
