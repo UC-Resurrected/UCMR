@@ -15,7 +15,12 @@
 //   --ps3-data the PS3 game-data folder (RPCS3 dev_hdd0/game or a <id>DATA2 folder): net-patch9.bin and the server's
 //              map spawn paks
 //   --dns      the Uncharted 2 community server DNS: the online library (u3mp/patcher/online/u3_online.dll,
-//              --fetch-game-data-u2) downloads that game data into <out>/ps3-data2/NPUA80698DATA2, read before --ps3-data
+//              --fetch-game-data-u2) downloads that game data into <out>/servers/<id>/data2/NPUA80698DATA2 (one folder
+//              per server, u3mp/patcher/importer/servers.hpp), read before --ps3-data
+//   --server-only  the server phase, no full import: the set of the server the DNS names (its converted net-patch9,
+//              spawn packages and registries, kept in <out>/servers/<id>/out) is put in place, or made first when there
+//              is none or its game data changed (only the steps that read it run again); --no-check: that server's game
+//              data was checked since the launcher started (nothing is asked from it)
 //   --out     the "U2 Multiplayer" folder, laid out like Uncharted 3's "U3 Multiplayer":
 //                <out>/state.json, <out>/import.log
 //                <out>/recipe/work/u2data/build/main/...  the overlay: only converted files and the registries
@@ -668,12 +673,13 @@ int Importer::run() {
     for (const fs::path &d : {out / "image", out / "tools", out / "recipe" / "_recipe", work, files})
         fs::create_directories(d, ec);
     // a full run starts a new log (it grew with every import before), the earlier ones kept LOG_DAYS days as
-    // import.<date>.log; an --only run adds to the last one
-    if (a.only.empty()) keep_log_history(out / "import.log");
+    // import.<date>.log; an --only run and a server phase add to the last one
+    const bool fresh_log = a.only.empty() && !a.server_only;
+    if (fresh_log) keep_log_history(out / "import.log");
 #ifdef _WIN32
-    logf = _wfopen((out / "import.log").wstring().c_str(), a.only.empty() ? L"wb" : L"ab");
+    logf = _wfopen((out / "import.log").wstring().c_str(), fresh_log ? L"wb" : L"ab");
 #else
-    logf = std::fopen((out / "import.log").c_str(), a.only.empty() ? "wb" : "ab");
+    logf = std::fopen((out / "import.log").c_str(), fresh_log ? "wb" : "ab");
 #endif
     lg("=== u2mp import " + now_text() + " (converter " + CONV_VERSION + ")");
     state.set("status", str("running"));
