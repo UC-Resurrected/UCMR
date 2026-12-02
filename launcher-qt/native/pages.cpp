@@ -876,17 +876,24 @@ Value heading(const std::string &id, const std::string &text, int size = 12) {
 struct StepLine { std::string title, state, reason; };   // state: the step's check: ok | bad | none | now
 void stepper(std::vector<Value> &items, const std::string &p, const std::vector<StepLine> &steps, int now,
              std::vector<Value> body, Value nav) {
+    // every good step up to the first one that is not (the furthest reachable) keeps its check and is clickable,
+    // also after going back: a click jumps straight to it, no Next needed again
+    int reach = (int)steps.size();
+    for (int i = 1; i <= (int)steps.size(); ++i)
+        if (steps[i - 1].state != "ok") { reach = i; break; }
     std::vector<Value> rail;
     rail.push_back(label(p + "rail_title", "STEPS", MUTED, CARD, 8));
     for (int i = 1; i <= (int)steps.size(); ++i) {
         const StepLine &s = steps[i - 1];
         const std::string n = std::to_string(i);
+        const bool done = i != now && i < reach, open = i != now && i == reach;   // a good step / the next to do
         Value line = array();
-        Value mark = status_mark(p + (i < now ? "goto:" : "rail_mark:") + n,
-                                 i < now ? "ok" : i == now ? (s.state == "bad" ? "bad" : "now") : "todo", i);
-        if (i < now) mark.set("click", Value::boolean(true));
+        Value mark = status_mark(p + (done || open ? "goto:" : "rail_mark:") + n,
+                                 done ? "ok" : i == now ? (s.state == "bad" ? "bad" : "now")
+                                        : open ? (s.state == "bad" ? "bad" : "todo") : "todo", i);
+        if (done || open) mark.set("click", Value::boolean(true));
         line.items.push_back(packed(std::move(mark), "left"));
-        Value title = label(p + "rail:" + n, s.title, i == now ? GOLD : i < now ? "#f2efe8" : DIM, CARD, 10);
+        Value title = label(p + "rail:" + n, s.title, i == now ? GOLD : done || open ? "#f2efe8" : DIM, CARD, 10);
         if (i == now) title.set("bold", Value::boolean(true));
         line.items.push_back(packed(std::move(title), "left"));
         rail.push_back(box(p + "rail_line:" + n, "h", std::move(line)));
@@ -2365,7 +2372,7 @@ const std::vector<MpStep> &u3_steps() {
 const std::vector<MpStep> &u2_steps() {
     static const std::vector<MpStep> s = {
         {"Game folder", "ps3", {"row:ps3", "line:ps3"}},
-        {"RPCS3 game data", "rdata", {"row:data", "line:data", "line:dlc"}},
+        {"RPCS3 folder", "rdata", {"row:data", "line:data", "line:dlc"}},
         {"DNS", "dns", {"row:dns", "line:dns"}},
         {"EBOOT", "elf", {"row:ps3_elf", "line:ps3_elf"}},
         {"Files", "data", {"row:dir", "line:dir"}},
