@@ -77,6 +77,7 @@ public:
     void restoreGeometry(bool show);
 protected:
     bool event(QEvent *event) override;
+    bool nativeEvent(const QByteArray &type, void *message, qintptr *result) override;
 private:
     void layout();
     void chrome();

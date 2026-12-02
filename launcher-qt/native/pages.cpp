@@ -2587,12 +2587,12 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
     return out;
 }
 
-// OVERVIEW's part of the online library, made to fit the window without scrolling: the RPCN server and account pickers
-// on one line, then the friends as a compact grid (dot, name, state; friend requests keep Accept / Decline, removing
-// is on the Multiplayer tab) with "+N more" past FRIENDS_SHOWN. The recently played players go to `recent` (a box of
+// OVERVIEW's part of the online library, made to fit the window without scrolling: the pickers (`pickers`: the DNS
+// server, RPCN server and RPCN account lists, one under the other), then the friends as a compact grid (dot, name,
+// state; friend requests keep Accept / Decline, removing is on the Multiplayer tab) with "+N more" past FRIENDS_SHOWN. The recently played players go to `recent` (a box of
 // their own under SINGLEPLAYER).
-std::vector<Value> rpcn_overview(const std::string &p, const Value &sec, std::vector<Value> &recent) {
-    constexpr size_t FRIENDS_SHOWN = 10;   // five lines of two: the box still fits a 700 px window
+std::vector<Value> rpcn_overview(const std::string &p, const Value &sec, std::vector<Value> &recent, Value &pickers) {
+    constexpr size_t FRIENDS_SHOWN = 6;   // three lines of two: the box still fits a 700 px window
     std::vector<Value> list;
     if (const Value *its = sec.get("items"))
         for (auto &i : its->items) {
@@ -2622,26 +2622,33 @@ std::vector<Value> rpcn_overview(const std::string &p, const Value &sec, std::ve
     };
     std::vector<Value> out;
 
-    // the pickers: RPCN server | RPCN account (or how to sign in)
-    std::vector<Value> picks;
+    // the pickers, one under the other: the DNS server (a saved one), the RPCN server, the RPCN account (or how to sign
+    // in); each its name on the left and its list on the right
+    Value picks = array();
     auto pick = [&](const std::string &key, const std::string &name, const std::string &row_id, Value fallback) {
-        Value col = array();
-        col.items.push_back(label(p + "pick_name:" + key, name, DIM, CARD, 8));
+        std::vector<Value> line;   // a grid: the name, then the list across the rest of the line
+        Value n = label(p + "pick_name:" + key, name, DIM, CARD, 8);
+        n.set("lineh", Value::integer(32));
+        line.push_back(std::move(n));
         const Value *r = node(row_id);
         const Value *c = r ? r->get("control") : nullptr;
-        col.items.push_back(wide(c ? *c : std::move(fallback)));
-        picks.push_back(box(p + "pick:" + key, "v", std::move(col)));
+        line.push_back(wide(c ? *c : std::move(fallback)));
+        Value g = grid(p + "pick:" + key, std::move(line), {0.36, 1.0});
+        g.set("gap", Value::integer(8));
+        picks.items.push_back(std::move(g));
     };
-    pick("server", "RPCN SERVER", "online:row:server", label(p + "pick_none:server", "Official RPCN Server", TEXT, CARD, 10));
     {
-        const Value *s = node("online:status:account");
-        Value sign_in = array();
-        sign_in.items.push_back(packed(label(p + "pick_status:account", s ? str_or(s->get("text"), "") : "", MUTED, CARD, 9),
-                                       "left"));
-        sign_in.items.push_back(packed(button(p + "open:u3mp", "Sign in", "secondary"), "right"));
-        pick("account", "RPCN ACCOUNT", "online:row:account", box(p + "pick_signin", "h", std::move(sign_in)));
+        const Value *s = node("online:status:dns");
+        pick("dns", "DNS", "online:row:dns_saved",
+             label(p + "pick_none:dns", s ? str_or(s->get("text"), "") : "", MUTED, CARD, 9));
     }
-    out.push_back(grid(p + "picks", std::move(picks), {1.0, 1.0}));
+    pick("server", "SERVER", "online:row:server", label(p + "pick_none:server", "Official RPCN Server", TEXT, CARD, 10));
+    {   // no saved account yet: a way to the sign-in on the Multiplayer tab
+        Value sign_in = array();
+        sign_in.items.push_back(packed(button(p + "open:u3mp", "Sign in", "secondary"), "left"));
+        pick("account", "ACCOUNT", "online:row:account", box(p + "pick_signin", "h", std::move(sign_in)));
+    }
+    pickers = box(p + "picks", "v", std::move(picks));
 
     // the friends
     std::vector<Value> part;
@@ -3171,22 +3178,35 @@ Value page_overview(const State &state) {
         };
         const Value *dns = o.get("dns");
         const std::string ds = dns ? str_or(dns->get("state"), "") : "";
-        Value line = array();
+        // the imports and the DNS, one under the other (Uncharted 2 first), left of the three pickers
+        Value marks = array();
         auto mark = [&](const std::string &key, const std::string &state_, const std::string &text) {
+            Value line = array();
             line.items.push_back(packed(status_mark(p + "imp:" + key, state_, 0), "left"));
-            line.items.push_back(packed(label(p + "imp_text:" + key, text, "#f2efe8", CARD, 10), "left"));
+            Value t = label(p + "imp_text:" + key, text, "#f2efe8", CARD, 10);
+            t.set("lineh", Value::integer(24));
+            line.items.push_back(packed(std::move(t), "left"));
+            marks.items.push_back(box(p + "imp_line:" + key, "h", std::move(line)));
         };
-        mark("u3", ready("u3"), "Uncharted 3");
         mark("u2", ready("u2"), "Uncharted 2");
+        mark("u3", ready("u3"), "Uncharted 3");
         mark("dns", ds == "ok" ? "ok" : ds == "checking" || ds.empty() ? "now" : "bad", "DNS");
-        mp.push_back(box(p + "imports", "h", std::move(line)));
-        // the online library's part: account and server switch, friends, recent players
+        Value imports = box(p + "imports", "v", std::move(marks));
+        // the online library's part: the DNS / server / account pickers, friends, recent players
         if (state.online_page.kind == Value::Array && !state.online_page.items.empty()) {
             for (auto &sec : state.online_page.items) {
+                Value pickers;
+                std::vector<Value> rest = rpcn_overview(p, sec, recent, pickers);
+                std::vector<Value> top;
+                top.push_back(std::move(imports));
+                top.push_back(std::move(pickers));
+                mp.push_back(grid(p + "mp_top", std::move(top), {0.8, 1.75}));
                 mp.push_back(separator());
-                for (auto &v : rpcn_overview(p, sec, recent)) mp.push_back(std::move(v));
+                for (auto &v : rest) mp.push_back(std::move(v));
+                imports = Value();
             }
         } else {
+            mp.push_back(std::move(imports));
             mp.push_back(label(p + "no_online", "Account and friends come with Uncharted 3's multiplayer import.", DIM, CARD, 9));
         }
     }

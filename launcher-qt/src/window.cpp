@@ -14,7 +14,6 @@
 #include <QScreen>
 #include <QSettings>
 #include <QShortcut>
-#include <QTimer>
 #include <QWheelEvent>
 
 #include <QPainterPath>
@@ -53,9 +52,8 @@ protected:
     }
 };
 
-// a thin strip along an edge (or a corner) that resizes the window. Windows: the strip follows the mouse itself (the
-// system's own sizing, which startSystemResize asks for, does nothing for a window without a system frame); elsewhere
-// the window system does it (X11, Wayland, macOS).
+// a thin strip along an edge (or a corner) that resizes the window through the window system (X11, Wayland, macOS;
+// on Windows the edges are the system's own: LauncherWindow::nativeEvent, so a press never reaches these there)
 class ResizeGrip : public QQuickItem {
 public:
     ResizeGrip(QQuickItem *parent, Qt::Edges edges) : QQuickItem(parent), m_edges(edges) {
@@ -67,69 +65,31 @@ public:
     }
 protected:
     void mousePressEvent(QMouseEvent *e) override {
-        QQuickWindow *w = window();
-#ifdef _WIN32
-        if (w) {
-            m_from = e->globalPosition().toPoint();
-            m_start = w->geometry();
-        }
-#else
-        if (w) w->startSystemResize(m_edges);
-#endif
-        e->accept();
-    }
-#ifdef _WIN32
-    void mouseMoveEvent(QMouseEvent *e) override {
-        QQuickWindow *w = window();
-        if (!w || m_start.isNull()) return;
-        const QPoint d = e->globalPosition().toPoint() - m_from;
-        const QSize least = w->minimumSize();
-        QRect g = m_start;
-        if (m_edges & Qt::LeftEdge) g.setLeft(std::min(m_start.left() + d.x(), m_start.right() + 1 - least.width()));
-        if (m_edges & Qt::RightEdge) g.setRight(std::max(m_start.right() + d.x(), m_start.left() - 1 + least.width()));
-        if (m_edges & Qt::TopEdge) g.setTop(std::min(m_start.top() + d.y(), m_start.bottom() + 1 - least.height()));
-        if (m_edges & Qt::BottomEdge) g.setBottom(std::max(m_start.bottom() + d.y(), m_start.top() - 1 + least.height()));
-        m_want = g;
-        apply();
-        e->accept();
-    }
-    void mouseReleaseEvent(QMouseEvent *e) override {
-        m_start = QRect();
-        apply();
+        if (QQuickWindow *w = window()) w->startSystemResize(m_edges);
         e->accept();
     }
 private:
-    // one new size at a time, the next only once the window has drawn the last one (else every mouse move resized it
-    // again before a frame came, and it stayed black until the mouse stopped); a frame that does not come within 100 ms
-    // does not hold it up
-    void apply() {
-        QQuickWindow *w = window();
-        if (!w || m_want.isNull() || m_want == w->geometry() || m_drawing) return;
-        if (!m_drawn) {
-            m_drawn = connect(w, &QQuickWindow::frameSwapped, this, [this] { settle(); }, Qt::QueuedConnection);
-            m_late.setSingleShot(true);
-            m_late.setInterval(100);
-            connect(&m_late, &QTimer::timeout, this, [this] { settle(); });
-        }
-        m_drawing = true;
-        m_late.start();
-        w->setGeometry(m_want);
-    }
-    void settle() {
-        m_drawing = false;
-        m_late.stop();
-        apply();
-    }
-#endif
     Qt::Edges m_edges;
-#ifdef _WIN32
-    QPoint m_from;
-    QRect m_start, m_want;
-    bool m_drawing = false;
-    QMetaObject::Connection m_drawn;
-    QTimer m_late;
-#endif
 };
+
+// Windows: the window keeps a sizing frame (WS_THICKFRAME) that takes no room (WM_NCCALCSIZE: all of it is the page),
+// and its edges answer the system's hit test as resize edges (WM_NCHITTEST). Windows then resizes it itself, drawing
+// it at every step (a window without that frame could only be resized by moving its edge by hand, and it showed black
+// until the mouse stopped), and snapping and the maximize animation work as for any window.
+void systemFrame(QWindow *w)
+{
+#ifdef _WIN32
+    const HWND h = reinterpret_cast<HWND>(w->winId());
+    const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
+    const LONG_PTR want = style | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+    if (want != style) {
+        SetWindowLongPtrW(h, GWL_STYLE, want);
+        SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+#else
+    (void)w;
+#endif
+}
 
 // Rounded window corners, the one platform call here: Windows 11 rounds a window's corners itself when asked
 // (DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND: smooth edges, square again when maximized).
@@ -1038,9 +998,16 @@ void LauncherWindow::restoreGeometry(bool show)
     // maximized never leaves that state on Windows (restoring it did nothing)
     if (show) {
         setVisible(true);
-        // the window's screen scale is known once it is shown: a size it shrank to under the minimum goes back to that
-        if (width() < minimumWidth() || height() < minimumHeight())
-            resize(std::max(width(), minimumWidth()), std::max(height(), minimumHeight()));
+        // the window's screen and scale are known once it is shown: its normal size at least the minimum, at most the
+        // screen's free area, and all of it on that screen (an edge off the screen cannot be dragged)
+        if (QScreen *s = screen()) {
+            const QRect a = s->availableGeometry();
+            const int w = std::clamp(width(), minimumWidth(), std::max(minimumWidth(), a.width()));
+            const int h = std::clamp(height(), minimumHeight(), std::max(minimumHeight(), a.height()));
+            const int x = std::clamp(this->x(), a.left(), std::max(a.left(), a.right() + 1 - w));
+            const int y = std::clamp(this->y(), a.top(), std::max(a.top(), a.bottom() + 1 - h));
+            if (QRect(x, y, w, h) != geometry()) setGeometry(x, y, w, h);
+        }
         if (maximized)
             showMaximized();
     } else if (maximized) {
@@ -1063,10 +1030,44 @@ void LauncherWindow::saveGeometry()
     saved.sync();
 }
 
+// Windows: the sizing frame of systemFrame takes no room, and the window's edges (6 px, not while maximized) resize it
+bool LauncherWindow::nativeEvent(const QByteArray &type, void *message, qintptr *result)
+{
+#ifdef _WIN32
+    const MSG *msg = static_cast<const MSG *>(message);
+    if (msg->message == WM_NCCALCSIZE && msg->wParam) {
+        if (IsZoomed(msg->hwnd)) {   // maximized: exactly the work area (the frame would hang over the screen's edges)
+            auto *calc = reinterpret_cast<NCCALCSIZE_PARAMS *>(msg->lParam);
+            MONITORINFO info{};
+            info.cbSize = sizeof info;
+            if (GetMonitorInfoW(MonitorFromWindow(msg->hwnd, MONITOR_DEFAULTTONEAREST), &info)) calc->rgrc[0] = info.rcWork;
+        }
+        *result = 0;
+        return true;
+    }
+    if (msg->message == WM_NCHITTEST && !IsZoomed(msg->hwnd) && visibility() != QWindow::FullScreen) {
+        RECT r;
+        GetWindowRect(msg->hwnd, &r);
+        const int x = short(LOWORD(msg->lParam)), y = short(HIWORD(msg->lParam));
+        const int edge = std::max(4, int(std::lround(6 * devicePixelRatio())));
+        const bool l = x < r.left + edge, rt = x >= r.right - edge, t = y < r.top + edge, b = y >= r.bottom - edge;
+        const LRESULT hit = t && l ? HTTOPLEFT : t && rt ? HTTOPRIGHT : b && l ? HTBOTTOMLEFT : b && rt ? HTBOTTOMRIGHT
+                            : l ? HTLEFT : rt ? HTRIGHT : t ? HTTOP : b ? HTBOTTOM : HTNOWHERE;
+        if (hit != HTNOWHERE) {
+            *result = hit;
+            return true;
+        }
+    }
+#endif
+    return QQuickWindow::nativeEvent(type, message, result);
+}
+
 bool LauncherWindow::event(QEvent *event)
 {
-    if (event->type() == QEvent::Expose && isExposed() && !m_systemCorners)
+    if (event->type() == QEvent::Expose && isExposed() && !m_systemCorners) {
         m_systemCorners = systemRoundsCorners(this);   // once the native window is on screen
+        systemFrame(this);
+    }
     if (event->type() == QEvent::Close) {
         saveGeometry();
         if (!m_closing && m_backend->ready()) {   // the launcher closes first, then the window
