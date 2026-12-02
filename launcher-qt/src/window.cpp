@@ -73,8 +73,9 @@ private:
 
 // Rounded window corners, the one platform call here: Windows 11 rounds a window's corners itself when asked
 // (DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND: smooth edges, square again when maximized).
-// Returns false where the system does not (Windows 10, Linux, macOS): the window then gets a rounded shape instead
-// (LauncherWindow::layout, QWindow::setMask).
+// Asked each time the window is shown (LauncherWindow::event: the native window must exist by then). Returns false
+// where the system does not (Windows 10, Linux, macOS): the corners stay square there. No window shape (mask) is
+// used: a shape kept the size it was made at, and a resized window was then drawn only inside it.
 bool systemRoundsCorners(QWindow *w)
 {
 #ifdef _WIN32
@@ -555,7 +556,6 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
                 m_dialog->ask(dialog, kind, title, message, detail);
             });
     navigator->setup(m_layout, m_dialog);   // controller and keyboard navigation (navigator.cpp)
-    m_systemCorners = systemRoundsCorners(this);
     layout();
     chrome();
     m_page->setPage(backend->page(), backend->tab());
@@ -584,11 +584,6 @@ void LauncherWindow::layout()
     m_heroTitle->setWidth(room);
     const bool maximized = visibility() == QWindow::Maximized || visibility() == QWindow::FullScreen;
     for (QQuickItem *g : m_grips) g->setVisible(!maximized);
-    if (!m_systemCorners) {   // a rounded shape where the system does not round the corners (square when maximized)
-        QPainterPath shape;
-        shape.addRoundedRect(QRectF(0, 0, width(), height()), 10, 10);
-        setMask(maximized || width() <= 0 ? QRegion() : QRegion(shape.toFillPolygon().toPolygon()));
-    }
     if (m_maxIcon) m_maxIcon->update();
     updateFooter();
 }
@@ -991,6 +986,8 @@ void LauncherWindow::saveGeometry()
 
 bool LauncherWindow::event(QEvent *event)
 {
+    if (event->type() == QEvent::Expose && isExposed() && !m_systemCorners)
+        m_systemCorners = systemRoundsCorners(this);   // once the native window is on screen
     if (event->type() == QEvent::Close) {
         saveGeometry();
         if (!m_closing && m_backend->ready()) {   // the launcher closes first, then the window
