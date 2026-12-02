@@ -1515,6 +1515,7 @@ void Importer::net_spawn_paks() {
     if (d)
         for (const std::string &f : listdir_sorted(*d))
             if (ends(f, "-pak-ingame10.pak")) found.push_back(f);
+    std::set<std::string> now;   // the records of the spawn packages this game data has
     if (d) lg("net spawn paks: from " + S(*d) + ", " + data2_source(*d / "pak"));
     else lg("net spawn paks: no PS3 game-data folder with <map>-pak-ingame10.pak (set --dns or --ps3-data): multiplayer maps have no player spawners");
     for (const std::string &f : found) {
@@ -1526,6 +1527,7 @@ void Importer::net_spawn_paks() {
         const std::string level = n.substr(0, n.size() - std::string("-ingame10.pak").size());
         if (level.size() <= 4) continue;
         const std::string key = "pak22/" + level + "-ingame10.pak", rel = "pak22/ps4/" + level + "-ingame10.pak";
+        now.insert(key);
         if (ps4->has(key)) {   // stage-multi-pak: PS4 ships it
             level_txt[level] = "level-id " + level + "\npackage " + level + "-ingame\n";
             set_item(key, "ps4", "A", {{"note", str("PS4 has it")}});
@@ -1551,6 +1553,16 @@ void Importer::net_spawn_paks() {
             lg(fmt("ok      %s <- ps3-data %s (%.1fs) %s", key.c_str(), f.c_str(), seconds_since(t), notes.empty() ? "" : notes[0].c_str()));
         }
         if (isfile(out_path(rel))) level_txt[level] = "level-id " + level + "\npackage " + level + "-ingame\n";
+    }
+    // a spawn package the game data no longer has (another server's, or one the server dropped) goes with its record,
+    // as an import made from this game data never had it
+    std::vector<std::string> gone;
+    for (const auto &[k, it] : items().fields)
+        if (starts(k, "pak22/") && ends(k, "-pak-ingame10.pak") && !now.count(k) && text_of(it.get("src")) == "ps3-data") gone.push_back(k);
+    for (const std::string &k : gone) {
+        set_item(k, "missing", "A", {{"note", str("not in the game data any more")}});   // deletes its converted file
+        items().remove(k);
+        lg("net spawn paks: " + k + " is not in the game data any more: removed");
     }
     size_t maps = 0;
     for (const auto &[k, v] : level_txt) maps += ends(k, "-pak");

@@ -36,8 +36,9 @@ struct Set {
     bool has(const std::string &rel) const;
 };
 std::optional<Set> load(const fs::path &data, const std::string &id);
-// A new set from the files `rels` of `root` (missing ones recorded as absent); replaces the server's old set. Written to
-// out.new and renamed when complete, so an interrupted capture leaves the old set or none, never half of one.
+// A new set from the files `rels` of `root` and every file the other sets name (missing ones recorded as absent), so all
+// sets name the same files; replaces the server's old set. Written to out.new and renamed when complete, so an
+// interrupted capture leaves the old set or none, never half of one.
 Set capture(const fs::path &data, const std::string &id, const fs::path &root, const std::vector<std::string> &rels, const std::string &recipe,
             const std::string &data_digest, const Value &records);
 // Adds files of `root` to an existing set: the active set, before a server phase rebuilds those files for another server.

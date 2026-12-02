@@ -103,9 +103,19 @@ Set capture(const fs::path &data, const std::string &id, const fs::path &root, c
     s.recipe = recipe;
     s.data = data_digest;
     s.records = records;
-    std::set<std::string> seen;
-    for (const std::string &rel : rels)
-        if (seen.insert(rel).second) s.files.push_back(copy_in(fresh, root, rel));
+    // every file another server's set holds too (absent here when the import has no such file): all sets name the same
+    // files, so putting any of them in place replaces every file the others changed
+    std::vector<std::string> all = rels;
+    std::error_code ec;
+    for (const auto &e : fs::directory_iterator(data / "servers", ec)) {
+        std::error_code e2;
+        if (!e.is_directory(e2) || S(e.path().filename()) == id) continue;
+        if (const auto other = load(data, S(e.path().filename())))
+            for (const Entry &f : other->files) all.push_back(f.rel);
+    }
+    std::sort(all.begin(), all.end());
+    all.erase(std::unique(all.begin(), all.end()), all.end());
+    for (const std::string &rel : all) s.files.push_back(copy_in(fresh, root, rel));
     save(fresh, s);
     if (fs::exists(old)) rmtree(old);
     if (fs::exists(dir)) fs::rename(dir, old);
