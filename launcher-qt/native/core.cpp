@@ -21,6 +21,7 @@
 #include "log_history.h"
 #include "port.h"
 #include "ps3titles.h"   // the PS3 releases' installs in dev_hdd0/game (Uncharted 2 and 3 DLC)
+#include "sha256.h"   // the server sets' ids
 
 #ifdef _WIN32
 #include <windows.h>
@@ -40,6 +41,7 @@ extern char **environ;
 #include <deque>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -983,8 +985,52 @@ std::string u3_dns() {   // the Multiplayer tab's DNS, else the in-game RPCN set
         if (line.compare(0, 4, "dns=") == 0) return strip(line.substr(4));
     return "";
 }
+std::string u2_dns() { return strip(text(g.config, "u2mp_dns")); }   // the Uncharted 2 multiplayer page's DNS
 
-void u3_import(bool silent, bool image_only = false, const std::string &reason = "", const std::string &keep = "");
+// ------------------------------------------------------------------------------------------------ server sets
+// The imports keep the files made from the community server's game data once per server (<data>/servers/<id>,
+// u3mp/patcher/importer/servers.hpp), so switching the DNS back and forth downloads nothing and imports nothing. The
+// launcher has the importer put the set of the server its DNS names in place (--server-only; a set that is missing is
+// made then, in seconds): at its start (which checks that server's game data once per launcher start), when the DNS
+// changes, and before PLAY. The id is the importer's: "s" + 10 hex digits of the SHA-256 of the DNS text, "local"
+// without a DNS; no address is written anywhere.
+std::string server_id(const std::string &dns) {
+    const std::string d = strip(dns);
+    if (d.empty()) return "local";
+    sha256::Hash h;
+    h.update(d.data(), d.size());
+    uint8_t o[32];
+    h.finish(o);
+    static const char *hex = "0123456789abcdef";
+    std::string id = "s";
+    for (int i = 0; i < 5; i++) id += std::string(1, hex[o[i] >> 4]) + hex[o[i] & 15];
+    return id;
+}
+struct ServerPhase {
+    std::string done;                // the server whose set this launcher had put in place last ("" none yet)
+    std::set<std::string> checked;   // servers whose game data was checked since the launcher started
+};
+ServerPhase g_u3srv, g_u2srv;
+// the Multiplayer tab's line: whose set the import holds
+std::string server_line(const std::string &folder) {
+    const Value a = read_json(join(join(folder, "servers"), "active.json"));
+    const std::string id = text(a, "id");
+    if (id.empty()) return "";
+    return "Server data: set " + id + (text(a, "state") == "active" ? " in place." : " being put in place.");
+}
+// does the import hold that server's set? (PLAY waits only when it does not: the check at the launcher's start runs
+// in the background)
+bool server_in_place(const std::string &folder, const std::string &id) {
+    const Value a = read_json(join(join(folder, "servers"), "active.json"));
+    return text(a, "id") == id && text(a, "state") == "active";
+}
+// the server whose set the import holds ("" none, or while it is being replaced)
+std::string active_server(const std::string &folder) {
+    const Value a = read_json(join(join(folder, "servers"), "active.json"));
+    return text(a, "state") == "active" ? text(a, "id") : "";
+}
+
+void u3_import(bool silent, bool image_only = false, const std::string &reason = "", const std::string &keep = "", bool server = false);
 
 // the gold banner and PLAY follow the multiplayer updates (every second, and when the game changes)
 std::string u3_block_reason();
@@ -1013,6 +1059,9 @@ std::string u3_block_reason() {
     if (u3_running()) return s.get("image") && s.get("image")->truthy() ? "running" : "";
     const std::string status = text(s, "status");
     if ((status == "imported" || status == "partial") && !u3_pending(s).empty()) return "pending";
+    // the DNS names a server whose set is not in place yet: servers_watch starts the server phase within a second
+    if ((status == "imported" || status == "partial") && g_u3srv.done != server_id(u3_dns()) && !server_in_place(u3_data(), server_id(u3_dns())))
+        return "server";
     return "";
 }
 
@@ -1112,7 +1161,7 @@ std::vector<std::string> u3_import_folders(const std::vector<std::string> &roots
     return goty ? keep : roots;
 }
 
-void u3_import(bool silent, bool image_only, const std::string &reason, const std::string &keep) {
+void u3_import(bool silent, bool image_only, const std::string &reason, const std::string &keep, bool server) {
     if (u3_running()) {
         if (!silent) tell("info", "The import is already running.");
         return;
@@ -1153,7 +1202,7 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
         free_bytes.QuadPart = (unsigned long long)room.available;
     }
 #endif
-    auto start = [silent, image_only, reason, keep, game, folders, data]() {
+    auto start = [silent, image_only, reason, keep, server, game, folders, data]() {
         std::vector<std::string> cmd = {u3import_exe(), "--ps4", game, "--data", data, "--port", g.root};
         const std::string update = update_dir();
         if (!update.empty()) { cmd.push_back("--ps4-update"); cmd.push_back(update); }
@@ -1163,11 +1212,17 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
         if (!u3_dns().empty()) { cmd.push_back("--dns"); cmd.push_back(u3_dns()); }
         if (image_only) cmd.push_back("--image-only");
         if (!keep.empty()) cmd.push_back("--keep-ps3-" + keep);
-        else if (truthy(g.config.get("u3mp_keep_ps3"))) cmd.push_back("--keep-ps3");
+        else if (truthy(g.config.get("u3mp_keep_ps3")) && !server) cmd.push_back("--keep-ps3");
+        const std::string sid = server_id(u3_dns());
+        if (server) {   // the server phase (servers_watch): it adds to the import log
+            cmd.push_back("--server-only");
+            if (g_u3srv.checked.count(sid)) cmd.push_back("--no-check");
+        }
         const std::string log = join(data, "import.log");
-        const long long log_start = !keep.empty() && is_file(log) ? size_of_file(log) : 0;
+        const bool append = !keep.empty() || server;
+        const long long log_start = append && is_file(log) ? size_of_file(log) : 0;
         std::string error;
-        ProcessHandle proc = spawn_logged(cmd, g.u3mp_dir, log, !keep.empty(), error);
+        ProcessHandle proc = spawn_logged(cmd, g.u3mp_dir, log, append, error);
         if (!proc) {
             if (!silent) tell("error", "Could not start the import:\n" + error);
             return;
@@ -1177,12 +1232,13 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
         g.u3.automatic = silent ? reason : "";
         g.u3.log_pos = log_start;   // a keep run appends to the import log: only its lines
         g.u3.n = g.u3.total = 0;
-        g.u3.step = silent ? "Updating the multiplayer files: " + reason + "..."
+        g.u3.step = server ? "Server data: putting the set of " + sid + " in place..."
+                  : silent ? "Updating the multiplayer files: " + reason + "..."
                            : keep == "only" ? "Keeping the PS3 files..." : !keep.empty() ? "Removing the kept PS3 files..."
                                                                                        : "Starting the import...";
     };
     const double free_gb = (double)free_bytes.QuadPart / (1024.0 * 1024.0 * 1024.0);
-    if (free_gb < 12 && !image_only && keep.empty()) {
+    if (free_gb < 12 && !image_only && keep.empty() && !server) {
         const std::string anchor = data.size() >= 3 && data[1] == ':' ? data.substr(0, 3) : data;
         if (silent) return;   // an update never starts without the room
         ask("yesno", anchor + " has " + fixed(free_gb, 0) + " GB free; the import needs about 12 GB. Start anyway?",
@@ -1369,10 +1425,17 @@ void u3_poll() {
                         ": " + text(ev, "title").substr(0, 90);
         } else if (phase == "ps3keep" || (phase == "data2" && !text(ev, "note").empty())) {
             g.u3.step = text(ev, "note");   // data2: the game-data download through the community server DNS
+        } else if (phase == "server") {   // the server phase (--server-only): its line, and the server counts as checked
+            g.u3.step = "Server data: " + text(ev, "note");
+            if (text(ev, "status") == "ok") g_u3srv.checked.insert(text(ev, "id"));
         } else if (phase == "done") {
             g.u3.n = g.u3.total;
             const std::string status = text(ev, "status");
             g.u3.step = status == "imported" || status == "partial" ? "Import finished." : "Import failed: " + text(ev, "error");
+            if (status == "imported" || status == "partial") {   // it checked the server and kept its set
+                g_u3srv.done = active_server(u3_data());   // the server it ran for (the DNS may have changed meanwhile)
+                g_u3srv.checked.insert(g_u3srv.done);
+            }
         }
     });
     if (g.u3.proc && !process_running(g.u3.proc)) {
@@ -1430,6 +1493,10 @@ std::string u2_block_reason() {
     const Value s = u2_state();
     if (u2_running()) return truthy(s.get("recipe_id")) || truthy(s.get("updating")) ? "running" : "";
     if (u2_pending(s)) return "pending";
+    // the DNS names a server whose set is not in place yet: servers_watch starts the server phase within a second
+    const std::string status = text(s, "status");
+    if ((status == "imported" || status == "partial") && g_u2srv.done != server_id(u2_dns()) && !server_in_place(u2_dir(), server_id(u2_dns())))
+        return "server";
     return "";
 }
 
@@ -1523,7 +1590,7 @@ U2Dlc u2_dlc_source() {
 // the Uncharted 2 import (u2mp/patcher/importer, C++): u2mp/bin/u2import.exe of the package
 std::string u2import_exe() { return join(join(join(g.root, "u2mp"), "bin"), port::program_name("u2import.exe")); }
 
-void u2_import(bool silent, const std::string &reason = "") {
+void u2_import(bool silent, const std::string &reason = "", bool server = false) {
     if (u2_running()) {
         if (!silent) tell("info", "The import is already running.");
         return;
@@ -1553,13 +1620,19 @@ void u2_import(bool silent, const std::string &reason = "") {
     const U2Dlc dlc = u2_dlc_source();
     if (!dlc.folder.empty()) { cmd.push_back("--ps3-dlc"); cmd.push_back(dlc.folder); }
     // the Uncharted 2 community server DNS: the import downloads the game data (NPUA80698DATA2) through it
-    const std::string dns = strip(text(g.config, "u2mp_dns"));
+    const std::string dns = u2_dns();
     if (!dns.empty()) { cmd.push_back("--dns"); cmd.push_back(dns); }
     const std::string elf = text(g.config, "u2mp_ps3_elf");   // else the import looks for USRDIR/EBOOT.elf
     if (!elf.empty()) { cmd.push_back("--ps3-elf"); cmd.push_back(elf); }
-    if (silent) cmd.push_back("--update");
+    if (server) {   // the server phase (servers_watch): it adds to the run log
+        cmd.push_back("--server-only");
+        if (g_u2srv.checked.count(server_id(dns))) cmd.push_back("--no-check");
+    } else if (silent)
+        cmd.push_back("--update");
+    const std::string run_log = join(out, "launcher-run.log");
+    const long long log_start = server && is_file(run_log) ? size_of_file(run_log) : 0;
     std::string error;
-    ProcessHandle proc = spawn_logged(cmd, join(join(g.root, "u2mp"), "bin"), join(out, "launcher-run.log"), false, error);
+    ProcessHandle proc = spawn_logged(cmd, join(join(g.root, "u2mp"), "bin"), run_log, server, error);
     if (!proc) {
         if (!silent) tell("error", "Could not start the import:\n" + error);
         return;
@@ -1567,9 +1640,10 @@ void u2_import(bool silent, const std::string &reason = "") {
     if (g.u2.proc) close_process(g.u2.proc);
     g.u2.proc = proc;
     g.u2.automatic = silent ? reason : "";
-    g.u2.log_pos = 0;
+    g.u2.log_pos = log_start;
     g.u2.n = g.u2.total = 0;
-    g.u2.step = silent ? "Updating the multiplayer files: " + reason + "..." : "Starting the import...";
+    g.u2.step = server ? "Server data: putting the set of " + server_id(dns) + " in place..."
+              : silent ? "Updating the multiplayer files: " + reason + "..." : "Starting the import...";
 }
 
 void u2_cancel() {
@@ -1606,10 +1680,18 @@ void u2_poll() {
                         ": " + text(ev, "key").substr(0, 80);
         } else if (phase == "data2" && !text(ev, "note").empty()) {
             g.u2.step = text(ev, "note");   // the game-data download through the U2 community server DNS
+        } else if (phase == "server") {   // the server phase (--server-only): its line, and the server counts as checked
+            g.u2.step = "Server data: " + text(ev, "note");
+            if (text(ev, "status") == "ok") g_u2srv.checked.insert(text(ev, "id").empty() ? server_id(u2_dns()) : text(ev, "id"));
         } else if (phase == "done") {
             g.u2.n = g.u2.total = 1;
             const std::string status = text(ev, "status");
+            if (g.u2.automatic == "server data") return;   // its own line stays (the run ends with the import's status)
             g.u2.step = status == "imported" || status == "partial" ? "Import finished." : "Import failed: " + text(ev, "error");
+            if (status == "imported" || status == "partial") {   // it checked the server and kept its set
+                g_u2srv.done = active_server(u2_dir());
+                g_u2srv.checked.insert(g_u2srv.done);
+            }
         }
     });
     if (g.u2.proc && !process_running(g.u2.proc)) {
@@ -1622,10 +1704,39 @@ void u2_poll() {
     }
 }
 
+// Every second: when the DNS names a server whose set this launcher has not put in place yet (its start, a changed
+// DNS), the importer's server phase runs, never while a game runs or an update of the import is due or running (the
+// update keeps the set of its own server).
+void servers_watch() {
+    if (g.playing || g.closing || g.hold_imports) return;
+    if (u3_on() && !u3_running() && u3_pending(u3_state()).empty()) {
+        const std::string id = server_id(u3_dns());
+        if (g_u3srv.done != id) {
+            g_u3srv.done = id;
+            u3_import(true, false, "server data", "", true);
+        }
+    }
+    const Value s2 = u2_state();
+    const std::string st2 = text(s2, "status");
+    if ((st2 == "imported" || st2 == "partial") && !u2_running() && !u2_pending(s2)) {
+        const std::string id = server_id(u2_dns());
+        if (g_u2srv.done != id) {
+            g_u2srv.done = id;
+            u2_import(true, "server data", true);
+        }
+    }
+}
+
 // PLAY: Uncharted 3 / 2 do not start while their multiplayer update is pending or running (a pending one starts now)
 bool u3_confirm_play() {
     if (game_key() == "u2") return u2_confirm_play();
     if (game_key() != "u3" || u3_block_reason().empty()) return true;
+    if (u3_block_reason() == "server" || g.u3.automatic == "server data") {
+        gate();
+        tell("info", "Uncharted 3 is putting the game data of the community server your DNS names in place.\n\nIt can be "
+                     "played in a few seconds (progress on the Multiplayer tab).");
+        return false;
+    }
     const std::string pending = u3_pending(u3_state());
     if (!pending.empty() && !u3_running())
         u3_import(true, pending == "image",
@@ -1637,6 +1748,12 @@ bool u3_confirm_play() {
 }
 bool u2_confirm_play() {
     if (u2_block_reason().empty()) return true;
+    if (u2_block_reason() == "server" || g.u2.automatic == "server data") {
+        gate();
+        tell("info", "Uncharted 2 is putting the game data of the community server your DNS names in place.\n\nIt can be "
+                     "played in a few seconds (progress on the Multiplayer tab).");
+        return false;
+    }
     if (!u2_running() && u2_pending(u2_state())) u2_import(true, "the launcher update changed the Uncharted 2 multiplayer files");
     gate();
     tell("info", "Uncharted 2 is updating its multiplayer files after the launcher update.\n\nIt can be played as soon as the "
@@ -2365,7 +2482,8 @@ Value mp_state(const std::string &tab) {
         u3.set("state", trimmed);
         u3.set("running", Value::boolean(u3_running()));
         u3.set("auto", Value::text(g.u3.automatic));
-        u3.set("step", Value::text(g.u3.step));
+        // the import's line, else whose server set is in place
+        u3.set("step", Value::text(!g.u3.step.empty() ? g.u3.step : server_line(u3_data())));
         u3.set("progress", progress_pair(g.u3));
         u3.set("ready", Value::boolean(ready.first));
         u3.set("why", Value::text(ready.second));
@@ -2379,7 +2497,7 @@ Value mp_state(const std::string &tab) {
         u2.set("state", trimmed);
         u2.set("running", Value::boolean(u2_running()));
         u2.set("auto", Value::text(g.u2.automatic));
-        u2.set("step", Value::text(g.u2.step));
+        u2.set("step", Value::text(!g.u2.step.empty() ? g.u2.step : server_line(u2_dir())));
         u2.set("progress", progress_pair(g.u2));
         u2.set("found", Value::text(u2_data_folder()));
         u2.set("dlc", Value::text(u2_dlc_source().id));   // the title id the map packs come from, "" when none
@@ -2802,7 +2920,7 @@ void start(const std::string &root, const Value &args) {
     every(150, []() { poll_game(); if (++g.poll_count % 7 == 0) follow_ini(); });
     every(200, []() { update_op("tick"); });
     every(200, []() { online_tick(); });
-    every(1000, []() { u3_poll(); u2_poll(); write_voice_settings(); });   // voice: a missing or unwritten file again
+    every(1000, []() { u3_poll(); u2_poll(); servers_watch(); write_voice_settings(); });   // voice: a missing or unwritten file again
     every(2000, record_settings);   // the game's in-game menu and the online section change their own files
     after(4000, auto_updates_after_launcher);
     after(3000, []() { un_update_cleanup(port::arg(g.data).c_str()); });
