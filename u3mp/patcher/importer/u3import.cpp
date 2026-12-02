@@ -880,11 +880,13 @@ int server_main(Args a) {
     }
     const auto t0 = std::chrono::steady_clock::now();
     const std::string pending = ensure_data2(a, data, ps3_elf);
+    log(fmt("timing: server game data %.1f s", secs_since(t0)));
     const fs::path usrdir = data2_in_use(a.ps3_u3);
     if (usrdir.empty() || !data2_problems(a.ps3_u3).empty())
         return done("failed", pending.empty() ? "no usable game data for this server" : pending);
     const std::string digest = servers::folder_digest(usrdir);
     const ServerPart part = server_part(out, known_actor_parts(data, usrdir));
+    log(fmt("timing: server part %.1f s", secs_since(t0)));
     const std::optional<servers::Set> have = servers::load(data, id);
     std::string why;
     if (set_fits(have, recipe_id, digest, part, why)) {

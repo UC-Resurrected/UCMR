@@ -2,6 +2,7 @@
 #include "servers.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <set>
 
 namespace u3imp::servers {
@@ -203,9 +204,13 @@ void set_active(const fs::path &data, const std::string &id, const std::string &
 }
 
 void activate(const fs::path &data, const fs::path &root, const Set &s, const std::function<void(const Value &)> &put_records) {
+    const auto t0 = std::chrono::steady_clock::now();
+    auto secs = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
     set_active(data, s.id, "switching");
     put_files(data, s, root);
+    log(fmt("timing: server set files %.1f s", secs()));
     put_records(s.records);
+    log(fmt("timing: server set records %.1f s", secs()));
     set_active(data, s.id, "active");
     log("server set " + s.id + " is in place (" + std::to_string(s.files.size()) + " files)");
 }
