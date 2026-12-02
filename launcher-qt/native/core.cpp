@@ -2724,6 +2724,14 @@ Value list_of(const Value *v) { return v && v->kind == Value::Array ? *v : array
 // RPCS3's dev_hdd0/game (title folders with USRDIR: the update, the DLC, the game data)
 bool u3_disc_folder(const std::string &f) { return ps3_has_disc(f) || ps3_has_disc(join(join(f, "PS3_GAME"), "USRDIR")); }
 
+// With the Storage option's kept PS3 files complete (state.json "ps3_kept"), a PS3 folder or EBOOT that is gone is no
+// longer needed: the import reads the kept copy, so that step stays done.
+void kept_ok(StepCheck &c, const Value &state) {
+    const Value *k = state.get("ps3_kept");
+    if (c.state == "ok" || !k || !truthy(k->get("complete"))) return;
+    c.state = "ok";
+    c.reason = "Not needed any more: the import uses the kept PS3 files in " + text(*k, "folder") + ".";
+}
 Value u3_checks(const Value &state) {
     std::vector<std::string> folders;
     for (auto &f : list_of(g.config.get("u3mp_ps3_u3")).items) if (!text(&f).empty()) folders.push_back(text(&f));
@@ -2768,7 +2776,13 @@ Value u3_checks(const Value &state) {
     c.set("dns", step_value(dns_check("u3mp_dns", data2)));
     std::string elf = text(g.config, "u3mp_ps3_elf");
     if (elf.empty()) elf = text(state, "ps3_elf");
-    c.set("elf", step_value(elf_check(elf, folders, "Uncharted 3")));
+    StepCheck elf_step = elf_check(elf, folders, "Uncharted 3");
+    kept_ok(disc, state);
+    kept_ok(rpcs3, state);
+    kept_ok(elf_step, state);
+    c.set("disc", step_value(disc));
+    c.set("rpcs3", step_value(rpcs3));
+    c.set("elf", step_value(elf_step));
     c.set("data", step_value(space_check(u3_data(), 12)));
     return c;
 }
@@ -2795,7 +2809,14 @@ Value u2_checks() {
     c.set("ps3", step_value(folder));
     c.set("rdata", step_value(rdata));
     c.set("dns", step_value(dns_check("u2mp_dns", !found.empty())));
-    c.set("elf", step_value(elf_check(text(g.config, "u2mp_ps3_elf"), {ps3}, "Uncharted 2")));
+    StepCheck elf_step = elf_check(text(g.config, "u2mp_ps3_elf"), {ps3}, "Uncharted 2");
+    const Value kept_state = u2_state();
+    kept_ok(folder, kept_state);
+    kept_ok(elf_step, kept_state);
+    kept_ok(rdata, kept_state);
+    c.set("rdata", step_value(rdata));
+    c.set("ps3", step_value(folder));
+    c.set("elf", step_value(elf_step));
     c.set("data", step_value(space_check(u2_dir(), 4)));
     return c;
 }
