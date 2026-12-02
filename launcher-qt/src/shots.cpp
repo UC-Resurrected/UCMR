@@ -3,6 +3,7 @@
 // the window. It compares two builds of the window pixel by pixel. Run it on a test copy of the launcher
 // (UNCHARTED_LAUNCHER_ROOT) with its own empty settings: it clicks through the tabs as a player would.
 #include "shots.h"
+#include "theme.h"
 
 #include "backend.h"
 #include "navigator.h"
@@ -143,7 +144,7 @@ void startScreenshots(QQuickWindow *window, Backend *backend, Navigator *navigat
     run->navigator = navigator;
     run->dir = dir;
     window->setVisible(false);
-    window->resize(1180, 940);
+    window->resize(theme::windowWidth, 940);
     auto plan = [run] {
         Run &r = *run;
         r.steps.push_back({2500, [&r] { r.save("start"); }});   // the first model and the background picture first
@@ -167,6 +168,10 @@ void startScreenshots(QQuickWindow *window, Backend *backend, Navigator *navigat
         r.steps.push_back({0, [] { QCoreApplication::exit(0); }});
         r.go();
     };
+    if (!backend->chrome().value("games").toList().isEmpty()) {   // the first model came already
+        QTimer::singleShot(0, plan);
+        return;
+    }
     auto connection = std::make_shared<QMetaObject::Connection>();
     *connection = QObject::connect(backend, &Backend::chromeChanged, window, [connection, plan] {
         QObject::disconnect(*connection);

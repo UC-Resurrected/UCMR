@@ -25,6 +25,45 @@ namespace {
 
 using theme::sansSemi;
 
+// The window has no system frame (its title buttons are its own): a press on an empty part of the header or the side
+// bar's logo moves it through the window system (Windows, X11, Wayland and macOS alike), a double click maximizes it.
+class WindowDragArea : public QQuickItem {
+public:
+    explicit WindowDragArea(QQuickItem *parent) : QQuickItem(parent) { setAcceptedMouseButtons(Qt::LeftButton); }
+protected:
+    void mousePressEvent(QMouseEvent *e) override {
+        if (QQuickWindow *w = window()) w->startSystemMove();
+        e->accept();
+    }
+    void mouseDoubleClickEvent(QMouseEvent *e) override {
+        if (QQuickWindow *w = window())
+            w->visibility() == QWindow::Maximized ? w->showNormal() : w->showMaximized();
+        e->accept();
+    }
+};
+
+// a thin strip along an edge (or a corner) that resizes the window through the window system
+class ResizeGrip : public QQuickItem {
+public:
+    ResizeGrip(QQuickItem *parent, Qt::Edges edges) : QQuickItem(parent), m_edges(edges) {
+        setAcceptedMouseButtons(Qt::LeftButton);
+        const bool h = edges & (Qt::LeftEdge | Qt::RightEdge), v = edges & (Qt::TopEdge | Qt::BottomEdge);
+        const bool main = (edges == (Qt::TopEdge | Qt::LeftEdge)) || (edges == (Qt::BottomEdge | Qt::RightEdge));
+        setCursor(h && v ? (main ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor) : h ? Qt::SizeHorCursor : Qt::SizeVerCursor);
+        setZ(2000);
+    }
+protected:
+    void mousePressEvent(QMouseEvent *e) override {
+        if (QQuickWindow *w = window()) w->startSystemResize(m_edges);
+        e->accept();
+    }
+private:
+    Qt::Edges m_edges;
+};
+
+// "SETUP" -> "Setup"
+QString titleCase(const QString &s) { return s.isEmpty() ? s : s.left(1).toUpper() + s.mid(1).toLower(); }
+
 // the window's keys and the message box's: arrows, Tab, Enter / Space, Escape, Delete drive it like a controller
 class KeyItem : public QQuickItem {
 public:
@@ -344,7 +383,8 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     context().navigator = navigator;
     setColor(theme::bg);
     setTitle(QStringLiteral("UCMR"));
-    setMinimumSize(QSize(980, 640));
+    setFlags(flags() | Qt::FramelessWindowHint);   // the title buttons are the window's own (buildTitleButtons)
+    setMinimumSize(QSize(1180, 640));
     const int available = screen() ? screen()->availableVirtualGeometry().height() : 980;
     resize(theme::windowWidth, std::min(940, available - 40));
     const QColor backgroundTint("#9a0b0b0d");   // over the frosted picture
@@ -395,33 +435,27 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     fill(m_picture, m_hero);
     connect(m_art, &ArtItem::paintedGeometryChanged, m_picture, [this] { m_picture->update(); });
     connect(m_art, &ArtItem::sourceChanged, m_picture, [this] { m_picture->update(); });
+    // the empty part of the header moves the window (it has no system title bar); a double click maximizes it
+    auto *drag = new WindowDragArea(m_hero);
+    fill(drag, m_hero);
+    // the selected game on the picture: "Uncharted 2" over its title
     auto *titles = column(m_hero, 2);
-    titles->setPosition(QPointF(theme::gutter + 8, 34));
-    text(titles, QStringLiteral("UNCHARTED"), QColor("#3b2914"), 52, theme::serif, true);
-    auto *subtitle = text(titles, QStringLiteral("T H E   N A T H A N   D R A K E   C O L L E C T I O N"), QColor("#8a6326"),
-                          14, sansSemi);
-    subtitle->setX(3);
-    auto *underline = rect(titles, QColor("#b98d45"));
-    underline->setX(3);
-    underline->setSize(QSizeF(330, 2));
-    underline->setRadius(1);
+    titles->setPosition(QPointF(theme::gutter, 52));
+    m_heroSub = text(titles, QString(), theme::gold, 15, sansSemi);
+    m_heroTitle = text(titles, QString(), theme::text, 30, theme::serif, true);
+    m_heroTitle->setWrapMode(QQuickText::WordWrap);
+    m_heroTitle->setMaximumLineCount(2);
+    m_heroTitle->setElideMode(QQuickText::ElideRight);
     m_cards = row(m_hero, 12);
     right(m_cards, m_hero, QQuickAnchors::RightAnchor, theme::gutter);
-    top(m_cards, m_hero, QQuickAnchors::TopAnchor, 42);   // level with the top of the UNCHARTED letters
+    top(m_cards, m_hero, QQuickAnchors::TopAnchor, 52);
 
-    // the tabs: pills in a rounded strip; the shown one is yellow, LAUNCHER at the right end
-    m_tabStrip = rect(m_layout, theme::panel);
-    m_tabStrip->setProperty("navZone", 2);
-    border(m_tabStrip, theme::cardLine);
-    m_leftTabs = row(m_tabStrip, 4);
-    left(m_leftTabs, m_tabStrip, QQuickAnchors::LeftAnchor, 6);
-    vcenter(m_leftTabs, m_tabStrip);
-    m_rightTabs = row(m_tabStrip, 4);
-    right(m_rightTabs, m_tabStrip, QQuickAnchors::RightAnchor, 6);
-    vcenter(m_rightTabs, m_tabStrip);
+    buildSidebar();
+    buildTitleButtons();
 
     m_page = new PageView(m_layout, m_background, backgroundTint);
     buildFooter();
+    buildGrips();
 
     // starting: the launcher core gets ready (a second or two)
     m_starting = rect(root, theme::bg);
@@ -477,20 +511,30 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     m_page->setPage(backend->page(), backend->tab());
 }
 
-// The window's column: header art (168), the tabs, the page (the rest), the floating PLAY bar with a gap under it.
+// The window: the side bar on the left (full height), and right of it the header art (168) with the selected game
+// and the game cards, the page (the rest) and the floating PLAY bar with a gap under it. The title buttons sit in the
+// top right corner; thin grips along the edges resize the window (none while it is maximized).
 void LauncherWindow::layout()
 {
-    const qreal w = contentItem()->width(), h = contentItem()->height();
-    m_hero->setPosition(QPointF(0, 0));
-    m_hero->setSize(QSizeF(w, 168));
-    m_tabStrip->setPosition(QPointF(theme::gutter, 168));
-    m_tabStrip->setSize(QSizeF(w - 2 * theme::gutter, 50));
-    m_tabStrip->setRadius(25);
-    const qreal pageHeight = std::max<qreal>(0, h - 168 - 50 - 14 - 10 - 76 - 16);
-    m_page->setPosition(QPointF(0, 232));
-    m_page->setSize(QSizeF(w, pageHeight));
-    m_footer->setPosition(QPointF(theme::gutter, 232 + pageHeight + 10));
-    m_footer->setSize(QSizeF(w - 2 * theme::gutter, 76));
+    const qreal w = contentItem()->width(), h = contentItem()->height(), s = theme::sidebarWidth;
+    m_sidebar->setPosition(QPointF(0, 0));
+    m_sidebar->setSize(QSizeF(s, h));
+    m_hero->setPosition(QPointF(s, 0));
+    m_hero->setSize(QSizeF(w - s, 168));
+    const qreal pageTop = 176;
+    const qreal pageHeight = std::max<qreal>(0, h - pageTop - 10 - 76 - 16);
+    m_page->setPosition(QPointF(s, pageTop));
+    m_page->setSize(QSizeF(w - s, pageHeight));
+    m_footer->setPosition(QPointF(s + theme::gutter, pageTop + pageHeight + 10));
+    m_footer->setSize(QSizeF(w - s - 2 * theme::gutter, 76));
+    m_titleButtons->setPosition(QPointF(w - 3 * 40 - 2 * 4 - 10, 8));   // three 40 px buttons, 4 apart
+    // the selected game's title: as wide as the room left of the game cards
+    const qreal room = std::max<qreal>(120, (w - s) - theme::gutter - 3 * 172 - 2 * 12 - theme::gutter - 24);
+    m_heroSub->setWidth(room);
+    m_heroTitle->setWidth(room);
+    const bool maximized = visibility() == QWindow::Maximized || visibility() == QWindow::FullScreen;
+    for (QQuickItem *g : m_grips) g->setVisible(!maximized);
+    if (m_maxIcon) m_maxIcon->update();
     updateFooter();
 }
 
@@ -504,6 +548,16 @@ void LauncherWindow::chrome()
     m_art->setSource(hero);
     buildCards(c.value("games").toList());
     buildTabs(c.value("tabs").toList());
+    for (const QVariant &g : c.value("games").toList()) {   // the selected game, big on the picture
+        const QVariantMap game = g.toMap();
+        if (!truthy(game.value("selected")))
+            continue;
+        m_heroSub->setText(game.value("subtitle").toString().split(QStringLiteral("•")).value(0).trimmed());
+        m_heroTitle->setText(game.value("title").toString());
+    }
+    m_setupNote->setText(truthy(c.value("setup_required"))
+                             ? QStringLiteral("Finish the setup step by step: the other tabs open when it is done.")
+                             : QString());
     updateFooter();
     const bool capturing = truthy(c.value("capturing"));
     if (capturing != m_capture->isVisible()) {
@@ -578,9 +632,55 @@ void LauncherWindow::buildCards(const QVariantList &games)
     }
 }
 
+
+// The side bar: the Collection's name at the top (it also moves the window), the tabs one under the other, LAUNCHER at
+// the bottom. On frosted glass like the rest of the window, a thin line on its right edge.
+void LauncherWindow::buildSidebar()
+{
+    m_sidebar = rect(m_layout, QColor("#b80a0a0c"));
+    m_sidebar->setProperty("navZone", 2);
+    auto *edge = rect(m_sidebar, QColor("#24ffffff"));
+    edge->setWidth(1);
+    right(edge, m_sidebar, QQuickAnchors::RightAnchor, 0);
+    connect(m_sidebar, &QQuickItem::heightChanged, edge, [this, edge] { edge->setHeight(m_sidebar->height()); });
+
+    auto *logo = item(m_sidebar);
+    logo->setPosition(QPointF(0, 0));
+    logo->setSize(QSizeF(theme::sidebarWidth, 104));
+    auto *drag = new WindowDragArea(logo);
+    fill(drag, logo);
+    auto *names = column(logo, 3);
+    names->setPosition(QPointF(24, 30));
+    text(names, QStringLiteral("UNCHARTED"), theme::gold, 28, theme::serif, true);
+    auto *collection = text(names, QStringLiteral("THE NATHAN DRAKE COLLECTION"), theme::muted, 9, sansSemi);
+    QFont spaced = collection->font();
+    spaced.setLetterSpacing(QFont::AbsoluteSpacing, 1.6);
+    collection->setFont(spaced);
+    auto *underline = rect(names, QColor("#b98d45"));
+    underline->setSize(QSizeF(theme::sidebarWidth - 48, 1));
+
+    m_navColumn = column(m_sidebar, 4);
+    m_navColumn->setPosition(QPointF(12, 118));
+    m_navColumn->setWidth(theme::sidebarWidth - 24);
+    m_navBottom = column(m_sidebar, 4);
+    m_navBottom->setWidth(theme::sidebarWidth - 24);
+    left(m_navBottom, m_sidebar, QQuickAnchors::LeftAnchor, 12);
+    auto bottom = [this] { m_navBottom->setY(m_sidebar->height() - m_navBottom->implicitHeight() - 16); };
+    connect(m_sidebar, &QQuickItem::heightChanged, m_navBottom, bottom);
+    connect(m_navBottom, &QQuickItem::implicitHeightChanged, m_navBottom, bottom);
+    m_setupNote = text(m_sidebar, QString(), theme::gold, theme::fontSmall);   // under the tabs while setting up
+    m_setupNote->setWrapMode(QQuickText::WordWrap);
+    m_setupNote->setWidth(theme::sidebarWidth - 48);
+    m_setupNote->setX(24);
+    connect(m_navColumn, &QQuickItem::implicitHeightChanged, m_setupNote,
+            [this] { m_setupNote->setY(m_navColumn->y() + m_navColumn->implicitHeight() + 18); });
+}
+
+// One entry per tab. The shown one is gold on a gold-tinted plate with a gold bar at its left edge; a locked one
+// (until the setup is done) is dim with a small lock and does nothing.
 void LauncherWindow::buildTabs(const QVariantList &tabs)
 {
-    for (QQuickItem *r : {static_cast<QQuickItem *>(m_leftTabs), static_cast<QQuickItem *>(m_rightTabs)})
+    for (QQuickItem *r : {static_cast<QQuickItem *>(m_navColumn), static_cast<QQuickItem *>(m_navBottom)})
         for (QQuickItem *child : r->childItems()) {
             child->setParentItem(nullptr);
             child->deleteLater();
@@ -588,27 +688,116 @@ void LauncherWindow::buildTabs(const QVariantList &tabs)
     for (const QVariant &v : tabs) {
         const QVariantMap tab = v.toMap();
         const QString name = tab.value("name").toString();
-        const bool selected = truthy(tab.value("selected"));
-        auto *pill = rect(name == "launcher" ? m_rightTabs : m_leftTabs);
+        const bool selected = truthy(tab.value("selected")), locked = truthy(tab.value("locked"));
         const QVariant shown = tab.value("visible");
-        pill->setVisible(!shown.isValid() || shown.isNull() || truthy(shown));
-        pill->setHeight(38);
-        pill->setRadius(19);
-        auto *label = text(pill, tab.value("label").toString(), selected ? theme::ink : theme::muted, theme::fontBody, sansSemi);
-        centerIn(label, pill);
-        pill->setWidth(pill->isVisible() ? label->implicitWidth() + 36 : 0);
-        auto *m = mouseArea(pill, true, Qt::PointingHandCursor);
-        auto look = [pill, label, m, selected](bool animated) {
-            const bool hover = m->hovered();
-            animate(pill, "color", selected ? theme::gold : (hover ? theme::field : theme::transparent), 120,
+        if (shown.isValid() && !shown.isNull() && !truthy(shown))
+            continue;
+        QQuickColumn *list = name == "launcher" ? m_navBottom : m_navColumn;
+        auto *plate = rect(list);
+        plate->setSize(QSizeF(theme::sidebarWidth - 24, 42));
+        plate->setRadius(10);
+        auto *bar = rect(plate, theme::gold);   // the shown tab's mark
+        bar->setSize(QSizeF(3, 20));
+        bar->setRadius(1.5);
+        bar->setPosition(QPointF(0, 11));
+        bar->setVisible(selected);
+        auto *label = text(plate, titleCase(tab.value("label").toString()), theme::muted, theme::fontRowTitle, sansSemi);
+        left(label, plate, QQuickAnchors::LeftAnchor, 18);
+        vcenter(label, plate);
+        if (locked) {   // a small padlock at the right end
+            auto *lock = new PaintedItem(plate, [](QPainter *p, qreal w, qreal h) {
+                p->setRenderHint(QPainter::Antialiasing);
+                p->setPen(QPen(theme::dim, 1.4));
+                p->setBrush(Qt::NoBrush);
+                p->drawArc(QRectF(w / 2 - 3.5, 1, 7, 8), 0, 180 * 16);
+                p->drawLine(QPointF(w / 2 - 3.5, 5), QPointF(w / 2 - 3.5, 7));
+                p->drawLine(QPointF(w / 2 + 3.5, 5), QPointF(w / 2 + 3.5, 7));
+                p->setBrush(theme::dim);
+                p->setPen(Qt::NoPen);
+                p->drawRoundedRect(QRectF(w / 2 - 5, 7, 10, h - 8), 1.5, 1.5);
+            });
+            lock->setSize(QSizeF(12, 15));
+            right(lock, plate, QQuickAnchors::RightAnchor, 14);
+            vcenter(lock, plate);
+        }
+        auto *m = mouseArea(plate, true, locked ? Qt::ArrowCursor : Qt::PointingHandCursor);
+        auto look = [plate, label, m, selected, locked](bool animated) {
+            const bool hover = m->hovered() && !locked;
+            animate(plate, "color", selected ? QColor("#26e8b23e") : (hover ? theme::field : theme::transparent), 120,
                     QEasingCurve::Linear, animated);
-            label->setColor(selected ? theme::ink : (hover ? theme::text : theme::muted));
+            label->setColor(locked ? theme::dim : selected ? theme::gold : (hover ? theme::text : theme::muted));
         };
         look(false);
-        connect(m, &QQuickMouseArea::hoveredChanged, pill, [look] { look(true); });
-        connect(m, &QQuickMouseArea::clicked, pill, [this, name] { m_backend->showTab(name); });
-        navTarget(pill, "tab:" + name, [this, name] { m_backend->showTab(name); });
-        focusRing(pill);
+        connect(m, &QQuickMouseArea::hoveredChanged, plate, [look] { look(true); });
+        if (!locked) {
+            connect(m, &QQuickMouseArea::clicked, plate, [this, name] { m_backend->showTab(name); });
+            navTarget(plate, "tab:" + name, [this, name] { m_backend->showTab(name); });
+            focusRing(plate, 2, 12);
+        }
+    }
+}
+
+// Minimize, maximize (restore when maximized) and close, top right: rounded squares like the cards; close turns red.
+void LauncherWindow::buildTitleButtons()
+{
+    m_titleButtons = row(m_layout, 4);
+    m_titleButtons->setZ(900);
+    enum Kind { Minimize, Maximize, Close };
+    for (Kind kind : {Minimize, Maximize, Close}) {
+        auto *b = rect(m_titleButtons, theme::transparent);
+        b->setSize(QSizeF(40, 30));
+        b->setRadius(8);
+        auto *m = mouseArea(b, true, Qt::PointingHandCursor);
+        auto *icon = new PaintedItem(b, [this, kind, m](QPainter *p, qreal w, qreal h) {
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(QPen(m->hovered() ? (kind == Close ? QColor(Qt::white) : theme::text) : theme::muted, 1.3));
+            p->setBrush(Qt::NoBrush);
+            const qreal cx = w / 2, cy = h / 2;
+            if (kind == Minimize) p->drawLine(QPointF(cx - 5, cy), QPointF(cx + 5, cy));
+            else if (kind == Close) {
+                p->drawLine(QPointF(cx - 5, cy - 5), QPointF(cx + 5, cy + 5));
+                p->drawLine(QPointF(cx + 5, cy - 5), QPointF(cx - 5, cy + 5));
+            } else if (visibility() == QWindow::Maximized) {   // restore: two squares
+                p->drawRoundedRect(QRectF(cx - 5, cy - 3, 8, 8), 1.5, 1.5);
+                p->drawPolyline(QPolygonF({QPointF(cx - 2, cy - 5), QPointF(cx + 5, cy - 5), QPointF(cx + 5, cy + 2)}));
+            } else
+                p->drawRoundedRect(QRectF(cx - 5, cy - 5, 10, 10), 1.5, 1.5);
+        });
+        fill(icon, b);
+        if (kind == Maximize) m_maxIcon = icon;
+        connect(m, &QQuickMouseArea::hoveredChanged, b, [b, m, icon, kind] {
+            animate(b, "color", m->hovered() ? (kind == Close ? QColor("#c42b1c") : QColor("#2affffff")) : theme::transparent, 100);
+            icon->update();
+        });
+        connect(m, &QQuickMouseArea::clicked, b, [this, kind] {
+            if (kind == Minimize) showMinimized();
+            else if (kind == Maximize) visibility() == QWindow::Maximized ? showNormal() : showMaximized();
+            else close();
+        });
+    }
+    connect(this, &QWindow::visibilityChanged, this, [this] { layout(); });
+}
+
+// the window's edges and corners resize it (6 px strips over everything; hidden while maximized)
+void LauncherWindow::buildGrips()
+{
+    const qreal t = 6;
+    for (Qt::Edges edges : {Qt::Edges(Qt::LeftEdge), Qt::Edges(Qt::RightEdge), Qt::Edges(Qt::TopEdge), Qt::Edges(Qt::BottomEdge),
+                            Qt::TopEdge | Qt::LeftEdge, Qt::TopEdge | Qt::RightEdge, Qt::BottomEdge | Qt::LeftEdge,
+                            Qt::BottomEdge | Qt::RightEdge}) {
+        auto *g = new ResizeGrip(contentItem(), edges);
+        auto place = [this, g, edges, t] {
+            const qreal w = contentItem()->width(), h = contentItem()->height();
+            const bool l = edges & Qt::LeftEdge, r = edges & Qt::RightEdge, tp = edges & Qt::TopEdge, b = edges & Qt::BottomEdge;
+            const qreal x = r ? w - t : 0, y = b ? h - t : 0;
+            const qreal gw = (l || r) ? (tp || b ? 2 * t : t) : w, gh = (tp || b) ? (l || r ? 2 * t : t) : h;
+            g->setPosition(QPointF(r && (tp || b) ? w - 2 * t : x, b && (l || r) ? h - 2 * t : y));
+            g->setSize(QSizeF(gw, gh));
+        };
+        place();
+        connect(contentItem(), &QQuickItem::widthChanged, g, place);
+        connect(contentItem(), &QQuickItem::heightChanged, g, place);
+        m_grips.append(g);
     }
 }
 
@@ -679,7 +868,8 @@ void LauncherWindow::updateFooter()
     }
     // PLAY / STOP
     const QString label = c.value("play").toString().isEmpty() ? QStringLiteral("PLAY") : c.value("play").toString();
-    const bool blocked = label == "UPDATING...", running = label == "STOP";
+    // until the setup is done there is nothing to play yet: PLAY is off
+    const bool running = label == "STOP", blocked = label == "UPDATING..." || (!running && truthy(c.value("setup_required")));
     m_playLabel->setText(label);
     m_playLabel->setColor(blocked ? theme::muted : (running ? theme::text : theme::ink));
     m_playMouse->setEnabled(!blocked);

@@ -82,6 +82,9 @@ private:
     void chrome();
     void buildCards(const QVariantList &games);
     void buildTabs(const QVariantList &tabs);
+    void buildSidebar();
+    void buildTitleButtons();
+    void buildGrips();
     void buildFooter();
     void updateFooter();
     void saveGeometry();
@@ -92,8 +95,13 @@ private:
     QQuickItem *m_layout, *m_hero, *m_cards;
     ArtItem *m_art;
     PaintedItem *m_picture;
-    QQuickRectangle *m_tabStrip;
-    QQuickRow *m_leftTabs, *m_rightTabs;
+    // the side bar (the tabs, one under the other; LAUNCHER at the bottom) and the window's own title buttons
+    QQuickRectangle *m_sidebar;
+    QQuickColumn *m_navColumn, *m_navBottom;
+    QQuickText *m_heroSub, *m_heroTitle, *m_setupNote;
+    QQuickRow *m_titleButtons;
+    PaintedItem *m_maxIcon = nullptr;
+    QList<QQuickItem *> m_grips;
     PageView *m_page;
     QQuickRectangle *m_footer, *m_play = nullptr;
     QQuickColumn *m_banner;

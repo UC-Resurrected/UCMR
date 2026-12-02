@@ -330,6 +330,50 @@ QQuickItem *NodeView::build()
     }
     if (m_kind == "group")
         return collapsibleGroup(this, n);
+    if (m_kind == "status") {   // a setup step's mark: a green check, a red X, or its number (gold now, dim later)
+        const QString state = textOf(n, "state");
+        const int number = n.value("n").toInt();
+        auto *mark = new PaintedItem(this, [state, number](QPainter *p, qreal w, qreal h) {
+            p->setRenderHint(QPainter::Antialiasing);
+            const QRectF circle(1, 1, w - 2, h - 2);
+            const QPointF c = circle.center();
+            if (state == "ok" || state == "bad") {
+                p->setPen(Qt::NoPen);
+                p->setBrush(state == "ok" ? theme::green : theme::red);
+                p->drawEllipse(circle);
+                p->setPen(QPen(Qt::white, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                p->setBrush(Qt::NoBrush);
+                const qreal r = circle.width() / 2;
+                if (state == "ok")
+                    p->drawPolyline(QPolygonF({c + QPointF(-0.42 * r, 0.02 * r), c + QPointF(-0.1 * r, 0.34 * r),
+                                               c + QPointF(0.45 * r, -0.3 * r)}));
+                else {
+                    p->drawLine(c + QPointF(-0.33 * r, -0.33 * r), c + QPointF(0.33 * r, 0.33 * r));
+                    p->drawLine(c + QPointF(0.33 * r, -0.33 * r), c + QPointF(-0.33 * r, 0.33 * r));
+                }
+                return;
+            }
+            const QColor ring = state == "now" ? theme::gold : theme::dim;
+            p->setPen(QPen(ring, 1.6));
+            p->setBrush(state == "now" ? QColor("#22e8b23e") : QColor(Qt::transparent));
+            p->drawEllipse(circle.adjusted(0.8, 0.8, -0.8, -0.8));
+            if (number > 0) {
+                QFont f(theme::sansSemi);
+                f.setPixelSize(int(h * 0.5));
+                p->setFont(f);
+                p->setPen(ring);
+                p->drawText(circle, Qt::AlignCenter, QString::number(number));
+            } else if (state == "now") {   // a check under way: three dots
+                p->setPen(Qt::NoPen);
+                p->setBrush(ring);
+                for (int i = -1; i <= 1; ++i) p->drawEllipse(c + QPointF(i * 4.5, 0), 1.6, 1.6);
+            }
+        });
+        mark->setImplicitWidth(24);
+        mark->setImplicitHeight(24);
+        mark->setSize(QSizeF(24, 24));
+        return mark;
+    }
     return nullptr;
 }
 
