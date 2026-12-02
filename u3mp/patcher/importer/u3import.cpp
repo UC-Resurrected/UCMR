@@ -291,6 +291,9 @@ std::string ensure_data2(Args &a, const fs::path &data, const std::string &ps3_e
             if (unknown) {
                 std::vector<fs::path> bases = {usrdir / "net18.bin"};
                 if (const fs::path rp = usable_data2(a.ps3_u3); !rp.empty()) bases.push_back(rp / "net18.bin");
+                std::error_code e3;   // and every other server's game data on this PC
+                for (const auto &e : fs::directory_iterator(data / "servers", e3))
+                    if (const fs::path n = e.path() / "data2" / DATA2_ID / "USRDIR" / "net18.bin"; is_file(n) && n != usrdir / "net18.bin") bases.push_back(n);
                 const std::string not_adapted = adapt_net18(got.parent_path(), bases);
                 if (not_adapted.empty()) left = data2_problems({S(fresh)});
                 else log("game data: the new net18.bin could not be adapted on this PC (" + not_adapted + ")");
@@ -874,6 +877,13 @@ int server_main(Args a) {
         const fs::path mine = servers::folder(data, id) / "data2";
         if (is_dir(mine / DATA2_ID)) folders.insert(folders.begin(), S(mine));
         if (const fs::path used = data2_in_use(folders); !used.empty()) {
+            // first the recipe on that same data: it reruns nothing and carries the step records of the earlier importer
+            // over to this one's fingerprints (FP_VERSION 3), so the set of another server later reruns only what its
+            // data changes (an earlier record compared with other data would rerun every step that needs DATA2)
+            Args same = a;
+            same.ps3_u3 = folders;
+            const RecipeResult r0 = run_recipe(same, data, data / "tools" / "u3_ps4.elf", ps3_elf, std::nullopt);
+            if (r0.exit == 2) return done("failed", "the import's own game data could not be read (" + join(r0.problems, " / ") + ")");
             capture_now(data, id, recipe_id, used);
             act = servers::active(data);
         }

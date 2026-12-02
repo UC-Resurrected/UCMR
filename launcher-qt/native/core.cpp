@@ -1198,6 +1198,11 @@ bool server_in_place(const std::string &folder, const std::string &id) {
     const Value a = read_json(join(join(folder, "servers"), "active.json"));
     return text(a, "id") == id && text(a, "state") == "active";
 }
+// the server whose set the import holds ("" none, or while it is being replaced)
+std::string active_server(const std::string &folder) {
+    const Value a = read_json(join(join(folder, "servers"), "active.json"));
+    return text(a, "state") == "active" ? text(a, "id") : "";
+}
 
 void u3_import(bool silent, bool image_only = false, const std::string &reason = "", const std::string &keep = "", bool server = false);
 
@@ -1602,7 +1607,7 @@ void u3_poll() {
             const std::string status = text(ev, "status");
             g.u3.step = status == "imported" || status == "partial" ? "Import finished." : "Import failed: " + text(ev, "error");
             if (status == "imported" || status == "partial") {   // it checked the server and kept its set
-                g_u3srv.done = server_id(u3_dns());
+                g_u3srv.done = active_server(u3_data());   // the server it ran for (the DNS may have changed meanwhile)
                 g_u3srv.checked.insert(g_u3srv.done);
             }
         }
@@ -1859,7 +1864,7 @@ void u2_poll() {
             if (g.u2.automatic == "server data") return;   // its own line stays (the run ends with the import's status)
             g.u2.step = status == "imported" || status == "partial" ? "Import finished." : "Import failed: " + text(ev, "error");
             if (status == "imported" || status == "partial") {   // it checked the server and kept its set
-                g_u2srv.done = server_id(u2_dns());
+                g_u2srv.done = active_server(u2_dir());
                 g_u2srv.checked.insert(g_u2srv.done);
             }
         }
