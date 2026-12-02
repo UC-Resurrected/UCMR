@@ -16,6 +16,7 @@
 // folder (which upscalers it has), and "gpu": {"name", "recommended"}: the graphics card the launcher found and its preset.
 
 #include <array>
+#include <set>
 #include "native.h"
 #include "json.h"
 #include "port.h"
@@ -900,7 +901,9 @@ void rail_page(std::vector<Value> &items, const std::string &p, const std::vecto
         Value t = label(p + "rail_title:" + e.id, e.title, e.current ? GOLD : e.click ? "#f2efe8" : DIM, CARD, 10);
         if (e.current) t.set("bold", Value::boolean(true));
         line.items.push_back(packed(std::move(t), "left"));
-        left.push_back(box(p + "rail_line:" + e.id, "h", std::move(line)));
+        Value whole = box(p + "rail_line:" + e.id, "h", std::move(line));
+        if (e.click) whole.set("click", Value::text(p + e.id));   // the whole line opens it, not only the mark
+        left.push_back(std::move(whole));
     }
     std::vector<Value> part;
     part.push_back(heading(p + "now_title", title, 13));
@@ -2388,9 +2391,9 @@ Value mp_part(const std::string &id, const std::string &title, std::vector<Value
     return g;
 }
 // The online library's part (one framed list: status lines, DNS and server rows, sign-in, create account, friends,
-// recent players) laid out as a dashboard: a strip of three status tiles (DNS, account, server), then cards with a
-// heading each: Connection | Account, Friends | Recently played. Items go to a card by their id; the library's own
-// small capital titles are replaced by the card headings. narrow: the cards one under the other (OVERVIEW's column).
+// recent players) laid out as a dashboard: a strip of three status tiles (DNS, server, account) with their pickers,
+// then cards with a heading each: Community DNS | RPCN server, RPCN account | Friends, Recently played. Items go to a
+// card by their id; the library's own small capital titles are replaced by the card headings. narrow: the cards one under the other (OVERVIEW's column).
 std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool narrow) {
     // the library's items, unwrapped from its frame
     std::vector<Value> list;
@@ -2424,8 +2427,26 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
     if (server.compare(0, 11, "ACCOUNT ON ") == 0) server = server.substr(11);
     else server.clear();
 
-    // the status strip
-    auto tile = [&](const std::string &key, const std::string &name, const std::string &value, std::string color) {
+    // a row of the library's (by its id) and the control in it: the pickers move up into the status tiles
+    auto row_of = [&](const std::string &id) -> const Value * {
+        for (auto &n : list)
+            if (const Value *f = find(n, id, find)) return f;
+        return nullptr;
+    };
+    auto control_of = [&](const std::string &row_id) -> const Value * {
+        const Value *r = row_of(row_id);
+        return r ? r->get("control") : nullptr;
+    };
+    auto dot_color = [&](const std::string &key) {
+        const Value *d = row_of("online:dot:" + key);
+        return d ? str_or(d->get("color"), "") : std::string();
+    };
+
+    // the status strip: DNS, the RPCN server, the account; each with its picker (a saved DNS server, the server, a saved
+    // account), so switching needs no scrolling (wide layout only; the cards keep the pickers in OVERVIEW's column)
+    std::set<std::string> moved;   // the rows whose picker is in a tile now
+    auto tile = [&](const std::string &key, const std::string &name, const std::string &value, std::string color,
+                    const std::string &row_id) {
         Value top = array();
         if (!color.empty()) {
             Value dot = Value::object();
@@ -2439,45 +2460,53 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
         part.push_back(box(p + "rpcn_tile_top:" + key, "h", std::move(top)));
         const bool grey = color.empty() || color == DIM || color == "#6c6a70";
         Value v = label(p + "rpcn_tile_value:" + key, value.empty() ? "-" : value, grey ? "#f2efe8" : color.c_str(), CARD,
-                        13);
+                        12);
         v.set("bold", Value::boolean(true));
         part.push_back(std::move(v));
+        if (const Value *c = row_id.empty() ? nullptr : control_of(row_id)) {
+            part.push_back(gap(2));
+            Value pick = packed(*c, "top");
+            pick.set("fill", Value::text("x"));   // the picker across the tile
+            part.push_back(std::move(pick));
+            moved.insert(row_id);
+        }
         return panel(p + "rpcn_tile:" + key, std::move(part));
     };
-    auto dot_color = [&](const std::string &key) {
-        for (auto &n : list)
-            if (const Value *f = find(n, "online:dot:" + key, find)) return str_or(f->get("color"), "");
-        return std::string();
-    };
+    std::string account = text_in("online:status:account");   // "Signed in as NAME - 23 friends": "NAME - 23 friends"
+    if (account.compare(0, 13, "Signed in as ") == 0) account = account.substr(13);
     std::vector<Value> strip;
-    strip.push_back(tile("dns", "DNS", text_in("online:status:dns"), dot_color("dns")));
-    strip.push_back(tile("account", "ACCOUNT", text_in("online:status:account"), dot_color("account")));
-    strip.push_back(tile("server", "SERVER", server.empty() ? "RPCN" : server, ""));
+    if (!narrow) {
+        strip.push_back(tile("dns", "COMMUNITY DNS", text_in("online:status:dns"), dot_color("dns"), "online:row:dns_saved"));
+        strip.push_back(tile("server", "RPCN SERVER", server.empty() ? "RPCN" : server, "", "online:row:server"));
+        strip.push_back(tile("account", "RPCN ACCOUNT", account, dot_color("account"), "online:row:account"));
+    }
 
     // the cards: which one an item belongs to, by its id
-    enum Card { CONNECTION, ACCOUNT, FRIENDS, RECENT, NONE };
+    enum Card { DNS, SERVER, ACCOUNT, FRIENDS, RECENT, NONE };
     auto card_of = [](std::string id) -> Card {
         if (id.compare(0, 7, "online:") == 0) id = id.substr(7);
         if (id.compare(0, 4, "row:") == 0) id = id.substr(4);
         if (id.compare(0, 6, "field:") == 0) id = id.substr(6);
         auto starts = [&](const char *s) { return id.compare(0, std::strlen(s), s) == 0; };
-        if (starts("dns") || starts("server") || id == "sep_server") return CONNECTION;
+        if (starts("dns")) return DNS;
+        if (starts("server") || id == "rpcs3") return SERVER;
         if (starts("recent") || id == "sep_recent") return RECENT;
         if (starts("friend") || starts("add") || id == "sep_friends") return FRIENDS;
         if (starts("account") || starts("login") || starts("create") || starts("new_") || id == "user" ||
-            id == "pass" || id == "token" || id == "save" || id == "connect" || id == "resend" || id == "form_cancel")
+            id == "pass" || id == "token" || id == "save" || id == "connect" || id == "resend" || id == "form_cancel" ||
+            id == "message")
             return ACCOUNT;
         return NONE;
     };
     // the library's titles the headings replace, and its status block (now the strip)
-    auto dropped = [](const std::string &id) {
+    auto dropped = [&](const std::string &id) {
         static const char *const ids[] = {"online:banner", "online:server_title", "online:account_title",
                                            "online:friends_title", "online:recent_title", "online:login_title",
                                            "online:add_title", "online:sep_server", "online:sep_friends",
                                            "online:sep_recent"};
         for (auto *d : ids)
             if (id == d) return true;
-        return false;
+        return moved.count(id) > 0;
     };
     // a box that only groups items under a title (the sign-in box, the add-friend box): its items without the title
     auto unwrap = [&](const Value &n, std::vector<Value> &out) {
@@ -2489,8 +2518,8 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
         }
         out.push_back(short_hint(n));
     };
-    std::vector<Value> body[4];
-    Card at = CONNECTION;
+    std::vector<Value> body[5];
+    Card at = DNS;
     for (auto &n : list) {
         const std::string id = str_or(n.get("id"), "");
         const Card c = card_of(id);
@@ -2503,44 +2532,50 @@ std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool n
         sign_in[k] = k == 0 ? sign_in[k] : (char)std::tolower((unsigned char)sign_in[k]);
     if (size_t r = sign_in.find("rpcn"); r != std::string::npos) sign_in.replace(r, 4, "RPCN");
     struct Head { const char *key, *title; std::string sub; };
-    const Head heads[4] = {
-        {"connection", "Connection", first_sentence(text_in("online:where"))},
-        {"account", "Account", sign_in.empty() ? (server.empty() ? "" : "On " + server + ".") : sign_in + "."},
+    const Head heads[5] = {
+        {"dns", "Community DNS", "The address of the community game server, with a name for your saved list."},
+        {"server", "RPCN server", first_sentence(text_in("online:where"))},
+        {"account", "RPCN account", sign_in.empty() ? (server.empty() ? "" : "On " + server + ".") : sign_in + "."},
         {"friends", "Friends", "Add friends by their RPCN name; they show here when you are signed in."},
         {"recent", "Recently played", "The players you met in your last matches."},
     };
-    std::vector<Value> cards;
-    // OVERVIEW's column: the friends first, then a quick way to change the account or the server
-    const std::array<int, 4> wide_order{0, 1, 2, 3}, narrow_order{2, 3, 1, 0};
-    for (int k : narrow ? narrow_order : wide_order) {
-        if (body[k].empty()) continue;
+    auto card = [&](int k) {
         std::vector<Value> part;
         part.push_back(heading(p + "rpcn_head:" + heads[k].key, heads[k].title, 13));
         if (!heads[k].sub.empty())
             part.push_back(label(p + "rpcn_sub:" + heads[k].key, heads[k].sub, MUTED, CARD, 9));
         part.push_back(gap(4));
         for (auto &i : body[k]) part.push_back(std::move(i));
-        cards.push_back(panel(p + "rpcn_card:" + heads[k].key, std::move(part)));
-    }
+        return panel(p + "rpcn_card:" + heads[k].key, std::move(part));
+    };
 
     std::vector<Value> out;
-    if (narrow) {   // the imports line above already shows the DNS; no room for the strip
-        for (auto &c : cards) out.push_back(std::move(c));
-    } else {
-        // Connection | Account, then Friends | Recently played (a lone card spans the row)
-        out.push_back(grid(p + "rpcn_strip", std::move(strip), {1.0, 1.0, 1.0}));
-        if (const std::string intro = first_sentence(text_in("online:intro")); !intro.empty())
-            out.push_back(label(p + "rpcn_intro", intro, DIM, CARD, 9));
-        std::vector<Value> row;
-        for (auto &c : cards) {
-            row.push_back(std::move(c));
-            if (row.size() == 2) {
-                out.push_back(grid(p + "rpcn_row:" + std::to_string(out.size()), std::move(row), {1.0, 1.0}));
-                row.clear();
-            }
-        }
-        for (auto &c : row) out.push_back(std::move(c));
+    if (narrow) {   // OVERVIEW's column: the friends first, then a quick way to change the account or the servers
+        for (int k : {3, 4, 2, 1, 0})
+            if (!body[k].empty()) out.push_back(card(k));
+        return out;
     }
+    out.push_back(grid(p + "rpcn_strip", std::move(strip), {1.0, 1.0, 1.0}));
+    if (const std::string intro = first_sentence(text_in("online:intro")); !intro.empty())
+        out.push_back(label(p + "rpcn_intro", intro, DIM, CARD, 9));
+    // two columns of cards, each as tall as its own content: Community DNS and the account on the left, the RPCN server,
+    // the friends and the recent players on the right
+    auto column = [&](const std::string &key, std::initializer_list<int> ks) {
+        Value col = array();
+        for (int k : ks) {
+            if (body[k].empty()) continue;
+            if (!col.items.empty()) col.items.push_back(gap(10));
+            Value c = card(k);
+            c = packed(std::move(c), "top");
+            c.set("fill", Value::text("x"));
+            col.items.push_back(std::move(c));
+        }
+        return box(p + "rpcn_col:" + key, "v", std::move(col));
+    };
+    std::vector<Value> cols;
+    cols.push_back(column("left", {0, 2}));
+    cols.push_back(column("right", {1, 3, 4}));
+    out.push_back(grid(p + "rpcn_cols", std::move(cols), {1.0, 1.0}));
     return out;
 }
 

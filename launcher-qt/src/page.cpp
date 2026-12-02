@@ -323,8 +323,24 @@ QQuickItem *NodeView::build()
         return sectionCard(this, n);
     if (m_kind == "row")
         return settingRow(this, n);
-    if (m_kind == "box")
-        return textOf(n, "dir") == "h" ? buildHBox() : buildVBox();
+    if (m_kind == "box") {
+        QQuickItem *made = textOf(n, "dir") == "h" ? buildHBox() : buildVBox();
+        // "click": the whole line acts as that button (a step of the setup's list: its mark and its title), with a soft
+        // highlight under the mouse; controls in the line keep their own clicks
+        if (const QString target = textOf(n, "click"); !target.isEmpty()) {
+            auto *glow = rect(this, QColor(Qt::transparent));
+            fill(glow, this, -4);
+            glow->setRadius(10);
+            glow->setZ(-2);
+            auto *m = mouseArea(this, true, Qt::PointingHandCursor);
+            m->setZ(-1);
+            connect(m, &QQuickMouseArea::clicked, this, [b, target] { b->act(target, "button"); });
+            connect(m, &QQuickMouseArea::hoveredChanged, glow, [glow, m] {
+                glow->setColor(m->hovered() ? QColor("#1effffff") : QColor(Qt::transparent));
+            });
+        }
+        return made;
+    }
     if (m_kind == "label")
         return has(n, "slot") || has(n, "image") || has(n, "pad") ? buildSlot() : buildLabel();
     if (m_kind == "button") {
