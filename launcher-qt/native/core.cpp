@@ -41,6 +41,7 @@ extern char **environ;
 #include <functional>
 #include <map>
 #include <memory>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -2578,8 +2579,10 @@ StepCheck elf_check(const std::string &chosen, const std::vector<std::string> &f
                    "'s USRDIR/EBOOT.BIN (of the update), then choose the EBOOT.elf it writes.";
         return c;
     }
-    std::string head;
-    if (!port::read(port::path_utf8(path), head, 4) || head.size() < 4) {
+    // the first 4 bytes only (port::read refuses a file bigger than its limit: an 18 MB EBOOT read as "unreadable")
+    std::string head(4, ' ');
+    std::ifstream in(port::path_utf8(path), std::ios::binary);
+    if (!in || !in.read(&head[0], 4)) {
         c.state = "bad";
         c.reason = "This file cannot be read: " + path;
     } else if (head.compare(0, 4, "\x7f" "ELF") == 0) {
