@@ -192,7 +192,9 @@ QQuickRectangle *collapsibleGroup(QQuickItem *parent, const QVariantMap &node)
     };
     look(false);
     height();
-    QObject::connect(content, &QQuickItem::implicitHeightChanged, body, [look] { look(true); });
+    // the content growing (laid out, a new page) follows at once; only opening / closing animates (a hidden window,
+    // as for --screenshots, runs no animations: the body stayed at its first, tiny height)
+    QObject::connect(content, &QQuickItem::implicitHeightChanged, body, [look] { look(false); });
     toggle = [open, title, look, chevronText] {
         *open = !*open;
         QSettings remembered;

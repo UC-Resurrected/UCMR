@@ -116,7 +116,7 @@ void tabSteps(Run &r, const QString &game, const QString &name, std::deque<std::
         if (findWith(r.window->contentItem(), "navCount"))
             r.save(base + "-list");
     }});
-    out.push_back({0, [&r] { click(r.window, QPointF(1172, 300)); }});   // outside the list: it closes
+    out.push_back({0, [&r] { click(r.window, QPointF(120, r.window->height() - 170)); }});   // outside the list: it closes
     out.push_back({300, [&r] {   // a text box being typed in
         if (QQuickItem *input = findWith(r.window->contentItem(), "echoMode"))
             input->forceActiveFocus();
@@ -130,7 +130,7 @@ void tabSteps(Run &r, const QString &game, const QString &name, std::deque<std::
     for (int i = 0; i < 4; ++i)
         out.push_back({i ? 100 : 400, [&r] { r.navigator->act("down"); }});
     out.push_back({600, [&r, base] { r.save(base + "-focus"); }});
-    out.push_back({0, [&r] { click(r.window, QPointF(1172, 300)); }});   // the mouse: the outline goes
+    out.push_back({0, [&r] { click(r.window, QPointF(120, r.window->height() - 170)); }});   // the mouse: the outline goes
 }
 
 } // namespace

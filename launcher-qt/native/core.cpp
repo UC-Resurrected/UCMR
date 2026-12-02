@@ -2861,7 +2861,7 @@ Value model() {
     const bool mp_tab = g.tab == "u3mp" || g.tab == "multiplayer";
     Value online = mp_tab ? online_page(g.tab == "u3mp" ? "u3" : "u2")
                    : g.tab == "overview" && (mp_setup == "done" || mp_setup == "wanted") ? online_page("u3") : array();
-    if ((mp_tab && mp_setup != "done") || g.tab == "overview") {   // the Multiplayer setup's account step, or a panel of OVERVIEW
+    if (mp_tab || g.tab == "overview") {   // a part of the page (Multiplayer: its RPCN part; OVERVIEW: account and friends)   // the Multiplayer setup's account step, or a panel of OVERVIEW
         native.set("online_page", online);
         online = array();
     }
