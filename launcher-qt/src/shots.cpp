@@ -149,13 +149,18 @@ void startScreenshots(QQuickWindow *window, Backend *backend, Navigator *navigat
     auto plan = [run] {
         Run &r = *run;
         r.steps.push_back({2500, [&r] { r.save("start"); }});   // the first model and the background picture first
+        // UCMR_SHOT_GAMES / UCMR_SHOT_TABS (comma lists, e.g. "u2" / "multiplayer"): only those, for a quick check
+        const QStringList onlyGames = qEnvironmentVariable("UCMR_SHOT_GAMES").split(QLatin1Char(','), Qt::SkipEmptyParts);
+        const QStringList onlyTabs = qEnvironmentVariable("UCMR_SHOT_TABS").split(QLatin1Char(','), Qt::SkipEmptyParts);
         for (const QVariant &game : r.backend->chrome().value("games").toList()) {
             const QString key = keyOf(game, "key");
+            if (!onlyGames.isEmpty() && !onlyGames.contains(key))
+                continue;
             r.steps.push_back({0, [&r, key] { r.backend->selectGame(key); }});
-            r.steps.push_back({1200, [&r, key] {   // this game's tabs, then the next game
+            r.steps.push_back({1200, [&r, key, onlyTabs] {   // this game's tabs, then the next game
                 std::deque<std::pair<int, std::function<void()>>> more;
                 for (const QVariant &tab : r.backend->chrome().value("tabs").toList())
-                    if (tab.toMap().value("visible", true).toBool())
+                    if (tab.toMap().value("visible", true).toBool() && (onlyTabs.isEmpty() || onlyTabs.contains(keyOf(tab, "name"))))
                         tabSteps(r, key, keyOf(tab, "name"), more);
                 r.steps.insert(r.steps.begin(), more.begin(), more.end());
             }});
