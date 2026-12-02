@@ -15,6 +15,7 @@
 // multiplayer (the Uncharted 3 and 2 imports: state["mp"]; their buttons are launcher actions). state also has "root": the launcher's
 // folder (which upscalers it has), and "gpu": {"name", "recommended"}: the graphics card the launcher found and its preset.
 
+#include <array>
 #include "native.h"
 #include "json.h"
 #include "port.h"
@@ -2386,6 +2387,163 @@ Value mp_part(const std::string &id, const std::string &title, std::vector<Value
     g.set("items", with_separators(std::move(items)));
     return g;
 }
+// The online library's part (one framed list: status lines, DNS and server rows, sign-in, create account, friends,
+// recent players) laid out as a dashboard: a strip of three status tiles (DNS, account, server), then cards with a
+// heading each: Connection | Account, Friends | Recently played. Items go to a card by their id; the library's own
+// small capital titles are replaced by the card headings. narrow: the cards one under the other (OVERVIEW's column).
+std::vector<Value> rpcn_dashboard(const std::string &p, const Value &sec, bool narrow) {
+    // the library's items, unwrapped from its frame
+    std::vector<Value> list;
+    if (const Value *its = sec.get("items"))
+        for (auto &i : its->items) {
+            if (str_or(i.get("id"), "") == "online:frame") {
+                if (const Value *in = i.get("items"))
+                    for (auto &j : in->items) list.push_back(j);
+            } else {
+                list.push_back(i);
+            }
+        }
+    auto find = [](const Value &n, const std::string &id, auto &&self) -> const Value * {
+        if (str_or(n.get("id"), "") == id) return &n;
+        if (const Value *its = n.get("items"))
+            for (auto &i : its->items)
+                if (const Value *f = self(i, id, self)) return f;
+        return nullptr;
+    };
+    auto text_in = [&](const std::string &id) {
+        for (auto &n : list)
+            if (const Value *f = find(n, id, find)) return str_or(f->get("text"), "");
+        return std::string();
+    };
+    auto first_sentence = [](std::string t) {
+        const size_t dot = t.find(". ");
+        return dot == std::string::npos ? t : t.substr(0, dot + 1);
+    };
+    // the server's name: from "ACCOUNT ON <server>"
+    std::string server = text_in("online:account_title");
+    if (server.compare(0, 11, "ACCOUNT ON ") == 0) server = server.substr(11);
+    else server.clear();
+
+    // the status strip
+    auto tile = [&](const std::string &key, const std::string &name, const std::string &value, std::string color) {
+        Value top = array();
+        if (!color.empty()) {
+            Value dot = Value::object();
+            dot.set("t", Value::text("dot"));
+            dot.set("id", Value::text(p + "rpcn_dot:" + key));
+            dot.set("color", Value::text(color));
+            top.items.push_back(packed(std::move(dot), "left"));
+        }
+        top.items.push_back(packed(label(p + "rpcn_tile_name:" + key, name, DIM, CARD, 8), "left"));
+        std::vector<Value> part;
+        part.push_back(box(p + "rpcn_tile_top:" + key, "h", std::move(top)));
+        const bool grey = color.empty() || color == DIM || color == "#6c6a70";
+        Value v = label(p + "rpcn_tile_value:" + key, value.empty() ? "-" : value, grey ? "#f2efe8" : color.c_str(), CARD,
+                        13);
+        v.set("bold", Value::boolean(true));
+        part.push_back(std::move(v));
+        return panel(p + "rpcn_tile:" + key, std::move(part));
+    };
+    auto dot_color = [&](const std::string &key) {
+        for (auto &n : list)
+            if (const Value *f = find(n, "online:dot:" + key, find)) return str_or(f->get("color"), "");
+        return std::string();
+    };
+    std::vector<Value> strip;
+    strip.push_back(tile("dns", "DNS", text_in("online:status:dns"), dot_color("dns")));
+    strip.push_back(tile("account", "ACCOUNT", text_in("online:status:account"), dot_color("account")));
+    strip.push_back(tile("server", "SERVER", server.empty() ? "RPCN" : server, ""));
+
+    // the cards: which one an item belongs to, by its id
+    enum Card { CONNECTION, ACCOUNT, FRIENDS, RECENT, NONE };
+    auto card_of = [](std::string id) -> Card {
+        if (id.compare(0, 7, "online:") == 0) id = id.substr(7);
+        if (id.compare(0, 4, "row:") == 0) id = id.substr(4);
+        if (id.compare(0, 6, "field:") == 0) id = id.substr(6);
+        auto starts = [&](const char *s) { return id.compare(0, std::strlen(s), s) == 0; };
+        if (starts("dns") || starts("server") || id == "sep_server") return CONNECTION;
+        if (starts("recent") || id == "sep_recent") return RECENT;
+        if (starts("friend") || starts("add") || id == "sep_friends") return FRIENDS;
+        if (starts("account") || starts("login") || starts("create") || starts("new_") || id == "user" ||
+            id == "pass" || id == "token" || id == "save" || id == "connect" || id == "resend" || id == "form_cancel")
+            return ACCOUNT;
+        return NONE;
+    };
+    // the library's titles the headings replace, and its status block (now the strip)
+    auto dropped = [](const std::string &id) {
+        static const char *const ids[] = {"online:banner", "online:server_title", "online:account_title",
+                                           "online:friends_title", "online:recent_title", "online:login_title",
+                                           "online:add_title", "online:sep_server", "online:sep_friends",
+                                           "online:sep_recent"};
+        for (auto *d : ids)
+            if (id == d) return true;
+        return false;
+    };
+    // a box that only groups items under a title (the sign-in box, the add-friend box): its items without the title
+    auto unwrap = [&](const Value &n, std::vector<Value> &out) {
+        const std::string id = str_or(n.get("id"), "");
+        if ((id == "online:login_box" || id == "online:add_box") && n.get("items")) {
+            for (auto &i : n.get("items")->items)
+                if (!dropped(str_or(i.get("id"), ""))) out.push_back(short_hint(i));
+            return;
+        }
+        out.push_back(short_hint(n));
+    };
+    std::vector<Value> body[4];
+    Card at = CONNECTION;
+    for (auto &n : list) {
+        const std::string id = str_or(n.get("id"), "");
+        const Card c = card_of(id);
+        if (c != NONE) at = c;
+        if (dropped(id) || str_or(n.get("t"), "") == "sep") continue;
+        unwrap(n, body[at]);
+    }
+    std::string sign_in = text_in("online:login_title");   // "SIGN IN WITH YOUR RPCN ACCOUNT" -> a sentence
+    for (size_t k = 0; k < sign_in.size(); ++k)
+        sign_in[k] = k == 0 ? sign_in[k] : (char)std::tolower((unsigned char)sign_in[k]);
+    if (size_t r = sign_in.find("rpcn"); r != std::string::npos) sign_in.replace(r, 4, "RPCN");
+    struct Head { const char *key, *title; std::string sub; };
+    const Head heads[4] = {
+        {"connection", "Connection", first_sentence(text_in("online:where"))},
+        {"account", "Account", sign_in.empty() ? (server.empty() ? "" : "On " + server + ".") : sign_in + "."},
+        {"friends", "Friends", "Add friends by their RPCN name; they show here when you are signed in."},
+        {"recent", "Recently played", "The players you met in your last matches."},
+    };
+    std::vector<Value> cards;
+    // OVERVIEW's column: the friends first, then a quick way to change the account or the server
+    const std::array<int, 4> wide_order{0, 1, 2, 3}, narrow_order{2, 3, 1, 0};
+    for (int k : narrow ? narrow_order : wide_order) {
+        if (body[k].empty()) continue;
+        std::vector<Value> part;
+        part.push_back(heading(p + "rpcn_head:" + heads[k].key, heads[k].title, 13));
+        if (!heads[k].sub.empty())
+            part.push_back(label(p + "rpcn_sub:" + heads[k].key, heads[k].sub, MUTED, CARD, 9));
+        part.push_back(gap(4));
+        for (auto &i : body[k]) part.push_back(std::move(i));
+        cards.push_back(panel(p + "rpcn_card:" + heads[k].key, std::move(part)));
+    }
+
+    std::vector<Value> out;
+    if (narrow) {   // the imports line above already shows the DNS; no room for the strip
+        for (auto &c : cards) out.push_back(std::move(c));
+    } else {
+        // Connection | Account, then Friends | Recently played (a lone card spans the row)
+        out.push_back(grid(p + "rpcn_strip", std::move(strip), {1.0, 1.0, 1.0}));
+        if (const std::string intro = first_sentence(text_in("online:intro")); !intro.empty())
+            out.push_back(label(p + "rpcn_intro", intro, DIM, CARD, 9));
+        std::vector<Value> row;
+        for (auto &c : cards) {
+            row.push_back(std::move(c));
+            if (row.size() == 2) {
+                out.push_back(grid(p + "rpcn_row:" + std::to_string(out.size()), std::move(row), {1.0, 1.0}));
+                row.clear();
+            }
+        }
+        for (auto &c : row) out.push_back(std::move(c));
+    }
+    return out;
+}
+
 Value mp_layout(const State &state, const std::string &p, const std::string &game, Value wizard,
                 std::vector<std::pair<std::string, std::vector<Value>>> settings, Value crossplay) {
     const bool done = config_set(state, "mp_setup") == "done";
@@ -2406,27 +2564,8 @@ Value mp_layout(const State &state, const std::string &p, const std::string &gam
             for (auto &i : its->items) steps.push_back(i);
     add("setup", game + " setup steps", std::move(steps), done);
     if (state.online_page.kind == Value::Array)
-        for (auto &sec : state.online_page.items) {
-            // the online library's list, split at its dividers into cards side by side (connection and server |
-            // the account), descriptions cut to one line
-            std::vector<Value> cards, part;
-            int n = 0;
-            auto flush = [&] {
-                if (part.empty()) return;
-                cards.push_back(panel(p + "online_card:" + std::to_string(n++), std::move(part)));
-                part.clear();
-            };
-            if (const Value *its = sec.get("items"))
-                for (auto &i : its->items) {
-                    if (str_or(i.get("t"), "") == "sep") { flush(); continue; }
-                    part.push_back(short_hint(i));
-                }
-            flush();
-            std::vector<Value> items;
-            if (cards.size() > 1) items.push_back(grid(p + "online_cards", std::move(cards), {1.0, 1.0}));
-            else for (auto &c : cards) items.push_back(std::move(c));
-            add("online", str_or(sec.get("title"), "RPCN online play"), std::move(items), false);
-        }
+        for (auto &sec : state.online_page.items)
+            add("online", str_or(sec.get("title"), "RPCN online play"), rpcn_dashboard(p, sec, false), false);
     // the settings and crossplay together in one compact box: plain rows with one-line descriptions, a small heading
     // per part
     std::vector<Value> more;
@@ -2879,8 +3018,7 @@ Value page_overview(const State &state) {
                 const std::string t = str_or(sec.get("title"), "");
                 if (!t.empty()) mp.push_back(label(p + "online_head:" + t, t == "RPCN online play" ? "ACCOUNT AND FRIENDS" : t,
                                                    MUTED, CARD, 8));
-                if (const Value *its = sec.get("items"))
-                    for (auto &i : its->items) mp.push_back(short_hint(i));
+                for (auto &v : rpcn_dashboard(p, sec, true)) mp.push_back(std::move(v));
             }
         } else {
             mp.push_back(label(p + "no_online", "Account and friends come with Uncharted 3's multiplayer import.", DIM, CARD, 9));
