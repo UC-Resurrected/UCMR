@@ -7,6 +7,10 @@
 // that prints the message into our log, then runs the game's function as before. The text is put together here
 // (strings and integers; floating-point values shown as '?'), never by handing the game's format to printf; each
 // different message is printed at most three times, and at most 2000 lines in all. Found by its bytes.
+//
+// The same goes for the sound effects an animation asks for that the effect limiter turns down. The game has a message
+// for them ("EFF: <sound> '<object>' filtered out due to EFF limiting.") that only a debug switch prints, through the
+// system printf; that one message is now always printed, through the same function as the others.
 #include "u3fix.h"
 #include "u3fix_hook.h"
 
@@ -16,43 +20,27 @@
 #include <initializer_list>
 #include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
 namespace u3fix {
 
 namespace {
-
-bool readable(const char *p) {
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION info;
-    if (!p || !VirtualQuery(p, &info, sizeof info) || info.State != MEM_COMMIT) return false;
-    return !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD));
-#else
-    return p != nullptr;
-#endif
-}
-
-// a short copy of a guest string (stops at 120 characters or the end of its memory page)
-std::string text_of(const char *p) {
-    if (!readable(p)) return "(?)";
-    std::string s;
-    const uintptr_t page_end = (reinterpret_cast<uintptr_t>(p) | 0xfff) + 1;
-    for (; s.size() < 120 && reinterpret_cast<uintptr_t>(p) < page_end && *p; p++) s += *p;
-    return s;
-}
 
 constexpr unsigned kSeen = 4096;
 std::atomic<uint64_t> g_seen[kSeen];   // hash of each message printed, and how often (low 2 bits)
 std::atomic<unsigned> g_lines{0};
 
+std::string text_of(const char *p) {
+    char t[121];
+    guest_text(p, t, 120);
+    return t;
+}
+
 __attribute__((sysv_abi)) void sound_error(const char *format, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
-    if (!readable(format) || g_lines.load() > 2000) return;
+    if (!format || g_lines.load() > 2000) return;
     const uint64_t args[5] = {a, b, c, d, e};
     unsigned next = 0;
     std::string out;
     const std::string f = text_of(format);
+    if (f == "(?)") return;
     for (size_t i = 0; i < f.size(); i++) {
         if (f[i] != '%') { out += f[i]; continue; }
         size_t j = i + 1;
@@ -122,6 +110,38 @@ bool route(unsigned char *image, uint64_t size, uint64_t at) {
     return finish_stub(stub) && jump_to(image, at, kPrologue, stub);
 }
 
+// the effect limiter's "filtered out" branch: lea rax,[debug switch]; cmp byte [rax],0; je (skip the message)
+constexpr unsigned char kEffSwitch[] = {0x48, 0x8d, 0x05, 0xa4, 0x93, 0x25, 0x01, 0x80, 0x38, 0x00, 0x0f, 0x84, 0xdf,
+                                        0x00, 0x00, 0x00};
+// lea rdi,[format]; xor r14d,r14d; lea rsi,[rbp-0xb0]; xor eax,eax; mov rdx,r15; call printf
+constexpr unsigned char kEffPrint[] = {0x48, 0x8d, 0x3d, 0x4d, 0xec, 0xef, 0x00, 0x45, 0x31, 0xf6, 0x48, 0x8d, 0xb5,
+                                       0x50, 0xff, 0xff, 0xff, 0x31, 0xc0, 0x4c, 0x89, 0xfa, 0xe8};
+constexpr uint64_t kEffPrintAfterSwitch = 0xd2;   // the print's first byte, from the switch test's first byte
+
+// the "filtered out" message always printed, through sound_error: the switch test's je becomes nops and the call goes
+// to a stub that jumps to sound_error (the call is already a SysV call with the format and two strings)
+bool route_eff_message(unsigned char *image, uint64_t size) {
+    const uint64_t sw = find_unique(image, size, kEffSwitch, sizeof kEffSwitch);
+    const uint64_t pr = find_unique(image, size, kEffPrint, sizeof kEffPrint);
+    if (sw == kNotFound || pr == kNotFound || pr != sw + kEffPrintAfterSwitch) return false;
+    unsigned char *stub = stub_page_near(image, size);
+    if (!stub) return false;
+    stub[0] = 0x48;   // mov rax, sound_error; jmp rax
+    stub[1] = 0xb8;
+    const uint64_t handler = reinterpret_cast<uint64_t>(&sound_error);
+    std::memcpy(stub + 2, &handler, 8);
+    stub[10] = 0xff;
+    stub[11] = 0xe0;
+    const uint64_t call = pr + sizeof kEffPrint - 1;
+    const int64_t delta = static_cast<int64_t>(reinterpret_cast<uintptr_t>(stub)) -
+                          static_cast<int64_t>(reinterpret_cast<uintptr_t>(image + call + 5));
+    if (delta < INT32_MIN || delta > INT32_MAX || !finish_stub(stub)) return false;
+    const int32_t rel = static_cast<int32_t>(delta);
+    std::memcpy(image + call + 1, &rel, 4);
+    std::memset(image + sw + 10, 0x90, 6);
+    return true;
+}
+
 }  // namespace
 
 // The sound system has two such printers with the same entry (0x210ae0 with 1069 callers, 0x210be0 with 25): both
@@ -135,8 +155,10 @@ bool install_sound_errors_log(unsigned char *image, uint64_t size) {
     unsigned routed = 0;
     for (unsigned i = 0; i < found; i++) routed += route(image, size, sites[i]) ? 1 : 0;
     if (!routed) return false;
-    std::printf("Uncharted 3: sound system error messages go to the log (%u printers, %#llx%s)\n", routed,
-                static_cast<unsigned long long>(sites[0]), found > 1 ? " and the next" : "");
+    const bool eff = route_eff_message(image, size);
+    std::printf("Uncharted 3: sound system error messages go to the log (%u printers, %#llx%s%s)\n", routed,
+                static_cast<unsigned long long>(sites[0]), found > 1 ? " and the next" : "",
+                eff ? "; effect limiter drops too" : "");
     std::fflush(stdout);
     return true;
 }
