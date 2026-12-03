@@ -89,6 +89,8 @@ bool install_hudnet_text_canvas(unsigned char *image, uint64_t size);
 // the multiplayer HUD's centred messages keep their colour while they fade (co-op "Checkpoint" light grey, not cyan),
 // as on PS3 (hudnet_fade_colour.cpp)
 bool install_hudnet_fade_colour(unsigned char *image, uint64_t size);
+// the sound system's error messages ("Unable to locate sound reference ...") go to the log (sound_errors_log.cpp)
+bool install_sound_errors_log(unsigned char *image, uint64_t size);
 // in splitscreen the second local player's pad feeds the game's pad port 1 (split_pad.cpp, issue 31)
 bool install_split_pad(unsigned char *image, uint64_t size);
 // diagnostic: each step of a weapon pickup in a net game printed into the log (pickup_log.cpp)
