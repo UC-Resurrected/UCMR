@@ -215,6 +215,11 @@ std::set<std::string> left_out_levels(const std::string &project) {
         }
         if (!cur.empty()) r.insert(cur);
     }
+    // a level's in-game part (<name>-ingame12) is loaded with it and never named in the map list: without it the level
+    // is missing too (Lab map 35: its main level is built empty, its -ingame12 part comes from lab-trench-v1-7)
+    const std::string ig = "-ingame12";
+    for (const std::string &n : std::set<std::string>(r))
+        if (n.size() > ig.size() && n.compare(n.size() - ig.size(), ig.size(), ig) == 0) r.insert(n.substr(0, n.size() - ig.size()));
     return r;
 }
 
