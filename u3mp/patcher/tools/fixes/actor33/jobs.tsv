@@ -956,9 +956,9 @@ overlay-r3	mp-hero-cutter-torso-w-scarf.pak	ca291ab44fe99a93e64c4cc1c2b819f310b5
 overlay-r3	mp-hero-fat-hair.pak	ad88a6b4d8c276e573ffb6506896f8a47b0208d11c13420a47d8c1ee08e0468c	identical	am	f525859	newest	mp-hero-french-hair	retail-mats	256	{}	-
 overlay-r3	mp-hero-fat-talbot-torso.pak	dd9fc072a7e5f2c704a68218e1efa78f91a330541347bb018a4b5147f3452d83	identical	am	f525859	newest	mp-hero-schafer-torso	tint	256	{}	-
 overlay-r3	mp-hero-flynn-coop.pak	c7e5f35e9266cceb10aac3fe3feab53681ee93f3d6a949d1b37ed11a5c229f38	identical	am	f525859	newest	hero-london	tint	128	{}	-
-overlay-r3	mp-hero-french-hair-coop.pak	6ce57f7a91def48059ddb9d797201a58ebb9a2603dedde1b12acf8ec9cfe57bc	identical	rename	f525859	-	hero-french-head	rename	0	{}	cb3fix
-overlay-r3	mp-hero-french-torso-coop.pak	bf8a4ce231b8f5c72b1e4bae205227884147e1a62b0a5ab836dae0ad828a78dc	identical	rename	f525859	-	hero-french	rename	0	{}	cb3fix
-overlay-r3	mp-hero-french-legs-coop.pak	b681b005009a666acb990273cf31d3dbc75d411df790ffe4360c7eecf91b962e	identical	rename	f525859	-	hero-french-ring	rename	0	{}	cb3fix
+overlay-r3	mp-hero-french-hair-coop.pak	2e425316d33ef43489f43650aa7db9ecb48ff36b7657e07cc87cf50415bbaf98	identical	rename	f525859	-	mp-hero-french-hair	rename	0	{}	cb3fix
+overlay-r3	mp-hero-french-torso-coop.pak	a099af8fd6ed474f706a2e549bc4d91654e8d242beb2197abd9bef11a8e9b3b2	identical	rename	f525859	-	mp-hero-french-torso	rename	0	{}	cb3fix
+overlay-r3	mp-hero-french-legs-coop.pak	5d078517f12b8fcf75da014f085e00409f43d46f0190c647741a057d7a33ad2e	identical	rename	f525859	-	mp-hero-french-legs	rename	0	{}	cb3fix
 overlay-r3	coop-syr-alou-heli.pak	f972a4b955fe1374c8fd78973e7b883ceefaa988c0552598ade6cd819bacf276	identical	ps3values	f525859	disc	coop-syr-alou-heli	ps3values	0	{}	
 overlay-r3	alouhette-helicopter-pirate-crash.pak	6d3c7cdcc0400d211273fc2cc84adeea368a5aa9a2073a1978c8befa0a5f0ad1	identical	ps3values	f525859	disc	alouhette-helicopter-pirate-crash	ps3values	0	{}	
 overlay-r3	mp-hero-guerro-torso.pak	b69521aadc485b14d763e9dcfe7d795bfb8c3ac2ea31b89b787b438a632f202e	identical	am	f525859	newest	mp-hero-french-torso	retail-mats	256	{}	-
