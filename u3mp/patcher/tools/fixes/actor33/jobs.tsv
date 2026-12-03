@@ -959,6 +959,8 @@ overlay-r3	mp-hero-flynn-coop.pak	c7e5f35e9266cceb10aac3fe3feab53681ee93f3d6a949
 overlay-r3	mp-hero-french-hair-coop.pak	6ce57f7a91def48059ddb9d797201a58ebb9a2603dedde1b12acf8ec9cfe57bc	identical	rename	f525859	-	hero-french-head	rename	0	{}	cb3fix
 overlay-r3	mp-hero-french-torso-coop.pak	bf8a4ce231b8f5c72b1e4bae205227884147e1a62b0a5ab836dae0ad828a78dc	identical	rename	f525859	-	hero-french	rename	0	{}	cb3fix
 overlay-r3	mp-hero-french-legs-coop.pak	b681b005009a666acb990273cf31d3dbc75d411df790ffe4360c7eecf91b962e	identical	rename	f525859	-	hero-french-ring	rename	0	{}	cb3fix
+overlay-r3	coop-syr-alou-heli.pak	f972a4b955fe1374c8fd78973e7b883ceefaa988c0552598ade6cd819bacf276	identical	ps3values	f525859	disc	coop-syr-alou-heli	ps3values	0	{}	
+overlay-r3	alouhette-helicopter-pirate-crash.pak	6d3c7cdcc0400d211273fc2cc84adeea368a5aa9a2073a1978c8befa0a5f0ad1	identical	ps3values	f525859	disc	alouhette-helicopter-pirate-crash	ps3values	0	{}	
 overlay-r3	mp-hero-guerro-torso.pak	b69521aadc485b14d763e9dcfe7d795bfb8c3ac2ea31b89b787b438a632f202e	identical	am	f525859	newest	mp-hero-french-torso	retail-mats	256	{}	-
 overlay-r3	mp-hero-lazarevic-coop.pak	bf110af4ece8067b554d89755a8925c41882755de0222c50645f2fee9a5eb5de	identical	am	f525859	newest	mp-hero-lazarevic-torso	retail-mats	256	{}	-
 overlay-r3	mp-hero-make-believe-torso.pak	51e89732575cc849ee69cc9eb9e24a2cc43d80123ec12a85b2569337743667a6	identical	am	f525859	newest	mp-hero-french-torso	retail-mats	256	{}	-
