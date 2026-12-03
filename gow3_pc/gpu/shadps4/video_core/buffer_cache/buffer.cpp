@@ -135,8 +135,8 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
         VkBuffer unsafe_buffer{};
         VkResult result = vmaCreateBuffer(allocator, &buffer_ci_unsafe, &alloc_ci, &unsafe_buffer,
                                           &allocation, out_alloc_info);
-        ASSERT_MSG(result == VK_SUCCESS, "Failed allocating buffer with error {}",
-                   vk::to_string(vk::Result{result}));
+        ASSERT_MSG(result == VK_SUCCESS, "Failed allocating buffer '{}' ({:#x} bytes, memory {}) with error {}",
+                   name, u64(buffer_ci.size), BufferTypeName(mem_type), vk::to_string(vk::Result{result}));
         buffer = vk::Buffer{unsafe_buffer};
         VmaAllocationInfo placed{};
         vmaGetAllocationInfo(allocator, allocation, &placed);

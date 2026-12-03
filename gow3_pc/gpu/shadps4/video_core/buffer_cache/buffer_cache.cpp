@@ -3930,6 +3930,9 @@ void BufferCache::RemapMergedArena(const Buffer*& buffer, u64& offset) const {
 }
 
 void BufferCache::RemapMergedArena(vk::Buffer& handle, u64& offset) const {
+    if (!handle) {
+        return; // a null descriptor (an arena already freed has a null handle too)
+    }
     for (const auto& [arena, into] : retired_arenas) {
         if (into && arena->Handle() == handle) {
             const Buffer* buffer = arena;
