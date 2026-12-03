@@ -3,56 +3,63 @@
 // Two co-op Monastery problems need to know which animations the level's scripts start: the church windows that the
 // shield enemies break play their glass sound from the first frame of their 'shatter animation (no sound on PC), and in
 // the final cutscene the wounded Drake is to play 'mon-courtyard-finale-npc beside the helicopter (he stays behind on
-// PC). Today only a failed call leaves a line ("animate FAILED ..."). The script functions that start an animation on an
-// object share one routine; right after it has read its object and animation arguments, a stub prints them: the
-// function's name id, the object's name and the animation's name id, with the time. Each (object, animation, function)
-// is printed at most twice, and at most 6000 lines in all. Nothing else changes. Found by its bytes.
+// PC). Today only a failed call leaves a line ("animate FAILED ..."). The script functions animate and wait-animate
+// share one routine; right after it has read its object and animation arguments, a stub prints them: the function, the
+// object's name and the animation's name id, with the time. A call is printed when its object's animation (or function)
+// differs from the last one printed for that object, so a state that repeats one animation prints it once while a
+// change, such as the finale taking over, always shows; at most 20000 lines in all. Nothing else changes. Found by its
+// bytes.
 #include "u3fix.h"
 #include "u3fix_hook.h"
 
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <mutex>
 
 namespace u3fix {
 
 namespace {
 
-constexpr unsigned kSeen = 8192;
-std::atomic<uint64_t> g_seen[kSeen];   // hash of each (object, animation, function) printed, and how often (low bits)
-std::atomic<unsigned> g_lines{0};
+constexpr unsigned kObjects = 4096;
+struct Last {
+    uint64_t object;   // hash of the object's name (0: free)
+    uint64_t call;     // animation and function last printed for it
+};
+Last g_last[kObjects];
+unsigned g_lines = 0;
+std::mutex g_lock;
 const auto g_start = std::chrono::steady_clock::now();
 
 __attribute__((sysv_abi)) void animate_called(const char *object, uint32_t anim, uint32_t function) {
-    if (g_lines.load() > 6000) return;
     char name[81];
     guest_text(object, name, 80);
     uint64_t h = 1469598103934665603ull;
     for (const char *c = name; *c; c++) h = (h ^ static_cast<unsigned char>(*c)) * 1099511628211ull;
-    h = ((h ^ anim) * 1099511628211ull ^ function) * 1099511628211ull;
-    h &= ~3ull;
-    if (!h) h = 4;
-    for (unsigned k = 0; k < 16; k++) {   // find or claim its slot, count it, print the first two
-        std::atomic<uint64_t> &slot = g_seen[((h >> 2) + k) % kSeen];
-        uint64_t seen = slot.load();
-        if (seen == 0 && slot.compare_exchange_strong(seen, h)) seen = h;
-        if ((seen & ~3ull) != h) continue;
-        if ((seen & 3) >= 2) return;
-        slot.fetch_add(1);
-        break;
+    if (!h) h = 1;
+    const uint64_t call = uint64_t(anim) << 32 | function;
+    {
+        std::lock_guard<std::mutex> hold(g_lock);
+        if (g_lines >= 20000) return;
+        for (unsigned k = 0; k < kObjects; k++) {   // the object's entry (or a free one): print only a change
+            Last &e = g_last[(h + k) % kObjects];
+            if (e.object && e.object != h) continue;
+            if (e.object == h && e.call == call) return;
+            e = {h, call};
+            break;
+        }
+        ++g_lines;
     }
-    ++g_lines;
     const long long ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - g_start).count();
-    std::printf("Uncharted 3 animate: t %lld.%03lld function #%08x object '%s' anim #%08x\n", ms / 1000, ms % 1000,
-                function, name, anim);
+    std::printf("Uncharted 3 animate: t %lld.%03lld %s object '%s' anim #%08x\n", ms / 1000, ms % 1000,
+                function == 0 ? "animate" : function == 1 ? "wait-animate" : "(other)", name, anim);
     std::fflush(stdout);
 }
 
 // test rbx,rbx; lea rax,[rbx+8]; lea rcx,["<null>"]; cmovne rcx,rax; mov [rbp-0x1d8],rcx
-// (rbx: the object or null; rcx: its name; r15d: the animation's name id; r14d: the script function's name id)
+// (rbx: the object or null; rcx: its name; r15d: the animation's name id; r14d: 0 animate, 1 wait-animate)
 constexpr unsigned char kSite[] = {0x48, 0x85, 0xdb, 0x48, 0x8d, 0x43, 0x08, 0x48, 0x8d, 0x0d, 0x00, 0x33, 0x4f,
                                    0x00, 0x48, 0x0f, 0x45, 0xc8, 0x48, 0x89, 0x8d, 0x28, 0xfe, 0xff, 0xff};
 constexpr unsigned kStore = 0x12;   // mov [rbp-0x1d8],rcx: 7 bytes, moved into the stub (no rip-relative operand)
@@ -81,7 +88,7 @@ bool install_animate_log(unsigned char *image, uint64_t size) {
     for (unsigned x = 0; x < 16; x++) xmm(0x7f, x);
     put({0x48, 0x89, 0xcf});   // mov rdi,rcx (the object's name)
     put({0x44, 0x89, 0xfe});   // mov esi,r15d (the animation)
-    put({0x44, 0x89, 0xf2});   // mov edx,r14d (the script function)
+    put({0x44, 0x89, 0xf2});   // mov edx,r14d (animate or wait-animate)
     put({0x48, 0xb8});         // mov rax, handler
     const uint64_t handler = reinterpret_cast<uint64_t>(&animate_called);
     std::memcpy(stub + n, &handler, 8);
