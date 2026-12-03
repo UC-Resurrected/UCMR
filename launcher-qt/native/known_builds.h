@@ -22,7 +22,8 @@ inline constexpr Ps4Build PS4[] = {
 
 // the decrypted PS3 EBOOT.elf of the version the multiplayer import reads (RPCS3's Decrypt PS3 Binaries)
 inline constexpr uint64_t U3_PS3_119_ELF = 18778872;   // Uncharted 3 1.19
-inline constexpr uint64_t U2_PS3_110_ELF = 14812320;   // Uncharted 2 1.10 (Game of the Year)
+inline constexpr uint64_t U2_PS3_110_ELF = 14812320;   // Uncharted 2 1.10 (Game of the Year, NPUA80698)
+inline constexpr uint64_t U2_PS3_109_ELF = 14812288;   // Uncharted 2 1.09 (the disc release's update, BCES00757)
 
 // the size of a file, 0 when it is not there
 inline uint64_t bytes_of(const std::filesystem::path &p) {
