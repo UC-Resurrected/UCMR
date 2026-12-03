@@ -86,6 +86,9 @@ bool install_improved_tonemap_curve(unsigned char *image, uint64_t size);
 bool exposure_filter_at_least_one(unsigned char *image, uint64_t size);
 // names and point popups above players use the HUD's 1280x720 canvas, as on PS3 (hudnet_text_canvas.cpp, issue 64)
 bool install_hudnet_text_canvas(unsigned char *image, uint64_t size);
+// the multiplayer HUD's centred messages keep their colour while they fade (co-op "Checkpoint" light grey, not cyan),
+// as on PS3 (hudnet_fade_colour.cpp)
+bool install_hudnet_fade_colour(unsigned char *image, uint64_t size);
 // in splitscreen the second local player's pad feeds the game's pad port 1 (split_pad.cpp, issue 31)
 bool install_split_pad(unsigned char *image, uint64_t size);
 // diagnostic: each step of a weapon pickup in a net game printed into the log (pickup_log.cpp)
