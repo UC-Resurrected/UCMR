@@ -44,6 +44,9 @@ int host_linux_fold_case(char *path, size_t fixed_length);
 /* macOS (host_macos.cpp): makes a heap in [8 GiB, 32 GiB) the default malloc zone, so host objects handed to the guest
  * fit its 40-bit pointers as on Linux and Windows. 1 when it is in place. Called first thing in main. */
 int host_macos_low_heap(void);
+/* (host_macos.cpp) how many frees that heap passed on to the zone that owns the block (memory the system's zones gave
+ * out before the heap became the default zone) */
+uint64_t host_macos_foreign_frees(void);
 /* (runtime_memory.cpp) the first mapping that overlaps [lo, hi), as "0x...-0x... (tag N)" in text, or "nothing found"; for
  * the messages when a range the runtime reserves is taken already (under Rosetta 2 something sits in both). */
 void host_macos_first_mapping(uintptr_t lo, uintptr_t hi, char *text, size_t size);

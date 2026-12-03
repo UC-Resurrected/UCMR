@@ -147,6 +147,19 @@ static uint64_t align_up(uint64_t n, uint64_t a) { return (n+a-1) & ~(a-1); }
 /* The lowest guest address the free-range search hands out: USER_MIN, or above a system range that starts there
  * (macOS on Apple silicon, runtime_memory_reserve) */
 static uintptr_t user_floor=USER_MIN;
+/* GOW3_USER_FLOOR=0x7000000000 (a test of the Apple silicon layout on any system): the guest's memory, and the games'
+ * memory areas, from that address up. A multiple of 4 GiB in (USER_MIN, 0xf000000000); anything else is ignored. */
+static void user_floor_override(void) {
+    static int done;
+    if (done) return;
+    done=1;
+    const char *e=getenv("GOW3_USER_FLOOR");
+    if (!e || !*e) return;
+    const unsigned long long v=strtoull(e,NULL,0);
+    if (v<=USER_MIN || v>=UINT64_C(0xf000000000) || v%UINT64_C(0x100000000)) return;
+    if (v>user_floor) user_floor=(uintptr_t)v;
+    fprintf(stderr,"Runtime: GOW3_USER_FLOOR: guest memory goes from 0x%llx up\n",v);
+}
 static int host_prot(int prot) {
     /* GPU read/write bits (0x10/0x20) need host access for the future GPU backend. */
     return ((prot & 0x11) ? PROT_READ : 0) | ((prot & 0x22) ? PROT_WRITE|PROT_READ : 0) | ((prot & 4) ? PROT_EXEC|PROT_READ : 0);
@@ -190,6 +203,7 @@ static void region_erase(size_t at, size_t n) {
 }
 /* The guest range is reserved before anything else can be placed there (runtime_start). */
 void runtime_memory_reserve(void) {
+    user_floor_override();
     if (region_count) return;
     if (!VirtualAlloc2(NULL,(void *)USER_MIN,USER_MAX-USER_MIN,MEM_RESERVE|MEM_RESERVE_PLACEHOLDER,PAGE_NOACCESS,NULL,0))
         win_fail("reserving the PS4 address range (link with --disable-high-entropy-va)",USER_MIN,USER_MAX-USER_MIN);
@@ -460,6 +474,7 @@ void runtime_memory_reserve(void) {
     static int done;
     if (done) return;
     done=1;
+    user_floor_override();
     void *p=mmap((void *)USER_MIN,USER_MAX-USER_MIN,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
     if (p==(void *)USER_MIN) return;
     if (p!=MAP_FAILED) munmap(p,USER_MAX-USER_MIN);
@@ -507,7 +522,7 @@ static int pool(void) {
     backing_base=(unsigned char *)view;
     return 0;
 }
-void runtime_memory_reserve(void) {}
+void runtime_memory_reserve(void) { user_floor_override(); }
 int runtime_memory_wait_carve(uintptr_t address) { (void)address; return 0; } /* mmap replaces in place */
 static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, uint64_t phys) {
     void *mapped = !reserved
@@ -1294,6 +1309,7 @@ void runtime_memory_report(void) {
  * (user_floor above USER_MIN), the global starts at user_floor instead, so every area lies above that range (still
  * below 1 TiB, as the game's 40-bit pointers need). */
 int runtime_memory_fit_areas(unsigned char *image, uint64_t size) {
+    user_floor_override();
     if (user_floor==USER_MIN || !image) return 0;
     static const unsigned char code[]={0x4c,0x8b,0x25,0,0,0,0,              /* mov r12, [rip+global] */
                                        0x49,0x8d,0x84,0x24,0,0,0,0x10,      /* lea rax, [r12+0x10000000] */

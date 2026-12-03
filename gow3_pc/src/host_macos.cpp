@@ -23,6 +23,7 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 
 #include <mach-o/dyld.h>   // _NSGetExecutablePath
 #include <malloc/malloc.h>
@@ -222,6 +223,7 @@ void release(void *p) {
     if (!p) return;
     p = real_block(p);
     Header *h = header_of(p);
+    if (h->magic != magic) return;   // not a live block of ours (freed twice, or not ours): left alone
     if (h->kind == kind_large) {
         const uintptr_t start = reinterpret_cast<uintptr_t>(h);
         const size_t bytes = h->value;
@@ -264,12 +266,14 @@ void *z_valloc(malloc_zone_t *, size_t size) { return allocate_aligned(vm_page_s
 // A block another zone gave out goes back to that zone: as the default zone this one is also handed the frees (and
 // sized frees) of memory the system's zones gave out before it was installed (Cocoa and CoreFoundation, Apple
 // silicon 2026-12-03: such a block read as ours took a lock at a wrong address)
+std::atomic<uint64_t> foreign_frees{0};   // reported once by the runtime (host_macos_foreign_frees)
 void give_back(malloc_zone_t *z, void *p) {
     if (!p) return;
     if (ours(p)) {
         release(p);
         return;
     }
+    foreign_frees.fetch_add(1, std::memory_order_relaxed);
     malloc_zone_t *other = malloc_zone_from_ptr(p);
     if (other && other != z) malloc_zone_free(other, p);
 }
@@ -430,3 +434,5 @@ extern "C" void host_macos_rosetta_avx(char **argv) {
     std::fprintf(stderr, "Runtime: could not start again with ROSETTA_ADVERTISE_AVX=1 (errno %d)\n", errno);
 }
 
+
+extern "C" uint64_t host_macos_foreign_frees(void) { return foreign_frees.load(std::memory_order_relaxed); }

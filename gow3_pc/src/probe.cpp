@@ -1471,6 +1471,10 @@ static int probe_main(int argc, char **argv) {
     install_u1_physics(segments, ns);
     install_u3_anim_guard(segments, ns, size);
     runtime_memory_fit_areas(image, size);   /* Apple silicon: the games' memory areas above the GPU's range */
+#ifdef __APPLE__
+    printf("Runtime: low heap: %llu frees of other zones' blocks passed on so far\n",
+           (unsigned long long)host_macos_foreign_frees());
+#endif
     u3fix_install(image, size);   /* src/u3fix (C++): Uncharted 3 fixes found by their bytes */
     debug_menus_install(image, size);   /* src/debug_menus.cpp (C++): U1/U2/U3 debug mode menu combos */
     sid_names_install(image, size);   /* src/sid_names.cpp (C++): U1/U2/U3 names for ids from the game data files */
