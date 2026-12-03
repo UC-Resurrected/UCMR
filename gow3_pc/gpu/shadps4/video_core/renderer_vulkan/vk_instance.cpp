@@ -395,6 +395,19 @@ bool Instance::CreateDevice() {
     vk13_props = properties_chain.get<vk::PhysicalDeviceVulkan13Properties>();
     push_descriptor_props = properties_chain.get<vk::PhysicalDevicePushDescriptorPropertiesKHR>();
     LOG_INFO(Render_Vulkan, "Physical device subgroup size {}", vk11_props.subgroupSize);
+    // gow3 3 Dec 2026: push descriptor sets on MoltenVK take the stage's own Metal slots
+    // (FitsPushDescriptors); larger sets go through ordinary descriptor sets there.
+    if (vk12_props.driverID == vk::DriverId::eMoltenvk) {
+        push_slot_limit = 16;
+    }
+    if (const char* env = std::getenv("GOW3_PUSH_DESCRIPTOR_SLOTS"); env && env[0]) {
+        push_slot_limit = static_cast<u32>(std::strtoul(env, nullptr, 10));
+    }
+    if (push_slot_limit != ~0u) {
+        std::printf("GPU: push descriptor sets only with at most %u buffers and %u samplers per stage "
+                    "(larger sets: ordinary descriptor sets)\n",
+                    push_slot_limit, push_slot_limit);
+    }
 
     if (available_extensions.empty()) {
         LOG_CRITICAL(Render_Vulkan, "No extensions supported by device.");
