@@ -261,7 +261,19 @@ void *z_calloc(malloc_zone_t *, size_t count, size_t size) {
     return p;
 }
 void *z_valloc(malloc_zone_t *, size_t size) { return allocate_aligned(vm_page_size, size); }
-void z_free(malloc_zone_t *, void *p) { release(p); }
+// A block another zone gave out goes back to that zone: as the default zone this one is also handed the frees (and
+// sized frees) of memory the system's zones gave out before it was installed (Cocoa and CoreFoundation, Apple
+// silicon 2026-12-03: such a block read as ours took a lock at a wrong address)
+void give_back(malloc_zone_t *z, void *p) {
+    if (!p) return;
+    if (ours(p)) {
+        release(p);
+        return;
+    }
+    malloc_zone_t *other = malloc_zone_from_ptr(p);
+    if (other && other != z) malloc_zone_free(other, p);
+}
+void z_free(malloc_zone_t *z, void *p) { give_back(z, p); }
 void *z_realloc(malloc_zone_t *z, void *p, size_t size) {
     if (!p) return allocate(size);
     const size_t have = usable(p);
@@ -283,11 +295,11 @@ unsigned z_batch_malloc(malloc_zone_t *, size_t size, void **results, unsigned c
     while (n < count && (results[n] = allocate(size))) ++n;
     return n;
 }
-void z_batch_free(malloc_zone_t *, void **pointers, unsigned count) {
-    for (unsigned i = 0; i < count; ++i) release(pointers[i]);
+void z_batch_free(malloc_zone_t *z, void **pointers, unsigned count) {
+    for (unsigned i = 0; i < count; ++i) give_back(z, pointers[i]);
 }
 void *z_memalign(malloc_zone_t *, size_t alignment, size_t size) { return allocate_aligned(alignment, size); }
-void z_free_definite_size(malloc_zone_t *, void *p, size_t) { release(p); }
+void z_free_definite_size(malloc_zone_t *z, void *p, size_t) { give_back(z, p); }
 size_t z_pressure_relief(malloc_zone_t *, size_t) { return 0; }
 boolean_t z_claimed_address(malloc_zone_t *, void *p) { return ours(p); }
 
