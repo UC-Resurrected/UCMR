@@ -700,8 +700,15 @@ bool Instance::CreateDevice() {
     // queue whose family supports them. On Steam Deck (RADV) the graphics family does not, and
     // vkQueueBindSparse there was invalid (device lost). A family that does gets a queue of its
     // own; without one, the graphics queue is used as before.
+    // gow3 3 Dec 2026: GOW3_NO_SPARSE=1 makes the device without sparse binding, as MoltenVK on
+    // Apple silicon is: the buffer arenas then take the path for such drivers on any GPU (a test).
+    if (const char* env = std::getenv("GOW3_NO_SPARSE"); env && env[0] == '1') {
+        features.sparseBinding = false;
+        features.sparseResidencyBuffer = false;
+    }
     sparse_queue_family_index = queue_family_index;
-    if (!(family_properties[queue_family_index].queueFlags & vk::QueueFlagBits::eSparseBinding)) {
+    if (features.sparseBinding &&
+        !(family_properties[queue_family_index].queueFlags & vk::QueueFlagBits::eSparseBinding)) {
         for (u32 i = 0; i < family_properties.size(); ++i) {
             if (family_properties[i].queueCount &&
                 (family_properties[i].queueFlags & vk::QueueFlagBits::eSparseBinding)) {
@@ -716,6 +723,16 @@ bool Instance::CreateDevice() {
         }
         std::printf("GPU: sparse binds on queue family %u (the graphics family %u has none)\n",
                     sparse_queue_family_index, queue_family_index);
+    }
+    sparse_buffers =
+        features.sparseBinding && features.sparseResidencyBuffer &&
+        bool(family_properties[sparse_queue_family_index].queueFlags & vk::QueueFlagBits::eSparseBinding);
+    if (!sparse_buffers) {
+        std::printf("GPU: no sparse buffers (sparseBinding %d, sparseResidencyBuffer %d, queue family "
+                    "%d): buffer arenas are ordinary buffers\n",
+                    int(features.sparseBinding), int(features.sparseResidencyBuffer),
+                    int(bool(family_properties[sparse_queue_family_index].queueFlags &
+                             vk::QueueFlagBits::eSparseBinding)));
     }
 
     const auto vk11_features = feature_chain.get<vk::PhysicalDeviceVulkan11Features>();

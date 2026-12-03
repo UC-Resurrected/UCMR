@@ -111,6 +111,13 @@ public:
         return sparse_queue;
     }
 
+    /// gow3 3 Dec 2026: sparse buffers can be made and bound (sparseBinding, sparseResidencyBuffer
+    /// and a queue family with sparse binding). False on MoltenVK (Apple): the buffer arenas and
+    /// the page table are then ordinary buffers. GOW3_NO_SPARSE=1: false on any GPU (a test).
+    bool HasSparseBuffers() const {
+        return sparse_buffers;
+    }
+
     /// Array layers one image may have (Vulkan guarantees 256; 2048 on most GPUs).
     u32 GetMaxImageArrayLayers() const {
         return properties.limits.maxImageArrayLayers;
@@ -618,6 +625,7 @@ private:
     vk::Queue copy_queue;
     vk::Queue sparse_queue;
     u32 sparse_queue_family_index{0};
+    bool sparse_buffers{false};
     std::vector<vk::PhysicalDevice> physical_devices;
     std::vector<std::string> available_extensions;
     std::unordered_map<vk::Format, vk::FormatProperties3> format_properties;

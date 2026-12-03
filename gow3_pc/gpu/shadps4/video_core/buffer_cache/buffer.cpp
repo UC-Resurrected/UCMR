@@ -116,7 +116,7 @@ void UniqueBuffer::Destroy() {
 }
 
 void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
-                          VmaAllocationInfo* out_alloc_info) {
+                          VmaAllocationInfo* out_alloc_info, std::string_view name) {
     const bool with_bda = bool(buffer_ci.usage & vk::BufferUsageFlagBits::eShaderDeviceAddress);
     if (mem_type != MemoryType::Sparse) {
         const VmaAllocationCreateFlags bda_flag =
@@ -155,7 +155,9 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
             .buffer = buffer,
         };
         auto bda_result = device.getBufferAddress(bda_info);
-        ASSERT_MSG(bda_result != 0, "Failed to get buffer device address");
+        ASSERT_MSG(bda_result != 0,
+                   "Failed to get buffer device address: '{}', {:#x} bytes, memory {}, usage {:#x}",
+                   name, u64(buffer_ci.size), BufferTypeName(mem_type), u32(buffer_ci.usage));
         bda_addr = bda_result;
     }
 }
@@ -171,7 +173,13 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
         .sharingMode = vk::SharingMode::eExclusive,
     };
     VmaAllocationInfo alloc_info{};
-    buffer.Create(buffer_ci, mem_type, &alloc_info);
+    // gow3 3 Dec 2026: a sparse buffer on a driver without sparse binding fails here, as it does
+    // on MoltenVK (no address for a buffer without memory), not later in an undefined way.
+    ASSERT_MSG(mem_type != MemoryType::Sparse || instance.HasSparseBuffers(),
+               "Failed to get buffer device address: '{}', {:#x} bytes, memory Sparse: the driver "
+               "has no sparse binding",
+               debug_name, size_bytes);
+    buffer.Create(buffer_ci, mem_type, &alloc_info, debug_name);
 
     const auto device = instance.GetDevice();
     if (!debug_name.empty()) {
@@ -189,6 +197,12 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
         }
         is_coherent = property_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     }
+}
+
+std::pair<vk::DeviceMemory, u64> Buffer::Memory() const {
+    VmaAllocationInfo info{};
+    vmaGetAllocationInfo(buffer.allocator, buffer.allocation, &info);
+    return {vk::DeviceMemory{info.deviceMemory}, info.offset};
 }
 
 void Buffer::Flush(u64 offset, u64 size) {
