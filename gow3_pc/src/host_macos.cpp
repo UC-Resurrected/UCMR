@@ -34,7 +34,9 @@
 
 namespace {
 
-constexpr uintptr_t heap_low = uintptr_t(8) << 30, heap_high = uintptr_t(32) << 30;
+constexpr uintptr_t heap_first = uintptr_t(8) << 30, heap_high = uintptr_t(32) << 30;
+constexpr uintptr_t heap_min_bytes = uintptr_t(8) << 30;   // the least the heap may have (it starts later when something is there)
+uintptr_t heap_low = heap_first;   // where the reserved range starts: 8 GiB, or the first free GiB after what is there
 constexpr size_t page = 0x10000;               // the unit of runs and of the range made usable
 constexpr size_t grow_step = size_t(64) << 20;  // the usable part grows by this much at a time
 constexpr size_t header_bytes = 16;
@@ -65,7 +67,7 @@ uint8_t class_of_step[small_max / 16 + 1];  // block size in 16-byte steps -> cl
 struct Run { Run *next; size_t bytes; };       // a free run, kept in its own first page
 os_unfair_lock range_lock = OS_UNFAIR_LOCK_INIT;
 Run *free_runs;                                // in address order
-uintptr_t range_next = heap_low, range_usable = heap_low;  // never handed out above range_next
+uintptr_t range_next = heap_first, range_usable = heap_first;  // never handed out above range_next
 bool installed;
 malloc_zone_t zone;
 malloc_introspection_t introspection;
@@ -331,16 +333,31 @@ malloc_zone_t *first_zone() {
 
 extern "C" int host_macos_low_heap(void) {
     if (installed) return 1;
-    // the range, reserved (no access until it is used)
-    void *p = mmap(reinterpret_cast<void *>(heap_low), heap_high - heap_low, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p != reinterpret_cast<void *>(heap_low)) {
-        if (p != MAP_FAILED) munmap(p, heap_high - heap_low);
-        char what[96];
-        host_macos_first_mapping(heap_low, heap_high, what, sizeof(what));
+    // the range, reserved (no access until it is used): [8 GiB, 32 GiB), or from the first whole GiB after what is
+    // mapped there already (under Rosetta 2 a thread stack can sit just above 8 GiB), as long as 8 GiB of it stay
+    char what[96] = "nothing found";
+    bool reserved = false;
+    for (uintptr_t low = heap_first; heap_high - low >= heap_min_bytes;) {
+        void *p = mmap(reinterpret_cast<void *>(low), heap_high - low, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == reinterpret_cast<void *>(low)) {
+            heap_low = range_next = range_usable = low;
+            reserved = true;
+            break;
+        }
+        if (p != MAP_FAILED) munmap(p, heap_high - low);
+        host_macos_first_mapping(low, heap_high, what, sizeof(what));
+        const uintptr_t end = host_macos_mapping_end(low, heap_high);
+        if (end <= low) break;
+        low = round_up(end, uintptr_t(1) << 30);
+    }
+    if (!reserved) {
         std::fprintf(stderr, "Runtime: the low heap range (8-32 GiB) is taken (%s); host objects may not fit guest pointers\n",
                      what);
         return 0;
     }
+    if (heap_low != heap_first)
+        std::fprintf(stderr, "Runtime: the low heap starts at %llu GiB (below it: %s)\n",
+                     static_cast<unsigned long long>(heap_low >> 30), what);
     make_classes();
     introspection.enumerator = i_enumerator;
     introspection.good_size = i_good_size;
