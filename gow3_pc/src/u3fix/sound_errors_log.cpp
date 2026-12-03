@@ -60,6 +60,12 @@ __attribute__((sysv_abi)) void sound_error(const char *format, uint64_t a, uint6
         else { std::snprintf(num, sizeof num, "%lld", static_cast<long long>(static_cast<int32_t>(v))); out += num; }
     }
     while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    // the sound library's step-by-step trace of its sound scripts (one line per delay or register write) is not an
+    // error and would use up the lines: left out
+    const size_t text = out.find_first_not_of(' ');
+    if (text != std::string::npos)
+        for (const char *trace : {"delay:", "set local reg", "setting local reg", "volume:", "marker", "pitchbend:"})
+            if (out.compare(text, std::strlen(trace), trace) == 0) return;
     uint64_t h = 1469598103934665603ull;
     for (char ch : out) h = (h ^ static_cast<unsigned char>(ch)) * 1099511628211ull;
     h &= ~3ull;
