@@ -528,6 +528,34 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
                             best_cached ? ", CPU-cached" : "");
             }
         }
+        // gow3 4 Dec 2026 (no sparse binding; Apple silicon: one memory for CPU and GPU): the
+        // arenas go to a CPU-mappable type of the video memory heap when the device has one, so
+        // finished GPU data is read in place (ReadFinishedGpuPage) instead of a download that
+        // waits for all queued GPU work (M1, Uncharted 3: ~50 ms per read fault, 2.4 s of 5 s).
+        // GOW3_HOST_ARENAS=0: device-local only; =system: system memory on any GPU (a test of
+        // this path on a discrete GPU).
+        if (!sparse_arenas) {
+            const char* env = std::getenv("GOW3_HOST_ARENAS");
+            const bool system = env && std::string_view{env} == "system";
+            const auto host = vk::MemoryPropertyFlagBits::eHostVisible |
+                              vk::MemoryPropertyFlagBits::eHostCoherent;
+            for (u32 i = 0; wanted && i < props.memoryTypeCount; ++i) {
+                const auto flags = props.memoryTypes[i].propertyFlags;
+                const bool device_heap = bool(props.memoryHeaps[props.memoryTypes[i].heapIndex].flags &
+                                              vk::MemoryHeapFlagBits::eDeviceLocal);
+                if (!((reqs.memoryTypeBits >> i) & 1) || (flags & host) != host || (flags & avoid)) {
+                    continue;
+                }
+                if (system ? device_heap
+                           : !(flags & vk::MemoryPropertyFlagBits::eDeviceLocal) ||
+                                 props.memoryTypes[i].heapIndex != heap) {
+                    continue;
+                }
+                arena_memory_type_index = i;
+                arena_host_mapped = true;
+                break;
+            }
+        }
         std::printf("GPU: buffer arenas in memory type %u (heap %u, %s)\n", arena_memory_type_index,
                     props.memoryTypes[arena_memory_type_index].heapIndex,
                     arena_host_mapped ? "CPU-mappable: finished GPU data is read directly"
@@ -3792,7 +3820,7 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
 }
 
 // gow3 3 Dec 2026 (MoltenVK on Apple silicon has no sparse binding): an arena is an ordinary
-// buffer with all its memory, over whole arena pages (16 MiB; GOW3_ARENA_PAGE_MB). Uncharted 3
+// buffer with all its memory, over whole arena pages (8 MiB; GOW3_ARENA_PAGE_MB). Uncharted 3
 // measured on Windows: 793 MiB resident in a level, spread over 6.4 GiB of guest addresses: 1.5 GiB
 // in 16 MiB pages, 5 GiB in the sparse path's 1 GiB ones. A request over pages of another arena, or
 // of none, gets one new arena over all of them: the old arenas' resident data is copied into it,
@@ -3824,7 +3852,8 @@ const Buffer* BufferCache::GetFullArena(u64 first_block, u64 last_block) {
     }
     const Buffer* arena = &arenas.emplace_back(instance, lo << arena_page_bits,
                                                (hi - lo) << arena_page_bits,
-                                               MemoryType::DeviceLocal, "Buffer arena");
+                                               MemoryType::DeviceLocal, "Buffer arena",
+                                               arena_memory_type_index, arena_host_mapped);
     full_arena_bytes += arena->size_bytes;
     Gow3Stats::arena_memory_bytes += arena->size_bytes;
     for (u64 p = lo; p < hi; ++p) {
@@ -3869,7 +3898,7 @@ void BufferCache::MoveIntoArena(const Buffer* arena, std::span<const Buffer* con
         backing.end = end;
         backing.memory = memory;
         backing.offset = base + ((start << block_shift) - arena->cpu_addr);
-        backing.mapped = nullptr;
+        backing.mapped = arena->mapped_data.empty() ? nullptr : arena->mapped_data.data() - base;
         resident_ranges.Add(backing);
     }
     WritePageTable(arena, resident);
@@ -3972,8 +4001,10 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         if (!sparse_arenas) {
             // The arena has all its memory: the range only becomes resident (uploads, page table).
             const auto [memory, base] = arena->Memory();
+            // (`mapped` is the mapping of the memory's start: Backing adds its offset.)
+            u8* const mapped = arena->mapped_data.empty() ? nullptr : arena->mapped_data.data() - base;
             pieces.push_back({range.start, range.end, memory,
-                              base + ((range.start << block_shift) - arena->cpu_addr), nullptr});
+                              base + ((range.start << block_shift) - arena->cpu_addr), mapped});
             continue;
         }
         if (has_pending_unbinds) {
@@ -4268,6 +4299,12 @@ void BufferCache::ReclaimArenaMemory() {
             // 2 GiB, an eighth of the heap on smaller systems.
             if (!(props.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal)) {
                 mib = std::max<u64>(768, std::min<u64>(2048, (props.memoryHeaps[heap].size >> 20) / 8));
+            }
+            // gow3 4 Dec 2026 (no sparse binding): the arenas' whole memory counts, about twice
+            // what is in use (M1, 8 GB, one memory for all: 1.5 GiB held, 740 MiB in use, 2 GiB
+            // limit, nothing ever given back): an eighth of the heap, at least 768 MiB.
+            if (!sparse_arenas) {
+                mib = std::max<u64>(768, (props.memoryHeaps[heap].size >> 20) / 8);
             }
         }
         std::printf("GPU: buffer arenas give back memory unused for a while above %llu MiB "

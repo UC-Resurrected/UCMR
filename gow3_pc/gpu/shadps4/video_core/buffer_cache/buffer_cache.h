@@ -107,9 +107,9 @@ class BufferCache {
     static constexpr u64 MIN_ARENA_PAGE_BITS = 30;
     static constexpr u64 MIN_BLOCK_SIZE = 16_KB;
     /// gow3 3 Dec 2026: drivers without sparse binding (MoltenVK): arenas are ordinary buffers
-    /// with all their memory, over pages of GOW3_ARENA_PAGE_MB (default 16; 4-1024), in blocks
+    /// with all their memory, over pages of GOW3_ARENA_PAGE_MB (default 8; 4-1024), in blocks
     /// of at least 64 KiB (the page table: 8 bytes per block of the 1 TiB address space).
-    static constexpr u64 FULL_ARENA_PAGE_MB = 16;
+    static constexpr u64 FULL_ARENA_PAGE_MB = 8;
     static constexpr u64 FULL_ARENA_BLOCK_SIZE = 64_KB;
 
 public:

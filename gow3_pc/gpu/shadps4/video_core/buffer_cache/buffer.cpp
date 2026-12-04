@@ -116,17 +116,26 @@ void UniqueBuffer::Destroy() {
 }
 
 void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
-                          VmaAllocationInfo* out_alloc_info, std::string_view name) {
+                          VmaAllocationInfo* out_alloc_info, std::string_view name,
+                          u32 memory_type_index, bool map) {
     const bool with_bda = bool(buffer_ci.usage & vk::BufferUsageFlagBits::eShaderDeviceAddress);
     if (mem_type != MemoryType::Sparse) {
         const VmaAllocationCreateFlags bda_flag =
             with_bda ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
+        // gow3 4 Dec 2026: an explicit memory type (buffer arenas without sparse binding), its
+        // own memory, mapped for the CPU when asked.
+        const bool explicit_type = memory_type_index != ~0u;
         const VmaAllocationCreateInfo alloc_ci = {
-            .flags =
-                VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT | bda_flag | MemoryUsageVmaFlags(mem_type),
-            .usage = MemoryUsageVma(mem_type),
+            .flags = explicit_type ? VmaAllocationCreateFlags(
+                                         VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT |
+                                         VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT |
+                                         (map ? VMA_ALLOCATION_CREATE_MAPPED_BIT : 0))
+                                   : VmaAllocationCreateFlags(VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT |
+                                                              bda_flag | MemoryUsageVmaFlags(mem_type)),
+            .usage = explicit_type ? VMA_MEMORY_USAGE_UNKNOWN : MemoryUsageVma(mem_type),
             .requiredFlags = 0,
-            .preferredFlags = MemoryUsagePreferredVmaFlags(mem_type),
+            .preferredFlags = explicit_type ? 0 : MemoryUsagePreferredVmaFlags(mem_type),
+            .memoryTypeBits = explicit_type ? 1u << memory_type_index : 0u,
             .pool = VK_NULL_HANDLE,
             .pUserData = nullptr,
         };
@@ -163,7 +172,7 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
 }
 
 Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes_,
-               MemoryType mem_type_, std::string_view debug_name)
+               MemoryType mem_type_, std::string_view debug_name, u32 memory_type_index, bool map)
     : cpu_addr{cpu_addr_}, size_bytes{size_bytes_}, mem_type{mem_type_},
       buffer{instance.GetDevice(), instance.GetAllocator()} {
 
@@ -179,7 +188,7 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
                "Failed to get buffer device address: '{}', {:#x} bytes, memory Sparse: the driver "
                "has no sparse binding",
                debug_name, size_bytes);
-    buffer.Create(buffer_ci, mem_type, &alloc_info, debug_name);
+    buffer.Create(buffer_ci, mem_type, &alloc_info, debug_name, memory_type_index, map);
 
     const auto device = instance.GetDevice();
     if (!debug_name.empty()) {

@@ -68,9 +68,11 @@ struct UniqueBuffer {
         return *this;
     }
 
-    /// `name` (gow3): the buffer's debug name, for the error messages.
+    /// `name` (gow3): the buffer's debug name, for the error messages. `memory_type_index` (gow3):
+    /// that memory type, memory of its own, mapped when `map`; ~0u: chosen by `mem_type`.
     void Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
-                VmaAllocationInfo* out_alloc_info, std::string_view name = {});
+                VmaAllocationInfo* out_alloc_info, std::string_view name = {},
+                u32 memory_type_index = ~0u, bool map = false);
 
     void Destroy();
 
@@ -83,7 +85,8 @@ struct UniqueBuffer {
 
 struct Buffer {
     explicit Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes_,
-                    MemoryType mem_type, std::string_view debug_name = "");
+                    MemoryType mem_type, std::string_view debug_name = "",
+                    u32 memory_type_index = ~0u, bool map = false);
 
     Buffer& operator=(const Buffer&) = delete;
     Buffer(const Buffer&) = delete;
