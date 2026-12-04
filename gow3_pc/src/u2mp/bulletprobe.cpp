@@ -1,0 +1,74 @@
+// u2mp diagnostics (GOW3_BULLET_PEEK=1): what an instant bullet's collision probe reports.
+//
+// An instant bullet (ProjectileBulletInstant) kicks one collision probe per step and evaluates it on the next update
+// (0xaf8e80, called from the bullet update at 0xafa09e). The evaluation takes the probe's first hit and returns
+// 0 (nothing hit), 2 (a game object, e.g. a character), 1 or 3 (the world: 1 when bit 14 of the surface flags of the
+// hit is set, 3 otherwise); the update stops the bullet on 3 and lets it go on after an impact on 1. Bullets that
+// leave a mark on cover and still hit the enemy behind it show up here: this logs every hit of the probe (fraction
+// along the step, surface flags, body), the step and the result, so the cause can be read off one test.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "u2mp_internal.h"
+
+namespace u2mp {
+namespace {
+
+constexpr uint64_t kEvaluateCall = 0xafa09e;   // call of the probe evaluation in the bullet update
+constexpr uint64_t fEvaluate = 0xaf8e80;       // evaluation: (bullet, pos*, normal*, object**, flags*, out*, out*)
+constexpr uint64_t fSurfaceFlags = 0x4f12a0;   // surface flags of a hit: (probe, query, hit)
+constexpr uint64_t kProbe = 0x2b0;             // the probe inside the bullet
+constexpr uint64_t kResults = 0x308;           // the probe's query results (0x50 each)
+constexpr uint64_t kStart = 0x3a0, kStep = 0x3c0;
+
+using EvaluateFn = int(U2MP_GUEST *)(void *, float *, float *, void **, uint32_t *, void *, void *);
+using FlagsFn = uint32_t(U2MP_GUEST *)(void *, uint32_t, uint32_t);
+
+unsigned g_lines = 0;
+
+template <typename T> T rd(const unsigned char *p, uint64_t offset) {
+    T v;
+    std::memcpy(&v, p + offset, sizeof v);
+    return v;
+}
+
+U2MP_GUEST int evaluate(void *bullet, float *pos, float *normal, void **object, uint32_t *flags, void *a, void *b) {
+    const auto *self = static_cast<const unsigned char *>(bullet);
+    char hits[640];
+    size_t n = 0;
+    hits[0] = 0;
+    uint32_t count = 0;
+    if (const auto *results = rd<const unsigned char *>(self, kResults); results && g_lines < 400) {
+        count = rd<uint32_t>(results, 0x3c);
+        const auto *list = rd<const unsigned char *>(results, 0x30);
+        const auto flags_of = reinterpret_cast<FlagsFn>(image.base + fSurfaceFlags);
+        for (uint32_t i = 0; list && i < count && i < 8 && n + 80 < sizeof hits; i++) {
+            const unsigned char *hit = list + 0x50ull * i;
+            const uint32_t f = flags_of(const_cast<unsigned char *>(self) + kProbe, 0, i);
+            n += size_t(std::snprintf(hits + n, sizeof hits - n, " [%.4f flags 0x%x body %p]", rd<float>(hit, 0x10), f,
+                                      rd<void *>(hit, 0x48)));
+        }
+    }
+    const float *s = reinterpret_cast<const float *>(self + kStart), *d = reinterpret_cast<const float *>(self + kStep);
+    const float s0[3] = {s[0], s[1], s[2]}, d0[3] = {d[0], d[1], d[2]};
+    const int result = reinterpret_cast<EvaluateFn>(image.base + fEvaluate)(bullet, pos, normal, object, flags, a, b);
+    if ((result != 0 || count != 0) && g_lines < 400) {
+        g_lines++;
+        log("bullet probe: %p from %.2f,%.2f,%.2f step %.2f,%.2f,%.2f: %u hit(s)%s -> result %d at %.2f,%.2f,%.2f "
+            "flags 0x%x object %p",
+            bullet, s0[0], s0[1], s0[2], d0[0], d0[1], d0[2], count, hits, result, pos[0], pos[1], pos[2], *flags,
+            *object);
+    }
+    return result;
+}
+
+}  // namespace
+
+void install_bulletprobe(int &installed) {
+    const char *env = std::getenv("GOW3_BULLET_PEEK");
+    if (!image.base || !env || env[0] != '1') return;
+    if (retarget_call(kEvaluateCall, fEvaluate, reinterpret_cast<void *>(&evaluate), "bullet probe log")) installed += 1;
+}
+
+}  // namespace u2mp
