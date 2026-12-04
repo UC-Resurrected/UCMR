@@ -177,6 +177,7 @@ extern "C" int u2mp_install(unsigned char *base, uint64_t size, const uint64_t *
     install_ticker(installed);       // PAGE_MULTIPLAYER stats ticker (session.cpp page_handler refreshes it)
     install_rosternames(installed);  // team list rows: display name from the nick
     install_solocoop(installed);
+    install_bulletcover(installed);
     install_bulletprobe(installed);
     install_matchend(installed);     // after install_frontend: wraps session.cpp's Playing slot
     install_visibility(installed);   // per-frame call comes from matchend
