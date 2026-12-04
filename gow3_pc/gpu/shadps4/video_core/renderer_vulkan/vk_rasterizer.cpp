@@ -5869,7 +5869,15 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                         : 0;
                 const auto [buffer, offset] = buffer_cache.ObtainBuffer(
                     vsharp.base_address, size, desc.is_written, desc.is_formatted);
-                if (cloth_peek && (stage.pgm_hash == 0x1c957b01 || stage.pgm_hash == 0x809864d3) &&
+                // gow3 diagnostics (GOW3_RAYCAST_PEEK=1): the mesh ray casts' closest-hit pass
+                // (cs c92150ba): its hit list and results, read from the GPU before and after the
+                // dispatch, checked and logged by BufferCache::PollPeeks.
+                static const bool raycast_peek = [] {
+                    const char* env = std::getenv("GOW3_RAYCAST_PEEK");
+                    return env && env[0] == '1';
+                }();
+                if (((cloth_peek && (stage.pgm_hash == 0x1c957b01 || stage.pgm_hash == 0x809864d3)) ||
+                     (raycast_peek && stage.pgm_hash == 0xc92150ba)) &&
                     size <= 1_MB) {
                     cloth_peeks.push_back({vsharp.base_address, size, stage.pgm_hash, buffer_index,
                                            desc.is_written, buffer, offset});

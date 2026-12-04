@@ -4,6 +4,7 @@
 #include <thread>
 #include <vector>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include "common/thread.h"
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
@@ -2245,6 +2246,132 @@ void BufferCache::PeekGpuBuffer(const Buffer* source, u64 offset, VAddr address,
                      dispatch, phase});
 }
 
+// gow3 diagnostics (GOW3_RAYCAST_PEEK=1): checks the mesh ray casts' closest-hit pass (cs c92150ba).
+// Its buffers are copied from the GPU before the dispatch (phase 0) and its results after it
+// (phase 1). Each record is 16 dwords: dword 0 the ray, dword 5 the hit distance (0 = no hit). For
+// every ray the hits of the list are applied to the result as the pass does (a hit is kept when
+// the result is empty or the hit is closer) and compared with what the GPU wrote. Logged: rays
+// with several hits, and rays whose GPU result is not the expected one.
+static void CheckRaycastPeek(u64 dispatch, u32 slot, u32 phase, VAddr address, const u8* data, u64 size) {
+    struct Batch {
+        std::map<u32, std::vector<u32>> before;
+        std::map<u32, VAddr> where;
+    };
+    static std::map<u64, Batch> batches;
+    static u64 checked = 0, multi = 0, wrong = 0, dispatches = 0;
+    static int lines = 0, raw = 0;
+    static auto last = std::chrono::steady_clock::now();
+    std::vector<u32> words(size / 4);
+    std::memcpy(words.data(), data, words.size() * 4);
+    if (phase == 0) {
+        Batch& batch = batches[dispatch];
+        batch.before[slot] = std::move(words);
+        batch.where[slot] = address;
+        while (batches.size() > 64) {
+            batches.erase(batches.begin());
+        }
+        return;
+    }
+    const auto it = batches.find(dispatch);
+    if (it == batches.end()) {
+        return;
+    }
+    const Batch batch = std::move(it->second);
+    batches.erase(it);
+    const auto before_it = batch.before.find(slot);
+    if (before_it == batch.before.end() || before_it->second.size() != words.size()) {
+        return;
+    }
+    const std::vector<u32>& before = before_it->second;
+    // The hit list: the largest other buffer; the constants (counts in dwords 0 and 1): the smallest.
+    const std::vector<u32>* hits = nullptr;
+    const std::vector<u32>* consts = nullptr;
+    for (const auto& [s, w] : batch.before) {
+        if (s == slot) {
+            continue;
+        }
+        if (!hits || w.size() > hits->size()) {
+            hits = &w;
+        }
+        if (!consts || w.size() < consts->size()) {
+            consts = &w;
+        }
+    }
+    if (!hits) {
+        return;
+    }
+    u64 count = hits->size() / 16;
+    if (consts && consts != hits && consts->size() >= 2) {
+        count = std::min<u64>({count, (*consts)[0], (*consts)[1]});
+    }
+    ++dispatches;
+    if (dispatches == 1) {
+        std::string text;
+        for (const auto& [s, w] : batch.before) {
+            text += fmt::format(" slot {} at {:#x} ({} bytes){}", s, batch.where.at(s), w.size() * 4,
+                                s == slot ? " written" : &w == hits ? " hits" : &w == consts ? " constants" : "");
+        }
+        std::printf("Ray cast peek: buffers:%s\n", text.c_str());
+    }
+    const auto as_float = [](u32 bits) { return std::bit_cast<float>(bits); };
+    const u64 rays = words.size() / 16;
+    for (u64 ray = 0; ray < rays; ++ray) {
+        std::vector<u32> mine;
+        for (u64 i = 0; i < count; ++i) {
+            if ((*hits)[i * 16] == ray) {
+                mine.push_back(u32(i));
+            }
+        }
+        if (mine.empty()) {
+            continue;
+        }
+        u32 result = before[ray * 16 + 5];
+        u32 pick = ~0u;
+        for (const u32 i : mine) {
+            const u32 d = (*hits)[i * 16 + 5];
+            if (as_float(result) == 0.0f || as_float(d) < as_float(result)) {
+                result = d;
+                pick = i;
+            }
+        }
+        const u32 got = words[ray * 16 + 5];
+        const bool ok = got == result && (pick == ~0u || words[ray * 16] == ray);
+        ++checked;
+        multi += mine.size() > 1;
+        wrong += !ok;
+        if ((!ok || mine.size() > 1) && lines < 400) {
+            ++lines;
+            std::string list;
+            for (const u32 i : mine) {
+                list += fmt::format(" {:g}@{}", as_float((*hits)[i * 16 + 5]), i);
+            }
+            std::printf("Ray cast peek: dispatch %llu ray %llu: before %g, hits [%s ], GPU result %g (ray %u), "
+                        "expected %g%s\n",
+                        static_cast<unsigned long long>(dispatch), static_cast<unsigned long long>(ray),
+                        as_float(before[ray * 16 + 5]), list.c_str(), as_float(got), words[ray * 16],
+                        as_float(result), ok ? "" : "  MISMATCH");
+            for (const u32 i : mine) {
+                if (raw >= 60) {
+                    break;
+                }
+                ++raw;
+                std::string dwords;
+                for (u32 d = 0; d < 16; ++d) {
+                    dwords += fmt::format(" {:08x}", (*hits)[i * 16 + d]);
+                }
+                std::printf("  hit %u:%s\n", i, dwords.c_str());
+            }
+        }
+    }
+    if (const auto now = std::chrono::steady_clock::now(); now - last >= std::chrono::seconds{5}) {
+        last = now;
+        std::printf("Ray cast peek (5 s): %llu dispatches, %llu rays with hits, %llu with several, %llu wrong\n",
+                    static_cast<unsigned long long>(dispatches), static_cast<unsigned long long>(checked),
+                    static_cast<unsigned long long>(multi), static_cast<unsigned long long>(wrong));
+        std::fflush(stdout);
+    }
+}
+
 void BufferCache::PollPeeks() {
     static u64 scanned = 0, bad = 0;
     static int printed = 0;
@@ -2253,6 +2380,18 @@ void BufferCache::PollPeeks() {
     while (!peeks.empty() && scheduler.IsFree(peeks.front().tick)) {
         Peek& peek = peeks.front();
         peek.buffer->Invalidate(peek.offset, peek.staging_size);
+        if (peek.tag == 0xc92150ba) {   // GOW3_RAYCAST_PEEK (vk_rasterizer.cpp)
+            CheckRaycastPeek(peek.dispatch, peek.slot, peek.phase, peek.address, peek.mapped, peek.size);
+            staging_pool.FreeDeferred(Vulkan::StagingBufferRef{
+                .buffer = peek.buffer,
+                .offset = peek.offset,
+                .size = peek.staging_size,
+                .mapped = peek.mapped,
+                .type = VideoCore::MemoryType::HostCached,
+            });
+            peeks.pop_front();
+            continue;
+        }
         const auto* values = reinterpret_cast<const float*>(peek.mapped);
         const u64 count = peek.size / 4;
         u64 nonfinite = 0, huge = 0;
