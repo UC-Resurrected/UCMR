@@ -410,32 +410,22 @@ int menu_entry(const fs::path &root, const fs::path &user) {
 // The game window's entry (Linux). The runtime's window has the app ID GAME_APP_ID (native.h; start.cpp gives the game
 // SDL_APP_ID): Wayland desktops (GNOME, KDE) show a window's icon only from the .desktop file named after its app ID,
 // X11 ones from the entry whose StartupWMClass matches. So before each start the launcher writes that entry, hidden from
-// the menu (NoDisplay), with the game's own icon (sce_sys/icon0.png of the game folder, else the package's window icon)
-// copied to the player's icon folder, as the window icon on Windows. Written only when missing or different.
-// 0 = the entry is there, 1 = no icon or no data folder, 2 = it could not be written.
-int game_entry(const fs::path &root, const fs::path &game) {
+// the menu (NoDisplay), with the launcher's icon (icon_file), the icon the game window has on Windows and macOS (the
+// runtime's GOW3_WINDOW_ICON, launcher/assets/window_icon.bmp). Written only when missing or different.
+// 0 = the entry is there, 1 = no data folder, 2 = it could not be written.
+int game_entry(const fs::path &root) {
 #ifdef __APPLE__
     (void)root;
-    (void)game;
-    return 0;   // the Dock shows the app's own icon
+    return 0;   // the runtime's window icon is the Dock icon there
 #endif
     const fs::path data = data_home();
-    std::string bytes, there;
-    if (data.empty() || (!read_file(game / "sce_sys" / "icon0.png", bytes) &&
-                         !read_file(root / "launcher" / "assets" / "window_icon.bmp", bytes)))
-        return 1;
-    const bool png = bytes.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0;
-    const fs::path icons = data / "icons", icon = icons / (std::string("ucmr-game.") + (png ? "png" : "bmp"));
-    std::error_code ec;
-    if (!read_file(icon, there) || there != bytes) {
-        fs::create_directories(icons, ec);
-        std::ofstream f(icon, std::ios::binary | std::ios::trunc);
-        if (!(f << bytes) || !f.flush()) return 2;
-    }
+    if (data.empty()) return 1;
     const fs::path dir = data / "applications", file = dir / (std::string(GAME_APP_ID) + ".desktop");
     const std::string text = entry("Uncharted", "Uncharted: The Nathan Drake Collection (UCMR)", {port::utf8(starter_file(root))},
-                                   root, icon, std::string("NoDisplay=true\nStartupWMClass=") + GAME_APP_ID + "\n");
+                                   root, icon_file(root), std::string("NoDisplay=true\nStartupWMClass=") + GAME_APP_ID + "\n");
+    std::string there;
     if (read_file(file, there) && there == text) return 0;
+    std::error_code ec;
     fs::create_directories(dir, ec);
     return save_entry(file, text).empty() ? 0 : 2;
 }
@@ -558,9 +548,9 @@ UN_API int un_launcher_icon(const un_path_char *root, char *out, int cap) {
 }
 
 // The game window's entry (Linux): see game_entry above
-UN_API int un_game_entry(const un_path_char *root, const un_path_char *game) {
-    if (!root || !*root || !game || !*game) return 1;
-    return game_entry(port::path_utf8(root), port::path_utf8(game));
+UN_API int un_game_entry(const un_path_char *root) {
+    if (!root || !*root) return 1;
+    return game_entry(port::path_utf8(root));
 }
 
 }  // extern "C"

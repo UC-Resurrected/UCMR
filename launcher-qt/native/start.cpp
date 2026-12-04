@@ -44,7 +44,7 @@ UN_API int un_link_modules(const un_path_char *game, const un_path_char *out_dir
                            char *out, int cap);
 UN_API int un_content_profile(const un_path_char *game, const un_path_char *out_dir, const char *sku, char *out, int cap);
 #if !defined(_WIN32) && !defined(__APPLE__)
-UN_API int un_game_entry(const un_path_char *root, const un_path_char *game);   // shortcuts.cpp
+UN_API int un_game_entry(const un_path_char *root);   // shortcuts.cpp
 #endif
 }
 
@@ -925,7 +925,7 @@ Result run_game(const Args &args, const std::wstring &game, const std::string &e
 #if !defined(_WIN32) && !defined(__APPLE__)
     // Linux: Wayland desktops take the window's icon from the .desktop file of its app ID (shortcuts.cpp game_entry),
     // not from GOW3_WINDOW_ICON; X11 ones use either
-    if (!var(L"SDL_APP_ID") && un_game_entry(utf8(g_root).c_str(), utf8(game).c_str()) == 0)
+    if (!var(L"SDL_APP_ID") && un_game_entry(utf8(g_root).c_str()) == 0)
         vars.push_back({L"SDL_APP_ID", widen(GAME_APP_ID)});
 #endif
     std::vector<std::wstring> command = {game_executable(), image, L"--no-game-hooks", L"--low-image", L"--content-profile",
