@@ -1,4 +1,4 @@
-// u2mp diagnostics (GOW3_BULLET_PEEK=1): what an instant bullet's collision probe reports.
+// u2mp diagnostics (GOW3_BULLET_PEEK=1, or 2 to also test every layer): what an instant bullet's collision probe reports.
 //
 // An instant bullet (ProjectileBulletInstant) kicks one collision probe per step and evaluates it on the next update
 // (0xaf8e80, called from the bullet update at 0xafa09e). The evaluation takes the probe's first hit and returns
@@ -21,11 +21,20 @@ constexpr uint64_t fSurfaceFlags = 0x4f12a0;   // surface flags of a hit: (probe
 constexpr uint64_t kProbe = 0x2b0;             // the probe inside the bullet
 constexpr uint64_t kResults = 0x308;           // the probe's query results (0x50 each)
 constexpr uint64_t kStart = 0x3a0, kStep = 0x3c0;
+// GOW3_BULLET_PEEK=2 also lets the probe test every layer (the bullet asks for layers 1-9, mask 0x3fe), to show the
+// layer of what it skips
+constexpr uint64_t kLayersCall = 0xaf927f;     // call of the probe layer set-up in KickCollisionProbe
+constexpr uint64_t fLayers = 0x4f0ca0;         // (probe, query, layer mask, flags, arg)
 
 using EvaluateFn = int(U2MP_GUEST *)(void *, float *, float *, void **, uint32_t *, void *, void *);
 using FlagsFn = uint32_t(U2MP_GUEST *)(void *, uint32_t, uint32_t);
+using LayersFn = uint64_t(U2MP_GUEST *)(void *, uint32_t, uint32_t, uint32_t, void *);
 
 unsigned g_lines = 0;
+
+U2MP_GUEST uint64_t all_layers(void *probe, uint32_t query, uint32_t, uint32_t flags, void *arg) {
+    return reinterpret_cast<LayersFn>(image.base + fLayers)(probe, query, 0xffffffffu, flags, arg);
+}
 
 template <typename T> T rd(const unsigned char *p, uint64_t offset) {
     T v;
@@ -67,8 +76,10 @@ U2MP_GUEST int evaluate(void *bullet, float *pos, float *normal, void **object, 
 
 void install_bulletprobe(int &installed) {
     const char *env = std::getenv("GOW3_BULLET_PEEK");
-    if (!image.base || !env || env[0] != '1') return;
+    if (!image.base || !env || (std::strcmp(env, "1") != 0 && std::strcmp(env, "2") != 0)) return;
     if (retarget_call(kEvaluateCall, fEvaluate, reinterpret_cast<void *>(&evaluate), "bullet probe log")) installed += 1;
+    if (std::strcmp(env, "2") == 0 && retarget_call(kLayersCall, fLayers, reinterpret_cast<void *>(&all_layers), "bullet probe: every layer"))
+        installed += 1;
 }
 
 }  // namespace u2mp
