@@ -4433,6 +4433,7 @@ void u3x_lead_party_start(uintptr_t base, Crossplay &st, Party &pst) {
 
 namespace mm254 { extern const uintptr_t PS; }
 namespace r2_G39::g39p1 { extern const uint32_t SP_PROTO_SID; }
+namespace r2_S02::s02 { extern const uint32_t SID_PROTO; }
 namespace r2_G49::g49c {
 extern const uintptr_t GAME_CMD_LIST;
 extern const uint32_t CMD_CAPACITY, MAX_NOTES, ANIM_TENSE_IDLE, ANIM_BINDPOSE;
@@ -4445,26 +4446,31 @@ bool not_found(uint32_t id);
 extern "C" uint8_t *u3x_art_tab(uint8_t *group);
 extern "C" int32_t u3x_tab_find(uint8_t *table, uint32_t id);
 
-// Native multiplayer releases the campaign actor group on entry. Resolve its
-// clip in the actor's other groups, or use the base pose that the actor owns.
+// Resolve campaign clips in a shared group. The native multiplayer group's
+// live table also lacks the laugh, even when the PC has it in that group.
 template<class Notes>
 U3X_FN bool u3x_shared_animation_notes(Notes &notes, uint8_t **tabs, uint32_t neutral) {
     using r2_G39::g39p1::SP_PROTO_SID;
+    using r2_S02::s02::SID_PROTO;
+    U3X_RO static const char laugh_name[] = "multi-celebrate-laugh";
+    const uint32_t laugh = u3h_crc_sid(laugh_name);
     for (uint32_t i = 0; i < notes.entries; ++i) {
-        if (notes.gsid[i] && notes.gsid[i] != SP_PROTO_SID) continue;
         uint32_t wanted = notes.sid[i];
+        const bool missing_laugh = notes.gsid[i] == SID_PROTO && wanted == laugh;
+        if (notes.gsid[i] && notes.gsid[i] != SP_PROTO_SID && !missing_laugh) continue;
         int32_t index = -1;
         uint32_t slot = 0;
-        for (; slot < 8; ++slot) {
+        for (; !missing_laugh && slot < 8; ++slot) {
             const uint8_t *group = tabs[slot];
-            if (!group || !rd<uint32_t>(group, 0x18) || rd<uint32_t>(group, 0x18) == SP_PROTO_SID) continue;
+            const uint32_t name = group ? rd<uint32_t>(group, 0x18) : 0;
+            if (!name || name == SP_PROTO_SID || (name == SID_PROTO && wanted == laugh)) continue;
             uint8_t *table = u3x_art_tab(tabs[slot]);
             if (table && (index = u3x_tab_find(table, wanted)) >= 0) break;
         }
         if (index < 0) {
             slot = 0;
             const uint32_t name = tabs[0] ? rd<uint32_t>(tabs[0], 0x18) : 0;
-            uint8_t *table = name && name != SP_PROTO_SID ? u3x_art_tab(tabs[0]) : nullptr;
+            uint8_t *table = name && name != SP_PROTO_SID && name != SID_PROTO ? u3x_art_tab(tabs[0]) : nullptr;
             if (!table || (index = u3x_tab_find(table, neutral)) < 0)
                 return r2_G49::g49c::not_found(wanted);
             wanted = neutral;
