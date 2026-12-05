@@ -2243,11 +2243,7 @@ extern "C" U3X_FN void u3x_session_kick(uint8_t *s, uint32_t id) {
     virtual_call<int64_t>(backend, 9 * 8, s, id, 0);
 }
 extern "C" U3X_FN void u3x_connection_monitor(uintptr_t base, int arg) {
-    ++ext_eb()[120];
-    u3x_hs_tick(base);   // v7.253 hs: PlayerLeft queue, then the handshake (SPEC-handshake R1, first in the monitor)
-    u3x_members_check(base, arg);
-    u3h_sync_request(base);
-    u3x_players_check(base);
+    extern void u3x_follow_monitor(uintptr_t, int); u3x_follow_monitor(base, arg);
 }
 
 // ===== v7.156: next batch, part 5 (player state sender, film cameras) =====
@@ -4525,6 +4521,160 @@ U3X_FN uint32_t u3x_pack_network_pose(uintptr_t base, uint8_t *msg, uint8_t *bs,
     return rd<uint32_t>(bs, 8);
 }
 // End of multiplayer pose packing.
+
+// A native party leader can send StartConnection before the room service
+// confirms the guest's match. Keep that processed event tied to this follow.
+namespace follow_handshake {
+struct Pending {
+    uint64_t party, match;
+    char leader[17];
+    const uint8_t *event;
+    bool processed;
+};
+U3X_BSS Pending pending;
+}
+namespace xp {
+uint8_t *leader_slot(uintptr_t base);
+inline const char *entry_name(const uint8_t *entry);
+uintptr_t trampoline(uintptr_t base, uint32_t sub);
+}
+namespace v7252 {
+extern const uintptr_t S_ROOM, S_OWNER, S_LEAVE;
+bool is_match_host(uintptr_t base);
+inline uint32_t now(uintptr_t base);
+inline uint8_t *record(uintptr_t base, int i);
+}
+namespace hs {
+struct State;
+extern State st;
+bool gate_on(uintptr_t base);
+void reset();
+extern const char ht_none[], ht_hs[], ht_done[];
+void note(const char *, const uint8_t *, const char *, int32_t, const char *);
+uint32_t mark_done(uint8_t *const *, int, uint32_t, uint32_t);
+}
+namespace start253 {
+extern const char t_join[], t_join2[];
+void put(Line &);
+}
+namespace sync253 { void count_in(uint32_t type); }
+extern "C" int u3x_xp_hook(uintptr_t base, uint64_t *r);
+
+namespace follow_handshake {
+U3X_FN bool same_follow(uintptr_t base) {
+    if (!pending.match) return false;
+    const uint32_t ns = at<uint32_t>(base + xp::NET_STATE);
+    const char *leader = reinterpret_cast<const char *>(xp::leader_slot(base));
+    return (ns == 0xb || ns == 0xf || ns == 0x12) && leader && xp::same(leader, pending.leader) &&
+           pending.party == rd<uint64_t>(mm254::sess(base, mm254::PS), v7252::S_ROOM);
+}
+
+template<class Start>
+U3X_FN void u3x_follow_join(uintptr_t base, uint64_t room, Start &st) {
+    if (!st.m_on || room != st.m_room) return;
+    const char *leader = reinterpret_cast<const char *>(xp::leader_slot(base));
+    if (!st.m_started && st.m_go && leader && xp::is_ps3(leader)) {
+        pending = {};
+        pending.party = rd<uint64_t>(mm254::sess(base, mm254::PS), v7252::S_ROOM);
+        pending.match = room;
+        for (unsigned i = 0; i < 16 && leader[i]; ++i) pending.leader[i] = leader[i];
+    }
+    st.m_started = 1;
+    Line l;
+    start253::put(l.s(start253::t_join).x(room, 8).s(start253::t_join2));
+}
+
+template<class Start>
+U3X_FN void u3x_follow_reset(Start &st) {
+    pending = {};
+    st.m_room = 0;
+    st.m_on = st.m_go = st.m_started = st.m_joined = 0;
+}
+
+template<uint32_t IN151, uint32_t EV_PICKUPS_NEW, class Peer, class Sync>
+U3X_FN int u3x_follow_factory(uintptr_t base, uint64_t *r, int ps3, Peer &peer, Sync &st, const uint8_t *entry) {
+    const uint32_t sub = static_cast<uint32_t>(r[0]);
+    const uint32_t type = static_cast<uint32_t>(r[4]);
+    const bool take = !ps3 && (sub == 22 ? type == EV_PICKUPS_NEW
+                                         : sub == 23 && peer.ev151 && r[4] == reinterpret_cast<uint64_t>(peer.ev151));
+    if (take) {   // the inner call (PS3 flag set) counts the event
+        if (sub == 22) st.c[IN151]++;
+        peer.peer = 1;
+        const int done = u3x_xp_hook(base, r);
+        peer.peer = 0;
+        return done;
+    }
+    if (sub == 22 && entry) sync253::count_in(type);
+    if (sub != 22 || type != 0 || !entry || !pending.match) return 0;
+    const bool early = ps3 && !pending.processed && same_follow(base) &&
+        rd<uint64_t>(mm254::sess(base, mm254::MS), v7252::S_ROOM) != pending.match &&
+        xp::same(xp::entry_name(entry), pending.leader);
+    if (!early && !pending.event) return 0;
+    const uintptr_t factory = xp::trampoline(base, 22);
+    if (!factory) return 0;
+    uint8_t *event = game_call<uint8_t *>(factory, uint32_t{0});
+    r[8] = reinterpret_cast<uint64_t>(event);
+    if (event && early && !pending.event) pending.event = event;
+    else if (!early && event == pending.event) pending.event = nullptr;   // factory reused an unprocessed object
+    return 1;
+}
+
+template<class Handshake>
+U3X_FN int u3x_follow_process(uintptr_t base, uint64_t *r, Handshake &st) {
+    using namespace hs;
+    const uint8_t *ev = reinterpret_cast<const uint8_t *>(r[1]);
+    if (r[0] == 26 && ev && ev == pending.event) {
+        pending.event = nullptr;
+        pending.processed = true;
+        return 0;
+    }
+    if (r[0] == 26) st.answer = 1;   // the owner clears it in its next frame
+    if (r[0] != 27 || !ev) return 0;
+    if (!st.open) {
+        note(ht_none, nullptr, nullptr, -1, nullptr);
+        return 0;
+    }
+    uint8_t *recs[10];
+    for (int i = 0; i < 10; i++) recs[i] = v7252::record(base, i);
+    mark_done(recs, 10, st.open_id, ev[0x14]);
+    st.open = 0;
+    note(ht_hs, st.open_name, ht_done, static_cast<int32_t>((v7252::now(base) - st.open_t) * 10u / 3u), nullptr);
+    return 0;
+}
+
+template<class Handshake>
+U3X_FN void u3x_follow_admit(uintptr_t base, Handshake &st) {
+    if (!pending.match) return;
+    if (!same_follow(base)) { pending = {}; return; }
+    if (!pending.processed) return;
+    uint8_t *ms = mm254::sess(base, mm254::MS);
+    const uint64_t match = rd<uint64_t>(ms, v7252::S_ROOM);
+    if (match != pending.match || !hs::gate_on(base)) return;
+    const uint8_t *host = u3x_find_member(ms, rd<uint32_t>(ms, v7252::S_OWNER));
+    if (!host) return;
+    if (!ms[v7252::S_LEAVE] && !v7252::is_match_host(base) &&
+        xp::same(reinterpret_cast<const char *>(host), pending.leader)) {
+        // Run the ordinary room reset before arming the answer. The immediately
+        // following handshake tick sees the same room and sends it exactly once.
+        if (st.room != match) {
+            st.room = match;
+            hs::reset();
+        }
+        st.answer = 1;
+    }
+    pending = {};
+}
+}  // namespace follow_handshake
+
+extern "C" U3X_FN void u3x_follow_monitor(uintptr_t base, int arg) {
+    ++ext_eb()[120];
+    follow_handshake::u3x_follow_admit(base, hs::st);
+    u3x_hs_tick(base);   // v7.253 hs: PlayerLeft queue, then the handshake (SPEC-handshake R1, first in the monitor)
+    u3x_members_check(base, arg);
+    u3h_sync_request(base);
+    u3x_players_check(base);
+}
+// End of followed-room handshake.
 
 // ===== end of contributor section =====
 // (keep these three lines unchanged: they separate the contributor section from the parts appended below)
@@ -50497,20 +50647,7 @@ extern "C" {
 
 // kind 244 sub 26 (Process of StartConnection) / 27 (Process of ConnectionDone): r[1] = the event
 HS_FN int u3x_hs_process(uintptr_t base, uint64_t *r) {
-    using namespace hs;
-    const uint8_t *ev = reinterpret_cast<const uint8_t *>(r[1]);
-    if (r[0] == 26) st.answer = 1;   // the owner clears it in its next frame
-    if (r[0] != 27 || !ev) return 0;
-    if (!st.open) {
-        note(ht_none, nullptr, nullptr, -1, nullptr);
-        return 0;
-    }
-    uint8_t *recs[10];
-    for (int i = 0; i < 10; i++) recs[i] = v7252::record(base, i);
-    mark_done(recs, 10, st.open_id, ev[0x14]);
-    st.open = 0;
-    note(ht_hs, st.open_name, ht_done, static_cast<int32_t>((v7252::now(base) - st.open_t) * 10u / 3u), nullptr);
-    return 0;
+    return follow_handshake::u3x_follow_process(base, r, hs::st);
 }
 
 // the connection monitor's first step (net frame, main thread): queued PlayerLeft steps, then the handshake
@@ -51174,20 +51311,7 @@ U3X_FN void u3x_sync_packet(uintptr_t base, uint32_t index, const uint8_t *entry
 // the factory hook (kind 244 sub 22) and the 99 Read hook (sub 23), first: R3 a PC peer's 151 is read as a PS3's (the
 // xp block's own 151 path, run with its PS3 flag); R12 counts what a packet makes (any peer). 1 = done
 U3X_FN int u3x_sync_made(uintptr_t base, uint64_t *r, int ps3) {
-    using namespace sync253;
-    const uint32_t sub = static_cast<uint32_t>(r[0]);
-    const uint32_t type = static_cast<uint32_t>(r[4]);
-    const bool take = !ps3 && (sub == 22 ? type == EV_PICKUPS_NEW
-                                         : sub == 23 && xp::st.ev151 && r[4] == reinterpret_cast<uint64_t>(xp::st.ev151));
-    if (take) {   // the inner call (PS3 flag set) counts the event
-        if (sub == 22) st.c[IN151]++;
-        xp::st.peer = 1;
-        const int done = u3x_xp_hook(base, r);
-        xp::st.peer = 0;
-        return done;
-    }
-    if (sub == 22 && v7252::st.reading) count_in(type);
-    return 0;
+    return follow_handshake::u3x_follow_factory<sync253::IN151, sync253::EV_PICKUPS_NEW>(base, r, ps3, xp::st, sync253::st, v7252::st.reading);
 }
 
 // R17: player info (58) for both local users (PS3: map vote open / result, the late joiner's second step)
@@ -51903,8 +52027,7 @@ ST_FN void latch(uintptr_t base) {
 }
 ST_FN bool member_on(uint64_t room) { return st.m_on && room && st.m_room == room; }
 ST_FN void member_reset() {
-    st.m_room = 0;
-    st.m_on = st.m_go = st.m_started = st.m_joined = 0;
+    follow_handshake::u3x_follow_reset(st);
 }
 // a received settings event applied (any): the start-load flag line; #2 at 0x30 (or in LoadLevels) restarts the sync
 ST_FN void settings_in(uintptr_t base) {
@@ -52148,12 +52271,7 @@ ST_FN uint64_t u3x_start_room(uintptr_t base, const uint8_t *md, uint64_t mark) 
     return room_source(st.m_on ? st.m_room : 0, st.m_go, st.m_started, mark, (md[0x32] & 4) != 0);
 }
 ST_FN void u3x_start_joining(uintptr_t base, uint64_t room) {
-    using namespace start253;
-    (void)base;
-    if (!st.m_on || room != st.m_room) return;
-    st.m_started = 1;
-    Line l;
-    put(l.s(t_join).x(room, 8).s(t_join2));
+    follow_handshake::u3x_follow_join(base, room, start253::st);
 }
 
 // pmsg::tick: the leader's 0x102 {36-byte member id, 4, u64 room} (PS3 1.3 step 1, then step 8)
