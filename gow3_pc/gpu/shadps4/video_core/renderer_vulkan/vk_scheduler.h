@@ -720,6 +720,10 @@ public:
     [[nodiscard]] bool OcclusionQueryActive() const noexcept {
         return occlusion_active;
     }
+    /// Every 100th query: the one GOW3_TRACE_OCCLUSION describes.
+    [[nodiscard]] bool OcclusionQueryTraced() const noexcept {
+        return occlusion_active && occlusion_count % 100 == 0;
+    }
 
     /// Sets a function to be called on every scheduler submission.
     /// gow3: every submission ends with a barrier making GPU writes visible to the host
@@ -969,6 +973,7 @@ private:
     std::vector<u32> occlusion_slots; ///< the slots of the query being recorded
     u32 occlusion_next = 0;
     bool occlusion_active = false; ///< between BeginOcclusionQuery and EndOcclusionQuery
+    u32 occlusion_count = 0;       ///< queries begun (diagnostics)
     bool occlusion_open = false;   ///< the last slot counts in the open render pass
     struct PendingOp {
         Common::UniqueFunction<void> callback;

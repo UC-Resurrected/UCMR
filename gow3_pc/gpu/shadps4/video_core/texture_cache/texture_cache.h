@@ -395,6 +395,9 @@ public:
     /// Net games: the stencil bits of the depth image that held a stencil plane, copied to the
     /// one taking it over (GOW3_STENCIL_CARRY, texture_cache.cpp).
     void CarryStencil(Image& from, Image& to);
+    /// gow3 diagnostics (GOW3_TRACE_OCCLUSION=1): whether `image` is, or could stand for, a
+    /// depth buffer's stencil plane, and why not.
+    std::string DescribeStencilLink(const Image& image);
 
     /// gow3 (GOW3_HTILE_KEEP_CLEARS): a shader fill of the HTILE surface of a depth image freed
     /// since (no live metadata there). The clear is kept for the depth image that comes back with

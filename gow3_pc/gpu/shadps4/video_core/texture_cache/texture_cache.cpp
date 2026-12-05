@@ -1525,6 +1525,40 @@ void TextureCache::CarryStencil(Image& from, Image& to) {
     }
 }
 
+std::string TextureCache::DescribeStencilLink(const Image& image) {
+    if (image.info.props.is_depth) {
+        return fmt::format("depth image {:#x} {}x{} {}, stencil plane {:#x}",
+                           image.info.guest_address, image.info.size.width,
+                           image.info.size.height, vk::to_string(image.info.pixel_format),
+                           image.info.stencil_addr);
+    }
+    std::string text =
+        fmt::format("{:#x} {}x{} {} ({} bits), linked {}", image.info.guest_address,
+                    image.info.size.width, image.info.size.height,
+                    vk::to_string(image.info.pixel_format), image.info.num_bits,
+                    image.depth_id ? 1 : 0);
+    bool found = false;
+    for (const StencilPlane& plane : stencil_planes) {
+        if (plane.address == 0) {
+            continue;
+        }
+        const bool live = IsLiveDepth(plane.depth_id, plane.depth_uid);
+        if (plane.address == image.info.guest_address) {
+            found = true;
+            text += fmt::format("; its plane's depth image is {}", live ? "live" : "gone");
+            if (live) {
+                const Image& depth_image = slot_images[plane.depth_id];
+                text += fmt::format(" ({:#x} {}x{})", depth_image.info.guest_address,
+                                    depth_image.info.size.width, depth_image.info.size.height);
+            }
+        }
+    }
+    if (!found) {
+        text += "; no depth buffer was bound with a stencil plane at this address";
+    }
+    return text;
+}
+
 bool TextureCache::KeepHtileClears() {
     static const bool enabled = [] {
         const char* value = std::getenv("GOW3_HTILE_KEEP_CLEARS");

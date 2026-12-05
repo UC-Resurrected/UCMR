@@ -281,6 +281,7 @@ void Scheduler::BeginOcclusionQuery() {
     EndRendering();
     occlusion_slots.clear();
     occlusion_active = true;
+    ++occlusion_count;
 }
 
 void Scheduler::CloseOcclusionSlot() {

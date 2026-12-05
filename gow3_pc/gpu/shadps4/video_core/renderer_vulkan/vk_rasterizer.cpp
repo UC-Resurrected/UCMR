@@ -6404,10 +6404,15 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             // traced shader resolved to. No GpuModified flag: the GPU never wrote this image since
             // it was made, so it holds the guest memory's bytes; target 1: a render target of the
             // same draw (a feedback read).
-            if (TracedShader(stage.pgm_hash) ||
-                (TraceOcclusionDraws() && scheduler.OcclusionQueryActive())) {
+            const bool occlusion_traced =
+                TraceOcclusionDraws() && scheduler.OcclusionQueryTraced();
+            if (occlusion_traced) {
+                std::printf("Occlusion trace: stencil link of binding %u: %s\n", binding_index,
+                            texture_cache.DescribeStencilLink(image).c_str());
+            }
+            if (TracedShader(stage.pgm_hash) || occlusion_traced) {
                 static std::atomic<int> traced{0};
-                if (traced.fetch_add(1) < 80) {
+                if (occlusion_traced || traced.fetch_add(1) < 80) {
                     std::printf("PS trace image: shader %08llx binding %u -> %#llx %ux%u levels %u %s "
                                 "flags %#x (gpu modified %d) target %d storage %d\n",
                                 static_cast<unsigned long long>(stage.pgm_hash), binding_index,
@@ -6784,11 +6789,12 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         }();
         const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
         static std::atomic<int> traced{0};
+        const bool occlusion_traced = TraceOcclusionDraws() && scheduler.OcclusionQueryTraced();
         const bool trace_draw =
             ps && ((!trace_ps.empty() &&
                     std::ranges::find(trace_ps, ps->pgm_hash) != trace_ps.end()) ||
-                   (TraceOcclusionDraws() && scheduler.OcclusionQueryActive()));
-        if (trace_draw && traced.fetch_add(1) < 60) {
+                   occlusion_traced);
+        if (trace_draw && (occlusion_traced || traced.fetch_add(1) < 60)) {
             const auto* vs = pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
             std::string text = fmt::format("PS trace: ps {:08x} vs {:08x}", ps->pgm_hash, vs ? vs->pgm_hash : 0);
             for (u32 cb = 0; cb < cb_descs.size(); ++cb) {
