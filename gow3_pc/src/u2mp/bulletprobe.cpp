@@ -1,4 +1,4 @@
-// u2mp diagnostics (GOW3_BULLET_PEEK=1, or 2 to also test every layer): what an instant bullet's collision probe reports.
+// u2mp diagnostics (GOW3_BULLET_PEEK=1, 2 to also test every layer, 3 to also clear the exclusion flag): what an instant bullet's collision probe reports.
 //
 // An instant bullet (ProjectileBulletInstant) kicks one collision probe per step and evaluates it on the next update
 // (0xaf8e80, called from the bullet update at 0xafa09e). The evaluation takes the probe's first hit and returns
@@ -81,6 +81,24 @@ U2MP_GUEST bool filter_check(void *filter, uint32_t a, uint32_t b) {
     return result;
 }
 
+// GOW3_BULLET_PEEK=3 logs as 1 and also clears the exclusion flag the bullet probes ask for (0x200, exclusion bit 27
+// of the probe word): the probes then no longer skip surfaces whose collision filter carries that bit. A test: if walls
+// then stop bullets, that bit is what lets them through.
+constexpr uint64_t kExclusionSites[] = {0xad4265, 0xaf8b57, 0xaf9274, 0xb0143d};   // mov ecx, 0x200 before 0x4f0ca0
+
+void clear_exclusion(int &installed) {
+    static const unsigned char kMov[] = {0xb9, 0x00, 0x02, 0x00, 0x00};
+    for (uint64_t site : kExclusionSites)
+        if (!image.executable(site, sizeof kMov) || !image.matches(site, kMov, sizeof kMov)) {
+            log("bullet probe: exclusion flag at 0x%llx differs, left alone", (unsigned long long)site);
+            return;
+        }
+    for (uint64_t site : kExclusionSites) image.base[site + 2] = 0;   // mov ecx, 0
+    log("bullet probe: bullets no longer skip surfaces with exclusion flag 0x200 (%zu sites, test)",
+        sizeof kExclusionSites / sizeof *kExclusionSites);
+    installed += 1;
+}
+
 template <typename T> T rd(const unsigned char *p, uint64_t offset) {
     T v;
     std::memcpy(&v, p + offset, sizeof v);
@@ -125,8 +143,10 @@ U2MP_GUEST int evaluate(void *bullet, float *pos, float *normal, void **object, 
 
 void install_bulletprobe(int &installed) {
     const char *env = std::getenv("GOW3_BULLET_PEEK");
-    if (!image.base || !env || (std::strcmp(env, "1") != 0 && std::strcmp(env, "2") != 0)) return;
+    if (!image.base || !env || (std::strcmp(env, "1") != 0 && std::strcmp(env, "2") != 0 && std::strcmp(env, "3") != 0))
+        return;
     if (retarget_call(kEvaluateCall, fEvaluate, reinterpret_cast<void *>(&evaluate), "bullet probe log")) installed += 1;
+    if (std::strcmp(env, "3") == 0) clear_exclusion(installed);
     if (std::strcmp(env, "2") != 0) return;
     if (retarget_call(kLayersCall, fLayers, reinterpret_cast<void *>(&all_layers), "bullet probe: every layer")) installed += 1;
     for (uint64_t site : kFilterSites)
