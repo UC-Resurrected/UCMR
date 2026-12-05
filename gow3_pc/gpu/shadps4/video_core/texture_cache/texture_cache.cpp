@@ -1592,34 +1592,64 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
         // stencil plane. Games reuse memory: a color texture that later starts at this address
         // must not be redirected to the depth-stencil image (Uncharted: an RGBA8 960x540
         // texture sampled as the D32S8 buffer read past its memory, GPU page fault).
+        // gow3 5 Dec 2026: every such image follows the depth buffer, not only the one found
+        // last. The placeholder and an 8-bit texture of the stencil are two images at one address
+        // (the texture does not match the format-less placeholder, so it gets an image of its
+        // own); with one link the other kept reading its own memory, zeros: Uncharted's
+        // crosshair test (an occlusion query whose shader reads the stencil) never saw a character.
         const ImageId depth_id = image_id;
-        ImageId stencil_id{};
+        boost::container::small_vector<ImageId, 4> stencil_ids;
         ForEachImageInRegion(desc.info.stencil_addr, desc.info.stencil_size,
                              [&](ImageId candidate_id, Image& candidate) {
                                  if (candidate_id != depth_id &&
                                      candidate.info.guest_address == desc.info.stencil_addr &&
                                      IsStencilProxyCandidate(candidate)) {
-                                     stencil_id = candidate_id;
+                                     stencil_ids.push_back(candidate_id);
                                  }
                              });
-        if (!stencil_id) {
+        if (stencil_ids.empty()) {
             ImageInfo info{};
             info.guest_address = desc.info.stencil_addr;
             info.guest_size = desc.info.stencil_size;
             info.size = desc.info.size;
-            stencil_id = slot_images.insert(instance, runtime, slot_image_views, info);
+            const ImageId stencil_id =
+                slot_images.insert(instance, runtime, slot_image_views, info);
             RegisterImage(stencil_id);
+            stencil_ids.push_back(stencil_id);
         }
         // gow3 18 Oct 2026: the insert above moves every image when the slot vector grows
         // (Reserve), so `image` may point into freed memory: fetched again (the user's U2 crash
         // after 38 minutes, a read of image_uid here).
         Image& depth_image = slot_images[image_id];
-        Image& stencil_image = slot_images[stencil_id];
-        TouchImage(stencil_image);
-        if (const ImageId owner = GetAssociatedDepth(stencil_image); owner && owner != image_id) {
-            CarryStencil(slot_images[owner], depth_image);
+        // gow3 diagnostics (GOW3_TRACE_OCCLUSION=1): the stencil planes depth buffers are bound
+        // with, and how many images stand for each.
+        static const bool trace = std::getenv("GOW3_TRACE_OCCLUSION") != nullptr;
+        if (trace) {
+            static std::set<std::tuple<VAddr, VAddr, size_t>> logged;
+            if (logged.size() < 40 &&
+                logged.emplace(depth_image.info.guest_address, desc.info.stencil_addr,
+                               stencil_ids.size())
+                    .second) {
+                std::printf("Depth target %#llx %ux%u: stencil plane %#llx, %zu images stand for "
+                            "it\n",
+                            static_cast<unsigned long long>(depth_image.info.guest_address),
+                            depth_image.info.size.width, depth_image.info.size.height,
+                            static_cast<unsigned long long>(desc.info.stencil_addr),
+                            stencil_ids.size());
+                std::fflush(stdout);
+            }
         }
-        stencil_image.AssociateDepth(image_id, depth_image.image_uid);
+        bool carried = false;
+        for (const ImageId stencil_id : stencil_ids) {
+            Image& stencil_image = slot_images[stencil_id];
+            TouchImage(stencil_image);
+            if (const ImageId owner = GetAssociatedDepth(stencil_image);
+                owner && owner != image_id && !carried) {
+                CarryStencil(slot_images[owner], depth_image);
+                carried = true;
+            }
+            stencil_image.AssociateDepth(image_id, depth_image.image_uid);
+        }
         return depth_image.FindView(desc.view_info, false);
     }
 
