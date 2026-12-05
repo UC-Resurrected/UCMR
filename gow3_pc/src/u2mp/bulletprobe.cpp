@@ -1,4 +1,4 @@
-// u2mp diagnostics (GOW3_BULLET_PEEK=1, 2 to also test every layer, 3 to also clear the exclusion flag): what an instant bullet's collision probe reports.
+// u2mp diagnostics (GOW3_BULLET_PEEK=1, 2 to also test every layer, 3 to also clear the exclusion flag, 4 for both): what an instant bullet's collision probe reports.
 //
 // An instant bullet (ProjectileBulletInstant) kicks one collision probe per step and evaluates it on the next update
 // (0xaf8e80, called from the bullet update at 0xafa09e). The evaluation takes the probe's first hit and returns
@@ -26,7 +26,8 @@ constexpr uint64_t kStart = 0x3a0, kStep = 0x3c0;
 constexpr uint64_t kFilter = 0x2c;             // collision filter word in a hit body (collidable)
 // GOW3_BULLET_PEEK=2 also lets the probe test every layer (the bullet asks for layers 1-9, mask 0x3fe), to show the
 // layer of what it skips
-constexpr uint64_t kLayersCall = 0xaf927f;     // call of the probe layer set-up in KickCollisionProbe
+// calls of the probe layer set-up: pellet, first probe, KickCollisionProbe, and the fourth bullet probe
+constexpr uint64_t kLayersCalls[] = {0xad4277, 0xaf8b5f, 0xaf927f, 0xb01445};
 constexpr uint64_t fLayers = 0x4f0ca0;         // (probe, query, layer mask, flags, arg)
 
 using EvaluateFn = int(U2MP_GUEST *)(void *, float *, float *, void **, uint32_t *, void *, void *);
@@ -59,7 +60,10 @@ std::mutex g_seen_lock;
 uint32_t g_seen[96];
 unsigned g_nseen = 0;
 
-bool bullet_word(uint32_t w) { return (w >> 31) && ((w >> 26) & 31) == 2 && (w & 0xfdfd) == 0xfdfd; }
+bool bullet_word(uint32_t w) {
+    const uint32_t flags = (w >> 26) & 31;
+    return (w >> 31) && (flags == 2 || flags == 0) && (w & 0xfdfd) == 0xfdfd;
+}
 
 U2MP_GUEST bool filter_check(void *filter, uint32_t a, uint32_t b) {
     const auto check = reinterpret_cast<FilterFn>(image.base + fFilter);
@@ -143,12 +147,14 @@ U2MP_GUEST int evaluate(void *bullet, float *pos, float *normal, void **object, 
 
 void install_bulletprobe(int &installed) {
     const char *env = std::getenv("GOW3_BULLET_PEEK");
-    if (!image.base || !env || (std::strcmp(env, "1") != 0 && std::strcmp(env, "2") != 0 && std::strcmp(env, "3") != 0))
-        return;
+    // 4: both 2 and 3 (every layer and no exclusion flag): whatever the bullet's line crosses in the collision world
+    const int mode = env && env[0] >= '1' && env[0] <= '4' && !env[1] ? env[0] - '0' : 0;
+    if (!image.base || !mode) return;
     if (retarget_call(kEvaluateCall, fEvaluate, reinterpret_cast<void *>(&evaluate), "bullet probe log")) installed += 1;
-    if (std::strcmp(env, "3") == 0) clear_exclusion(installed);
-    if (std::strcmp(env, "2") != 0) return;
-    if (retarget_call(kLayersCall, fLayers, reinterpret_cast<void *>(&all_layers), "bullet probe: every layer")) installed += 1;
+    if (mode == 3 || mode == 4) clear_exclusion(installed);
+    if (mode != 2 && mode != 4) return;
+    for (uint64_t site : kLayersCalls)
+        if (retarget_call(site, fLayers, reinterpret_cast<void *>(&all_layers), "bullet probe: every layer")) installed += 1;
     for (uint64_t site : kFilterSites)
         if (retarget_call(site, fFilter, reinterpret_cast<void *>(&filter_check), "bullet probe: filter check")) installed += 1;
 }
