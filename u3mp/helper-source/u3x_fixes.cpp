@@ -4320,7 +4320,8 @@ template<class Crossplay, class Party>
 [[gnu::section(".text.pl01a"), gnu::noinline, clang::minsize]]
 void u3x_lead_party_start(uintptr_t base, Crossplay &st, Party &pst) {
     using namespace xp;
-    auto send = [&](const uint8_t *member, uint32_t type, const void *data, uint32_t size) {
+    // always inline: a lambda of a template gets its own comdat section, which the helper link cannot place
+    auto send = [&](const uint8_t *member, uint32_t type, const void *data, uint32_t size) __attribute__((always_inline)) {
         return pmsg::u3x_try_party_send(base, member, type, data, size, pst, st.log);
     };
     uint8_t *ps = reinterpret_cast<uint8_t *>(base + PARTY);
