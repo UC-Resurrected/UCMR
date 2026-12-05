@@ -87,7 +87,8 @@ bool replace_function(uint64_t offset, unsigned length, void *host, const char *
 }
 
 bool retarget_call(uint64_t offset, uint64_t expected_target, void *host, const char *name) {
-    if (!image.executable(offset, 5) || image.base[offset] != 0xe8) {
+    // a call (e8) or a tail jump (e9) with a 32-bit displacement: the same retarget for both
+    if (!image.executable(offset, 5) || (image.base[offset] != 0xe8 && image.base[offset] != 0xe9)) {
         log("%s at 0x%llx: not a call, left alone", name, (unsigned long long)offset);
         return false;
     }
@@ -177,6 +178,8 @@ extern "C" int u2mp_install(unsigned char *base, uint64_t size, const uint64_t *
     install_ticker(installed);       // PAGE_MULTIPLAYER stats ticker (session.cpp page_handler refreshes it)
     install_rosternames(installed);  // team list rows: display name from the nick
     install_solocoop(installed);
+    install_bulletcover(installed);
+    install_bulletprobe(installed);
     install_matchend(installed);     // after install_frontend: wraps session.cpp's Playing slot
     install_visibility(installed);   // per-frame call comes from matchend
     install_netanim(installed);

@@ -334,6 +334,39 @@ bool MultiwaveLdsBarriers(u64 pgm_hash) {
     return std::ranges::any_of(hashes, [pgm_hash](u64 hash) { return hash == ~0ULL || hash == pgm_hash; });
 }
 
+// gow3 4 Dec 2026: a group smaller than 64 threads is a single GCN wave, which runs in lockstep,
+// so such shaders pass data through LDS without barriers as well. On NVIDIA a warp's threads do
+// not run in lockstep (each thread is scheduled on its own), and without a barrier nothing makes
+// one thread's LDS write visible to another or keeps it from being overwritten first. The mesh
+// ray casts' closest-hit pass (cs c92150ba, 16 threads: thread 0 copies each hit to LDS, the
+// thread of that hit's ray compares it with the closest hit so far and stores it, then thread 0
+// copies the next hit) could keep a farther hit or mix two hits on NVIDIA: bullets went through
+// cover and still hit the characters behind it (Uncharted 2 and 3, campaign and multiplayer).
+// GOW3_LDS_BARRIERS_SUBWAVE: unset = the shaders below, 0 = none, 1 = every compute shader with
+// a group under 64 threads, or hex hashes separated by commas.
+bool SubwaveLdsBarriers(u64 pgm_hash) {
+    static const std::vector<u64> hashes = [] {
+        const char* env = std::getenv("GOW3_LDS_BARRIERS_SUBWAVE");
+        if (!env) {
+            return std::vector<u64>{0xc92150baULL};
+        }
+        if (env[0] == '1' && env[1] == 0) {
+            return std::vector<u64>{~0ULL};
+        }
+        std::vector<u64> list;
+        for (const char* s = env; s && *s;) {
+            char* next{};
+            const u64 hash = std::strtoull(s, &next, 16);
+            if (hash > 1) {
+                list.push_back(hash);
+            }
+            s = next && *next == ',' ? next + 1 : nullptr;
+        }
+        return list;
+    }();
+    return std::ranges::any_of(hashes, [pgm_hash](u64 hash) { return hash == ~0ULL || hash == pgm_hash; });
+}
+
 // gow3 17 Oct 2026: shaders whose ifs/loops around the game's own barriers count as uniform
 // (FindBarrierRegions). Both cloth solvers: 809864d3 has the same convergence loop as 1c957b01
 // (exit read from lds[0], 17 instead of 47 barriers in it without the rule) and still flung
@@ -403,16 +436,19 @@ void SharedMemoryBarrierPass(IR::Program& program, const RuntimeInfo& runtime_in
                     lds_ops, barriers, profile.subgroup_size,
                     !profile.needs_lds_barriers                    ? "skipped"
                     : threadgroup_size == GcnSubgroupSize          ? "inserts barriers"
+                    : threadgroup_size < GcnSubgroupSize
+                        ? (SubwaveLdsBarriers(program.info.pgm_hash) ? "inserts sub-wave barriers" : "skipped")
                     : MultiwaveLdsBarriers(program.info.pgm_hash) ? "inserts multi-wave barriers"
                                                                    : "skipped");
         std::fflush(stdout);
     }
     // The compiler can only omit barriers when the local workgroup size is the same as the HW
     // subgroup. gow3: groups of several waves too, on GPUs with 32-lane subgroups (see
-    // MultiwaveLdsBarriers).
+    // MultiwaveLdsBarriers), and groups smaller than one wave (SubwaveLdsBarriers).
     const bool multiwave = MultiwaveLdsBarriers(program.info.pgm_hash);
     const bool wave_split = profile.subgroup_size < GcnSubgroupSize;
     const bool eligible = threadgroup_size == GcnSubgroupSize ||
+                          (threadgroup_size < GcnSubgroupSize && SubwaveLdsBarriers(program.info.pgm_hash)) ||
                           (multiwave && wave_split && threadgroup_size > GcnSubgroupSize &&
                            threadgroup_size % GcnSubgroupSize == 0);
     if (shared_memory_size == 0 || !eligible || !profile.needs_lds_barriers) {
@@ -421,7 +457,7 @@ void SharedMemoryBarrierPass(IR::Program& program, const RuntimeInfo& runtime_in
     using Type = IR::AbstractSyntaxNode::Type;
     u32 divergence_depth{};
     NodeSet divergence_end;
-    const bool group_check = threadgroup_size != GcnSubgroupSize;
+    const bool group_check = threadgroup_size > GcnSubgroupSize;   // one wave: lockstep rules
     if (group_check) {
         // An early return could leave waves short of a barrier added below: skip such shaders.
         for (size_t i = 0; i + 1 < program.syntax_list.size(); ++i) {
