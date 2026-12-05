@@ -305,6 +305,7 @@ void Scheduler::EndOcclusionQuery(std::function<void(u64)> done) {
         DeferPriorityOperation([this, slots = std::move(occlusion_slots), done = std::move(done)] {
             const vk::Device device = instance.GetDevice();
             u64 samples = 0;
+            u32 available = 0;
             for (const u32 slot : slots) {
                 u64 value[2] = {}; // the count, then whether it is available
                 const auto result = device.getQueryPoolResults(
@@ -312,7 +313,18 @@ void Scheduler::EndOcclusionQuery(std::function<void(u64)> done) {
                     vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWithAvailability);
                 if (result == vk::Result::eSuccess && value[1]) {
                     samples += value[0];
+                    ++available;
                 }
+            }
+            // gow3 diagnostics (GOW3_TRACE_OCCLUSION=1): what every 30th query came to.
+            static const bool trace = std::getenv("GOW3_TRACE_OCCLUSION") != nullptr;
+            static u32 traced = 0;
+            if (trace && traced++ % 30 == 0) {
+                std::printf("Occlusion query %u: %zu render passes, %u counts available, "
+                            "%llu samples\n",
+                            traced, slots.size(), available,
+                            static_cast<unsigned long long>(samples));
+                std::fflush(stdout);
             }
             done(samples);
         });

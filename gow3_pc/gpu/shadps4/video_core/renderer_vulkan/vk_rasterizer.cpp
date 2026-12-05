@@ -5422,6 +5422,13 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
 
 static bool TracedShader(u64 hash);
 
+// gow3 diagnostics (GOW3_TRACE_OCCLUSION=1): the draws of a guest occlusion query are traced like
+// the shaders of GOW3_TRACE_PS (targets and textures), and the scheduler prints the counts.
+static bool TraceOcclusionDraws() {
+    static const bool on = std::getenv("GOW3_TRACE_OCCLUSION") != nullptr;
+    return on;
+}
+
 // gow3 diagnostics (GOW3_CLOTH_CHECK=1): the CPU-written inputs of Uncharted 3's cloth compute
 // shaders (cs 1c957b01, 809864d3; Sully's shirt flickers as exploding triangles above 30 FPS,
 // 16 Oct) are scanned at each dispatch for non-finite or huge floats; hits are printed with the
@@ -6397,7 +6404,8 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             // traced shader resolved to. No GpuModified flag: the GPU never wrote this image since
             // it was made, so it holds the guest memory's bytes; target 1: a render target of the
             // same draw (a feedback read).
-            if (TracedShader(stage.pgm_hash)) {
+            if (TracedShader(stage.pgm_hash) ||
+                (TraceOcclusionDraws() && scheduler.OcclusionQueryActive())) {
                 static std::atomic<int> traced{0};
                 if (traced.fetch_add(1) < 80) {
                     std::printf("PS trace image: shader %08llx binding %u -> %#llx %ux%u levels %u %s "
@@ -6776,8 +6784,11 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         }();
         const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
         static std::atomic<int> traced{0};
-        if (ps && !trace_ps.empty() && std::ranges::find(trace_ps, ps->pgm_hash) != trace_ps.end() &&
-            traced.fetch_add(1) < 60) {
+        const bool trace_draw =
+            ps && ((!trace_ps.empty() &&
+                    std::ranges::find(trace_ps, ps->pgm_hash) != trace_ps.end()) ||
+                   (TraceOcclusionDraws() && scheduler.OcclusionQueryActive()));
+        if (trace_draw && traced.fetch_add(1) < 60) {
             const auto* vs = pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
             std::string text = fmt::format("PS trace: ps {:08x} vs {:08x}", ps->pgm_hash, vs ? vs->pgm_hash : 0);
             for (u32 cb = 0; cb < cb_descs.size(); ++cb) {

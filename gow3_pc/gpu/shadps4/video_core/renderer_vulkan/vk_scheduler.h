@@ -716,6 +716,10 @@ public:
     /// draws; samples is zero when none passed (non-zero otherwise, not an exact count). Without
     /// `done` the count is dropped.
     void EndOcclusionQuery(std::function<void(u64)> done);
+    /// Whether the draws being recorded are counted (diagnostics).
+    [[nodiscard]] bool OcclusionQueryActive() const noexcept {
+        return occlusion_active;
+    }
 
     /// Sets a function to be called on every scheduler submission.
     /// gow3: every submission ends with a barrier making GPU writes visible to the host
