@@ -8,17 +8,21 @@
 // written when it differs. The launcher builds the list (launcher-qt/native/runtime_env.cpp).
 //
 // GOW3_LIVE_POKE=<name>:<entry>[,<entry>...][;<name>:...]: switches the player turns on and off while the game runs.
-// The launcher's live settings file (UNCHARTED_VOICE_SETTINGS, rewritten whenever a setting changes; looked at twice a
-// second) says "<name>=1" while one is on: its entries are then held like GOW3_POKE's. Each value the game had before
-// the first write is kept, and written back once when the switch goes off, so the game's own value returns.
+// The launcher's live settings file (UNCHARTED_VOICE_SETTINGS, rewritten whenever a setting changes; its time and size
+// looked at every 250 ms) says "<name>=1" while one is on: its entries are then held like GOW3_POKE's. Each value the
+// game had before the first write is kept, and written back once when the switch goes off, so the game's own value
+// returns.
 #include "pokes.h"
-#include "u2mp/voice.h"
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <system_error>
 #include <thread>
 
 #ifdef _WIN32
@@ -188,15 +192,48 @@ bool switched_on(const std::string &text, const std::string &name) {
     return false;
 }
 
+// The live settings file (UNCHARTED_VOICE_SETTINGS; the path in the system's own form), read again when its time or
+// size changed. changed() is true with the text when that differs from the last complete text (its last line "end").
+struct LiveFile {
+    std::filesystem::path path;
+    bool stamped = false;
+    std::filesystem::file_time_type time{};
+    uintmax_t size = 0;
+    std::string last;
+
+    LiveFile() {
+#ifdef _WIN32
+        const wchar_t *v = _wgetenv(L"UNCHARTED_VOICE_SETTINGS");
+#else
+        const char *v = std::getenv("UNCHARTED_VOICE_SETTINGS");
+#endif
+        if (v && *v) path = v;
+    }
+    bool changed(std::string &text) {
+        if (path.empty()) return false;
+        std::error_code ec;
+        const auto t = std::filesystem::last_write_time(path, ec);
+        if (ec) return false;
+        const uintmax_t s = std::filesystem::file_size(path, ec);
+        if (ec || (stamped && t == time && s == size)) return false;
+        std::ifstream in(path, std::ios::binary);
+        std::string read((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (read.find("\nend") == std::string::npos) return false;   // still being written: looked at again next time
+        stamped = true;
+        time = t;
+        size = s;
+        if (read == last) return false;
+        last = text = read;
+        return true;
+    }
+};
+
 void hold() {
-    u2mp::voice::SettingsFile settings;
-    if (!live.empty()) settings.open(u2mp::voice::settings_path());
-    const auto start = std::chrono::steady_clock::now();
+    LiveFile settings;
     for (;;) {
         for (const Poke &k : held) apply(k);
         std::string text;
-        const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-        if (settings.active() && settings.poll(now, text))
+        if (!live.empty() && settings.changed(text))
             for (Live &s : live) {
                 const bool on = switched_on(text, s.name);
                 if (on == s.on) continue;
