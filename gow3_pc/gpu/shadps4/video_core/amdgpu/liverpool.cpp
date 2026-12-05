@@ -2043,9 +2043,6 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                                                  pixel_counter);
                             pixel_counter += OcclusionCounterStep;
                         }
-                    }| OcclusionCounterValidMask;
-                        }
-                        pixel_counter += OcclusionCounterStep;
                     }
                 }
                 break;
