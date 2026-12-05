@@ -4,8 +4,8 @@
 # Players need 64-bit Windows 10 or 11 (on Arm: Windows 11) and a Vulkan graphics card; no Python or MSYS2 of their own.
 #
 # What the package holds:
-#   UCMR_Launcher.exe        what players start (tools/windows_starter/starter.cpp)
-#   launcher-qt\             the launcher's window (Qt 6), launcher\native\ its core and the game starter
+#   UCMR_Launcher.exe        the launcher's window (Qt 6, launcher-qt/), with Qt's DLLs and plugins beside it
+#   launcher\native\         the launcher's core and the game starter
 #   gow3_pc\                 the game runtime with its DLLs
 #   u2mp\, u3mp\             the multiplayer importers (u2import.exe, u3import.exe, u3fix.exe, tables, the helper builds, ffmpeg, objdump)
 #   tools\                   the update installer and the base game's file list
@@ -294,26 +294,23 @@ launcher_core() {   # the launcher's native code: its core and the game starter 
     cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }
 
-starter() {   # UCMR_Launcher.exe with the launcher's icon
-    winres dist/stage/starter.res.o UCMR_Launcher.exe "UCMR Launcher" 100 launcher-qt/assets/UCMR.ico
-    "${CXX[@]}" -O2 -std=c++17 -municode -c tools/windows_starter/starter.cpp -o dist/stage/starter.o
-    "${CXX[@]}" -municode -mwindows -static -s dist/stage/starter.o dist/stage/starter.res.o \
-        -o "$out/UCMR_Launcher.exe"
-}
-
 # the Qt window with what it loads and nothing else
 qt_window() {
     need "$msys/$env/bin/windeployqt6.exe" "install Qt 6 in MSYS2's $env (its qt6-declarative package)"
-    local build=dist/stage/qt-build win=$out/launcher-qt
+    # deployed into a folder of its own first, so only its own files count below, then into the package's top folder:
+    # UCMR_Launcher.exe is the window itself, with Qt beside it, as rpcs3.exe is (a small program that only started
+    # launcher-qt\UCMRLauncher.exe was taken for a dropper by an antivirus engine)
+    local build=dist/stage/qt-build win=dist/stage/qt-window
+    rm -rf "$win"
     cmake -S launcher-qt -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang \
         -DCMAKE_CXX_COMPILER=clang++ "${CMAKE_CACHE[@]}" > /dev/null
     ninja -C "$build" UCMRLauncher > "$build.log" 2>&1 || { tail -40 "$build.log" >&2; exit 1; }
     mkdir -p "$win"
-    llvm-strip -o "$win/UCMRLauncher.exe" "$build/UCMRLauncher.exe"
+    llvm-strip -o "$win/UCMR_Launcher.exe" "$build/UCMR_Launcher.exe"
     # the window is C++ only (no QML): Qt's libraries it links and the plugins they load, no QML imports
     PATH="$msys/$env/share/qt6/bin:$PATH" windeployqt6 --qtpaths "$msys/$env/bin/qtpaths6.exe" --release \
         --no-quick-import --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime \
-        "$win/UCMRLauncher.exe" > "$build-deploy.log" 2>&1 || { tail -40 "$build-deploy.log" >&2; exit 1; }
+        "$win/UCMR_Launcher.exe" > "$build-deploy.log" 2>&1 || { tail -40 "$build-deploy.log" >&2; exit 1; }
     # the Windows platform plugin, the widget style of its file dialogs and the .ico reader; the rest goes
     rm -rf "$win/qml" "$win/qmltooling" "$win/generic" "$win/tls" "$win/networkinformation"
     rm -f "$win/Qt6QuickEffects.dll"   # the window's blur is its own C++ (launcher-qt/src/effects.cpp)
@@ -331,7 +328,7 @@ qt_window() {
         local base=${dll##*/}
         have[${base,,}]=$dll
     done
-    local todo=("$win/UCMRLauncher.exe") file name
+    local todo=("$win/UCMR_Launcher.exe") file name
     while IFS= read -r -d '' file; do todo+=("$file"); done < <(find "$win" -mindepth 2 -name '*.dll' -print0)
     while (( ${#todo[@]} )); do
         file=${todo[0]}
@@ -349,6 +346,7 @@ qt_window() {
     done
     for dll in "$win"/*.dll; do from_msys+=("$(cygpath -m "$msys/$env/bin/$(basename -- "$dll")")"); done
     echo "launcher window: $(du -sh "$win" | cut -f1)"
+    cp -a "$win"/. "$out/"
 }
 
 texts() {
@@ -464,7 +462,6 @@ u2_import
 u3_import
 launcher_core
 qt_window
-starter
 texts
 aa_files
 licenses

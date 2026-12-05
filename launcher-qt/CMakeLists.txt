@@ -39,10 +39,11 @@ qt_add_executable(UCMRLauncher
 )
 target_include_directories(UCMRLauncher PRIVATE native)   # native.h: the core's API types
 if (WIN32)
-    set_target_properties(UCMRLauncher PROPERTIES WIN32_EXECUTABLE ON)   # a window program, no console
+    # a window program, no console; named as players start it (the package's top folder, tools/package_windows.sh)
+    set_target_properties(UCMRLauncher PROPERTIES WIN32_EXECUTABLE ON OUTPUT_NAME UCMR_Launcher)
     # version information, manifest and icon (Qt's window icon is the resource named IDI_ICON1)
     include(../tools/winres/ucmr.cmake)
-    ucmr_winres(UCMRLauncher "UCMR launcher window" ICON IDI_ICON1 assets/UCMR.ico)
+    ucmr_winres(UCMRLauncher "UCMR Launcher" ICON IDI_ICON1 assets/UCMR.ico)
 elseif (APPLE)
     # macOS: the window is the app (UCMR.app, tools/package_macos.sh): its Info.plist names it, its icon and the oldest
     # macOS; the package's files go into its Contents/Resources/UCMR (src/main.cpp bundleEnvironment)

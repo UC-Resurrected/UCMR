@@ -370,7 +370,7 @@ jobs:
           cat cpu.log
           [[ $status == 0 ]] && grep -q '^CPU check: PASS' cpu.log ||
             { echo "::error title=gow3-probe::CPU check failed under Windows' x64 emulation ($status)"; exit 1; }
-          status=0; timeout 120 "$pkg/launcher-qt/UCMRLauncher.exe" --self-check > self-check.log 2>&1 || status=$?
+          status=0; timeout 120 "$pkg/UCMR_Launcher.exe" --self-check > self-check.log 2>&1 || status=$?
           cat self-check.log
           [[ $status == 0 ]] && grep -q 'self-check: window and launcher core ready' self-check.log ||
             { echo "::error title=launcher::the self-check failed ($status)"; exit 1; }
