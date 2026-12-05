@@ -271,7 +271,7 @@ u3_import() {   # Uncharted 3's importer, its recipe and tools, and the newest m
     fi
 }
 
-launcher_core() {   # the launcher's native code: its core, the game starter, the update installer
+launcher_core() {   # the launcher's native code: its core and the game starter (which also installs updates)
     CLANG64="$msys/$env" bash launcher-qt/native/build.sh
     cp launcher-qt/native/uncharted_native.dll launcher-qt/native/game_starter.exe "$out/launcher/native/"
     if [[ $arch == arm64 ]]; then   # the Controls page's SDL3 (gamepads.cpp): the game runtime's is x86-64
@@ -283,7 +283,13 @@ launcher_core() {   # the launcher's native code: its core, the game starter, th
             [[ $(basename -- "$dll") == uncharted_native.dll ]] || note_msys_file "$env" "$dll"
         done
     fi
-    cp launcher-qt/native/apply_update.exe "$out/tools/"
+    # Launchers up to 0.10.188 install an update by starting the new version's tools\apply_update.exe. That is the game
+    # starter itself, byte for byte, with the launcher core and its DLLs beside it: game_starter --root ... installs the
+    # update (game_starter.cpp). A small program of its own that only starts another one was taken for a dropper by
+    # antivirus engines (24 of 68 on VirusTotal for 0.10.187); newer launchers start launcher\native\game_starter.exe
+    # directly.
+    cp launcher-qt/native/game_starter.exe "$out/tools/apply_update.exe"
+    cp "$out"/launcher/native/*.dll "$out/tools/"
     cp tools/game_files_102.json.gz "$out/tools/"
     cp launcher-qt/assets/UCMR.ico launcher-qt/assets/icon.png launcher-qt/assets/window_icon.bmp "$out/launcher/assets/"
 }
