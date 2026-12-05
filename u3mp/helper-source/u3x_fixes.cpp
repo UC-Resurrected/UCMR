@@ -4431,7 +4431,11 @@ void u3x_lead_party_start(uintptr_t base, Crossplay &st, Party &pst) {
     }
 }
 
-namespace mm254 { extern const uintptr_t PS; }
+namespace mm254 {
+extern const uintptr_t PS, MS;
+inline uint8_t *sess(uintptr_t base, uintptr_t offset);
+}
+namespace xp { bool session_ps3(const uint8_t *session); }
 namespace r2_G39::g39p1 { extern const uint32_t SP_PROTO_SID; }
 namespace r2_S02::s02 { extern const uint32_t SID_PROTO; }
 namespace r2_G49::g49c {
