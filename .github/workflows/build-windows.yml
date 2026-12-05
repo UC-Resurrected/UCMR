@@ -191,7 +191,7 @@ jobs:
       - name: Launcher window check
         run: |
           pkg=dist/UCMR_windows
-          cmp "$pkg/launcher/native/game_starter.exe" "$pkg/tools/apply_update.exe" ||
+          [[ $(sha256sum < "$pkg/launcher/native/game_starter.exe") == $(sha256sum < "$pkg/tools/apply_update.exe") ]] ||
             { echo "::error title=package::tools/apply_update.exe is not the game starter"; exit 1; }
           status=0; timeout 120 "$pkg/UCMR_Launcher.exe" --self-check > self-check.log 2>&1 || status=$?
           cat self-check.log
