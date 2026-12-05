@@ -4924,6 +4924,31 @@ U3X_FN void u3x_online_start_players(uintptr_t base, uint8_t *ss) {
 }
 }  // namespace split_players
 
+namespace v7252 {
+bool is_local(uintptr_t base, const uint8_t *record);
+extern const uintptr_t R_IN_USE, R_GONE, R_INFO;
+}
+namespace svc { uint8_t *profile(uintptr_t base, uint32_t user); }
+
+// A native host ends each team assignment with that player's equipped action.
+// The target is a composite player ID, including the local screen index.
+U3X_FN uint32_t u3x_assigned_taunt(uintptr_t base, uint32_t id) {
+    if (!id) return 0;
+    for (int slot = 0; slot < 10; ++slot) {
+        const uint8_t *player = v7252::record(base, slot);
+        if (!player[v7252::R_IN_USE] || player[v7252::R_GONE] || u3x_net_player_id(player) != id) continue;
+        if (v7252::is_local(base, player)) {
+            const uint32_t user = id >> 12;
+            const uint8_t *profile = user < 2 ? svc::profile(base, user) : nullptr;
+            return profile ? rd<uint32_t>(profile, 0x784) : 0;
+        }
+        if (!player[v7252::R_INFO]) return 0;
+        const uint8_t *info = u3h_np119() + slot * sizeof(PlayerInfo119);
+        return info[7] ? rd<uint32_t>(info, 0) : 0;
+    }
+    return 0;
+}
+
 // ===== end of contributor section =====
 // (keep these three lines unchanged: they separate the contributor section from the parts appended below)
 // (-)
@@ -48725,7 +48750,7 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
         get_bits(b, 1);
         st.ps3_r[sub == 13 ? 1 : 2]++;
         return 1;
-    case 16: case 18:   // AssignTeamDesc / Message Write: u8 0, flag 0, u32 0
+    case 16: case 18:   // AssignTeamDesc / Message Write: native 41-bit extension
         if (sub == 16) turn24_desc(ev);   // v7.276: the character index words in PS3 byte order while written
         reinterpret_cast<Fn>(own)(ev, b);
         if (sub == 16) {
@@ -48735,7 +48760,7 @@ XP_FN int u3x_xp_hook(uintptr_t base, uint64_t *r) {
         if (room(b, 41)) {
             put_bits(b, 0, 8);
             put_bits(b, 0, 1);
-            put_bits(b, 0, 32);
+            put_bits(b, sub == 16 ? u3x_assigned_taunt(base, rd<uint32_t>(ev, 0x14)) : 0, 32);
         } else {
             st.no_room++;
         }
