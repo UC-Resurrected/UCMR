@@ -103,6 +103,58 @@ void clear_exclusion(int &installed) {
     installed += 1;
 }
 
+// GOW3_BULLET_PEEK=4 also takes over the filter check itself, to log what refuses the bullet's probe once layers and
+// exclusion flags no longer can: the rule, as the game applies it to two filter words a and b (bit 31 marks a probe):
+//   two probes never collide;
+//   a probe and a body or triangle: not when both have the same nonzero group (bits 16-25) or share an exclusion bit
+//   (26-30); otherwise when the probe's layer mask (low 16 bits, with bit 0 always on) has the other's layer (low 4);
+//   two bodies: not when they have the same nonzero group and one's subsystem (bits 4-9) is the other's
+//   "don't collide with" subsystem (bits 10-15); otherwise when the filter's layer table (+0x4c, one 32-bit row per
+//   layer) has the pair.
+const char *refusal(const unsigned char *filter, uint32_t a, uint32_t b, bool &result) {
+    const bool pa = a >> 31, pb = b >> 31;
+    const auto group = [](uint32_t w) { return (w >> 16) & 0x3ff; };
+    result = false;
+    if (pa && pb) return "two probes";
+    if (pa || pb) {
+        const uint32_t probe = pa ? a : b, other = pa ? b : a;
+        if (group(probe) && group(probe) == group(other)) return "same group";
+        if ((probe & other) >> 26 & 31) return "shared exclusion bit";
+        result = (((probe & 0xfffe) | 1) >> (other & 15)) & 1;
+        return result ? nullptr : "layer not in the mask";
+    }
+    if (group(a) && group(a) == group(b)) {
+        const uint32_t sub_a = (a >> 4) & 63, sub_b = (b >> 4) & 63, not_a = (a >> 10) & 63, not_b = (b >> 10) & 63;
+        if ((sub_a && sub_a == not_b) || (not_a && not_a == sub_b)) return "same group, excluded subsystem";
+    }
+    uint32_t row;
+    std::memcpy(&row, filter + 0x4c + 4 * (a & 15), 4);
+    result = (row >> (b & 15)) & 1;
+    return result ? nullptr : "layer table";
+}
+
+uint64_t g_refused[128];
+unsigned g_nrefused = 0;
+
+U2MP_GUEST bool filter_all(void *filter, uint32_t a, uint32_t b) {
+    bool result;
+    const char *why = refusal(static_cast<const unsigned char *>(filter), a, b, result);
+    const uint32_t probe = bullet_word(a) ? a : bullet_word(b) ? b : 0;
+    if (why && probe) {
+        const uint32_t other = probe == a ? b : a;
+        const uint64_t key = uint64_t(other) << 32 | (probe & 0x03ff0000u);
+        std::lock_guard<std::mutex> hold(g_seen_lock);
+        bool seen = false;
+        for (unsigned i = 0; i < g_nrefused && !seen; i++) seen = g_refused[i] == key;
+        if (!seen && g_nrefused < sizeof g_refused / sizeof *g_refused) {
+            g_refused[g_nrefused++] = key;
+            log("bullet probe: refused filter 0x%x (layer %u, flags 0x%x, group 0x%x) for probe 0x%x (group 0x%x): %s",
+                other, other & 15, (other >> 26) & 31, (other >> 16) & 0x3ff, probe, (probe >> 16) & 0x3ff, why);
+        }
+    }
+    return result;
+}
+
 template <typename T> T rd(const unsigned char *p, uint64_t offset) {
     T v;
     std::memcpy(&v, p + offset, sizeof v);
@@ -155,6 +207,14 @@ void install_bulletprobe(int &installed) {
     if (mode != 2 && mode != 4) return;
     for (uint64_t site : kLayersCalls)
         if (retarget_call(site, fLayers, reinterpret_cast<void *>(&all_layers), "bullet probe: every layer")) installed += 1;
+    if (mode == 4) {
+        // the start of the check: two instructions, 5 bytes (mov esi to ecx; shr ecx, 31)
+        static const unsigned char kStart[] = {0x89, 0xf1, 0xc1, 0xe9, 0x1f};
+        if (image.matches(fFilter, kStart, sizeof kStart) &&
+            replace_function(fFilter, sizeof kStart, reinterpret_cast<void *>(&filter_all), "bullet probe: filter rule"))
+            installed += 1;
+        return;
+    }
     for (uint64_t site : kFilterSites)
         if (retarget_call(site, fFilter, reinterpret_cast<void *>(&filter_check), "bullet probe: filter check")) installed += 1;
 }
