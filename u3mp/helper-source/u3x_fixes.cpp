@@ -4676,6 +4676,92 @@ extern "C" U3X_FN void u3x_follow_monitor(uintptr_t base, int arg) {
 }
 // End of followed-room handshake.
 
+namespace r2_G13::g13p2 {
+extern const uintptr_t PARTY_SESSION, SS_JOIN_DONE, SS_JOIN_CODE, SS_JOINED;
+extern const uint32_t RECORD_SIZE;
+inline uint8_t *binding(void *be, uint32_t k);
+U3X_FN static uint32_t room_joined(void *, uintptr_t, uint8_t *, uint32_t);
+U3X_FN static uint32_t search_results(void *, const uint8_t *, uint32_t);
+U3X_FN static void member_joined(void *, uintptr_t, const uint8_t *);
+U3X_FN static void member_left(void *, uintptr_t, const uint8_t *);
+U3X_FN static void room_lost(void *, uintptr_t, const uint8_t *, uint32_t);
+U3X_FN static void member_data(void *, const uint8_t *);
+U3X_FN static void room_name(void *, const uint8_t *);
+U3X_FN static void room_changed(void *, uintptr_t, const uint8_t *, uint32_t);
+}
+extern "C" int u3x_room_cookie_index(void *, uint32_t);
+
+namespace invite_room {
+// A directed friend answer names a room. The service can answer that Join with
+// a different, unregistered room owned and occupied solely by the joiner.
+// Let the ordinary receiver handle creates, legitimate redirects and replies
+// claimed by another session. Only a complete reply can finish an operation.
+template<class GetJoin>
+U3X_FN bool u3x_refuse_solo_redirect(void *be, uintptr_t base, uint8_t *m, uint32_t n, GetJoin get_join) {
+    using namespace r2_G13::g13p2;
+    if (n < 160 + RECORD_SIZE || rd<uint16_t>(m, 26) != 1) return false;
+    const uint16_t self = rd<uint16_t>(m, 14);
+    if (!self || rd<uint16_t>(m, 12) != self || rd<uint16_t>(m + 160, 36) != self) return false;
+    const int k = u3x_room_cookie_index(be, rd<uint32_t>(m, 8));
+    if (k < 0) return false;
+    uint8_t *ss = binding(be, k);
+    if (ss != reinterpret_cast<uint8_t *>(base + PARTY_SESSION) || ss[SS_JOIN_DONE]) return false;
+    uint64_t *pending = u3h_onb_pj();
+    const uint64_t room = rd<uint64_t>(m, 16);
+    if (!room || !pending[k] || pending[k] == room) return false;
+    for (int i = 0; i < 4; ++i)
+        if (pending[i] == room && binding(be, i)) return false;
+    auto *join = get_join();
+    if (!join->waiting || !join->answered || join->pending_id != pending[k] || !join->from[0]) return false;
+    if (xp::same(reinterpret_cast<const char *>(join->from), reinterpret_cast<const char *>(m + 160))) return false;
+    pending[k] = 0;
+    at<int32_t>(reinterpret_cast<uintptr_t>(ss) + SS_JOIN_CODE) = -1;
+    at<uint32_t>(reinterpret_cast<uintptr_t>(ss) + SS_JOINED) = 0;
+    ss[SS_JOIN_DONE] = 1;
+    // Ask the original inviter once for its current party within the existing
+    // popup deadline. A native host receives the ordinary empty Join request.
+    if (!join->retried) {
+        uint8_t to[0x24] = {}, request[0x10] = {};
+        for (unsigned i = 0; i < sizeof(join->from); ++i) to[i] = join->from[i];
+        if (join->hint_ok) { request[9] = 0x4a; request[10] = 2; }
+        join->retried = 1;
+        if (u3h_mq_send(base, to, 0x10b, request, sizeof(request)) >= 0) {
+            join->answered = 0;
+            join->seen = 0;
+        }
+    }
+    return true;
+}
+
+template<class GetJoin>
+U3X_FN uint32_t u3x_receive_room_message(void *be, uintptr_t base, uint8_t *m, uint32_t n, GetJoin get_join) {
+    using namespace r2_G13::g13p2;
+    if (n < 4) return 0;
+    const uint32_t type = rd<uint32_t>(m, 0);
+    if (type == 305) {
+        if (u3x_refuse_solo_redirect(be, base, m, n, get_join)) return 160 + RECORD_SIZE;
+        return room_joined(be, base, m, n);
+    }
+    if (type == 310) return search_results(be, m, n);
+
+    uint32_t size = 0;
+    if (type == 306) size = 120;
+    else if (type == 308) size = 24;
+    else if (type == 312 || type == 313 || type == 317 || type == 319 || type == 321) size = 16;
+    else if (type == 315) size = 80;
+    else if (type == 324) size = 144;
+    if (!size || n < size) return 0;
+
+    if (type == 306) member_joined(be, base, m);
+    else if (type == 308) member_left(be, base, m);
+    else if (type == 312 || type == 313) room_lost(be, base, m, type);
+    else if (type == 315) member_data(be, m);
+    else if (type == 324) room_name(be, m);
+    else room_changed(be, base, m, type);
+    return size;
+}
+}  // namespace invite_room
+
 // ===== end of contributor section =====
 // (keep these three lines unchanged: they separate the contributor section from the parts appended below)
 // (-)
@@ -44515,31 +44601,7 @@ U3X_FN void u3x_onb_info(void *in, const uint8_t *r) {
 
 // Applies the one message at the start of the receive buffer; answers the bytes it used (0 = incomplete or unknown).
 U3X_FN uint32_t u3x_onb_msg_in(void *be) {
-    using namespace g13p2;
-    uint8_t *m = static_cast<uint8_t *>(be) + BE_BUFFER;
-    const uint32_t n = rd<uint32_t>(be, BE_COUNT);
-    const uintptr_t base = rd<uint64_t>(be, BE_BASE);
-    if (n < 4) return 0;
-    const uint32_t type = rd<uint32_t>(m, 0);
-
-    if (type == 305) return room_joined(be, base, m, n);
-    if (type == 310) return search_results(be, m, n);
-
-    uint32_t size = 0;
-    if (type == 306) size = 120;
-    else if (type == 308) size = 24;
-    else if (type == 312 || type == 313 || type == 317 || type == 319 || type == 321) size = 16;
-    else if (type == 315) size = 80;
-    else if (type == 324) size = 144;
-    if (!size || n < size) return 0;
-
-    if (type == 306) member_joined(be, base, m);
-    else if (type == 308) member_left(be, base, m);
-    else if (type == 312 || type == 313) room_lost(be, base, m, type);
-    else if (type == 315) member_data(be, m);
-    else if (type == 324) room_name(be, m);
-    else room_changed(be, base, m, type);
-    return size;
+    return invite_room::u3x_receive_room_message(be, rd<uint64_t>(be, g13p2::BE_BASE), static_cast<uint8_t *>(be) + g13p2::BE_BUFFER, rd<uint32_t>(be, g13p2::BE_COUNT), r2_G21::g21b::join_state);
 }
 
 // The backend's Update slot: takes in what arrived, message by message.
