@@ -5,7 +5,8 @@
 // 0 (nothing hit), 2 (a game object, e.g. a character), 1 or 3 (the world: 1 when bit 14 of the surface flags of the
 // hit is set, 3 otherwise); the update stops the bullet on 3 and lets it go on after an impact on 1. Bullets that
 // leave a mark on cover and still hit the enemy behind it show up here: this logs every hit of the probe (fraction
-// along the step, surface flags, body), the step and the result, so the cause can be read off one test.
+// along the step, surface flags, body, and the body's collision filter word with its layer), the step and the result, so the
+// cause can be read off one test. With 2, the layer mask and flags the bullet asked for are logged too.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +22,7 @@ constexpr uint64_t fSurfaceFlags = 0x4f12a0;   // surface flags of a hit: (probe
 constexpr uint64_t kProbe = 0x2b0;             // the probe inside the bullet
 constexpr uint64_t kResults = 0x308;           // the probe's query results (0x50 each)
 constexpr uint64_t kStart = 0x3a0, kStep = 0x3c0;
+constexpr uint64_t kFilter = 0x2c;             // collision filter word in a hit body (collidable)
 // GOW3_BULLET_PEEK=2 also lets the probe test every layer (the bullet asks for layers 1-9, mask 0x3fe), to show the
 // layer of what it skips
 constexpr uint64_t kLayersCall = 0xaf927f;     // call of the probe layer set-up in KickCollisionProbe
@@ -32,7 +34,13 @@ using LayersFn = uint64_t(U2MP_GUEST *)(void *, uint32_t, uint32_t, uint32_t, vo
 
 unsigned g_lines = 0;
 
-U2MP_GUEST uint64_t all_layers(void *probe, uint32_t query, uint32_t, uint32_t flags, void *arg) {
+unsigned g_layer_lines = 0;
+
+U2MP_GUEST uint64_t all_layers(void *probe, uint32_t query, uint32_t mask, uint32_t flags, void *arg) {
+    if (g_layer_lines < 8) {
+        g_layer_lines++;
+        log("bullet probe: asked for layer mask 0x%x, flags 0x%x (testing every layer instead)", mask, flags);
+    }
     return reinterpret_cast<LayersFn>(image.base + fLayers)(probe, query, 0xffffffffu, flags, arg);
 }
 
@@ -44,7 +52,7 @@ template <typename T> T rd(const unsigned char *p, uint64_t offset) {
 
 U2MP_GUEST int evaluate(void *bullet, float *pos, float *normal, void **object, uint32_t *flags, void *a, void *b) {
     const auto *self = static_cast<const unsigned char *>(bullet);
-    char hits[640];
+    char hits[1024];
     size_t n = 0;
     hits[0] = 0;
     uint32_t count = 0;
@@ -55,8 +63,12 @@ U2MP_GUEST int evaluate(void *bullet, float *pos, float *normal, void **object, 
         for (uint32_t i = 0; list && i < count && i < 8 && n + 80 < sizeof hits; i++) {
             const unsigned char *hit = list + 0x50ull * i;
             const uint32_t f = flags_of(const_cast<unsigned char *>(self) + kProbe, 0, i);
-            n += size_t(std::snprintf(hits + n, sizeof hits - n, " [%.4f flags 0x%x body %p]", rd<float>(hit, 0x10), f,
-                                      rd<void *>(hit, 0x48)));
+            // the collision filter word of the hit body (its broad-phase handle, +0x2c of the collidable): the low five
+            // bits are its collision layer, the one the probe's layer mask tests
+            const auto *body = rd<const unsigned char *>(hit, 0x48);
+            const uint32_t filter = body ? rd<uint32_t>(body, kFilter) : 0;
+            n += size_t(std::snprintf(hits + n, sizeof hits - n, " [%.4f flags 0x%x body %p filter 0x%x layer %u]",
+                                      rd<float>(hit, 0x10), f, static_cast<const void *>(body), filter, filter & 31));
         }
     }
     const float *s = reinterpret_cast<const float *>(self + kStart), *d = reinterpret_cast<const float *>(self + kStep);
