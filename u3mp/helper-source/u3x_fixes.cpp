@@ -4229,6 +4229,36 @@ extern "C" U3X_FN void u3x_pinfo_unlock(uint8_t *rec) {
 }
 
 #pragma clang section text=".text.ext" rodata=".rodata.ext"   // v7.253: back to the file's default (region B), not ""
+extern "C" {
+U3H_IMPORT volatile uint32_t *u3h_invite_notice_slot(uint32_t index);
+U3H_IMPORT int u3h_invite_notice_begin(uint32_t index);
+U3H_IMPORT int32_t u3h_invite_notice_enqueue(uintptr_t base, uint32_t index);
+}
+
+namespace invite_notice {
+constexpr uint32_t completed = 3, waiting_for_queue = 4;
+constexpr uint32_t timeout = 9000;   // 30 seconds at 300 game ticks per second
+U3X_BSS uint32_t first_attempt[4];
+}
+
+// The worker claims queued slots only. Keep a completed send's recipient and record
+// alive until the game thread queues its notification or the session ends.
+extern "C" U3X_FN void u3x_invite_notice_tick(uintptr_t base, uint32_t now, int signed_in) {
+    using namespace invite_notice;
+    for (uint32_t i = 0; i < 4; ++i) {
+        volatile uint32_t *slot = u3h_invite_notice_slot(i);
+        if (!slot) return;
+        const uint32_t state = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+        if (state != completed && state != waiting_for_queue) continue;
+        if (state == completed) {
+            if (!u3h_invite_notice_begin(i)) continue;   // list and delete are owned by their poller
+            first_attempt[i] = now;
+        }
+        const bool retry = signed_in && now - first_attempt[i] < timeout && u3h_invite_notice_enqueue(base, i) < 0;
+        __atomic_store_n(slot, retry ? waiting_for_queue : 0u, __ATOMIC_RELEASE);
+    }
+}
+
 // ===== end of contributor section =====
 // (keep these three lines unchanged: they separate the contributor section from the parts appended below)
 // (-)
