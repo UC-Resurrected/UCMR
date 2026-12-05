@@ -4259,6 +4259,273 @@ extern "C" U3X_FN void u3x_invite_notice_tick(uintptr_t base, uint32_t now, int 
     }
 }
 
+// Keep a custom start pending while the PS3 peer's send allowance is exhausted.
+extern "C" int u3x_start_pc_led(uintptr_t base);
+namespace xp {
+extern const uintptr_t PARTY, MATCH, NET_MENU_MODE, NET_STATE, CLOCK, LOBBY_SEL;
+extern const uint32_t NO_PS3;
+extern const char xt_xp[], xt_no_ng[], xt_sp[], xt_slash[];
+bool is_ps3(const char *name);
+bool same(const char *a, const char *b);
+inline uint8_t *slot(uint8_t *session, uint32_t index);
+bool may_log(Log log);
+void put(uintptr_t base, Log log, Line &line);
+uint32_t ps3_index(uint32_t pc);
+void send_to(uintptr_t base, uint32_t connection, uint32_t type, const void *data, uint32_t size, const char *name);
+}
+
+namespace pmsg {
+extern const uint32_t RATE_WINDOW, RATE_MAX, WAIT_10D;
+extern const char t_rate[], t_go[];
+bool owns(const uint8_t *session);
+bool speaks(const uint8_t *member);
+void follow_block(uintptr_t base, uint8_t *data);
+uint8_t answer(uintptr_t base, const char *name);
+void lobby_out(uintptr_t base, bool on);
+
+struct DeferredStart {
+    bool follow;
+    uint8_t decision; // 0 undecided, 1 go, 2 cancel
+};
+U3X_BSS static DeferredStart deferred_start[10];
+
+template<class Party, class Logger>
+U3X_FN [[clang::minsize]] bool u3x_try_party_send(uintptr_t base, const uint8_t *m, uint32_t type,
+                                                 const void *d, uint32_t n, Party &pst, Logger log) {
+    const char *name = reinterpret_cast<const char *>(m);
+    const uint32_t conn = rd<uint32_t>(m, 0x34), now = at<uint32_t>(base + xp::CLOCK);
+    if (xp::is_ps3(name)) {
+        typename Party::Rate *r = nullptr;
+        for (typename Party::Rate &q : pst.rate)
+            if (q.n && q.conn == conn) r = &q;
+        if (!r || now - r->since >= RATE_WINDOW) {
+            if (!r) r = &pst.rate[pst.rate_next++ & 7];
+            r->conn = conn;
+            r->since = now;
+            r->n = 0;
+        }
+        if (++r->n > RATE_MAX) {
+            if (!pst.held++ && xp::may_log(log)) {
+                Line l;
+                xp::put(base, log, l.s(t_rate).x(type, 3));
+            }
+            return false;
+        }
+    }
+    xp::send_to(base, conn, type, d, n, name);
+    return true;
+}
+}  // namespace pmsg
+
+template<class Crossplay, class Party>
+[[gnu::section(".text.pl01a"), gnu::noinline, clang::minsize]]
+void u3x_lead_party_start(uintptr_t base, Crossplay &st, Party &pst) {
+    using namespace xp;
+    auto send = [&](const uint8_t *member, uint32_t type, const void *data, uint32_t size) {
+        return pmsg::u3x_try_party_send(base, member, type, data, size, pst, st.log);
+    };
+    uint8_t *ps = reinterpret_cast<uint8_t *>(base + PARTY);
+    const uint8_t *ms = reinterpret_cast<const uint8_t *>(base + MATCH);
+    const bool leads = pmsg::owns(ps);
+    const uint32_t mode = at<uint32_t>(base + NET_MENU_MODE) == 2 ? 2 : 0;
+    const uint64_t room = pmsg::owns(ms) && mode == 2 ? rd<uint64_t>(ms, 0x18) : 0;
+    const uint32_t ns = at<uint32_t>(base + NET_STATE), now = at<uint32_t>(base + CLOCK);
+    uint32_t waiting = 0, failed = 0, linked = 0;
+    for (uint32_t i = 0; i < 10; i++) {
+        const uint8_t *m = slot(ps, i);
+        auto &s = st.led[i];
+        auto &held = pmsg::deferred_start[i];
+        const char *name = reinterpret_cast<const char *>(m);
+        const bool led = leads && m[0x25] && rd<uint32_t>(m, 0x2c) != rd<uint32_t>(ps, 0x12e4) && pmsg::speaks(m);
+        if (!led || !same(s.name, name)) {
+            held = {};
+            for (char &c : s.name) c = 0;
+            s.mode = 0xff;
+            s.room = 0;
+            s.go = s.loading = 0;
+            if (!led) continue;
+            for (int c = 0; c < 16 && name[c]; c++) s.name[c] = name[c];
+        }
+        const bool ps3 = is_ps3(name);
+        if (s.mode != mode) {
+            if (s.mode == 2) send(m, 0x115, nullptr, 0);
+            uint32_t d = mode;
+            if (ps3) send(m, 0x110, &d, 4);
+            if (mode == 2) send(m, 0x114, nullptr, 0);
+            s.mode = mode;
+        }
+        if (!ps3 && !u3x_start_pc_led(base)) continue;   // v7.253 start (A5 R9): level-2 PC members on the PS3 path too
+        uint8_t d[0x30];
+        // (v7.254 jip: the 0x11b to a member that joins while this PC's match runs moved to the jip block, A7 R1:
+        // from the match owner, leader or not, to PS3 and level-3 members)
+        const uint32_t sel = static_cast<uint32_t>(static_cast<int32_t>(at<int16_t>(base + LOBBY_SEL)));
+        const bool needs_follow = room && (s.room != room || held.follow);
+        if (needs_follow && ps3 && (st.off || ps3_index(sel) == NO_PS3)) {
+            if (held.follow) {
+                held = {};
+                s.room = 0;
+            }
+            if (st.refused_room != static_cast<uint32_t>(room) && may_log(st.log)) {
+                st.refused_room = static_cast<uint32_t>(room);
+                Line l;
+                put(base, st.log, l.s(xt_xp).s(xt_no_ng).d(sel));
+            }
+        } else if (needs_follow) {
+            if (s.room != room) {
+                held = {};
+                s.room = room; // keep the host's wait active while the handoff is pending
+                s.go = s.loading = 0;
+                pst.ans[i] = 0;
+            }
+            pmsg::follow_block(base, d);
+            held.follow = !send(m, 0x102, d, 0x30);
+            if (held.follow) {
+                ++waiting;
+                continue;
+            }
+            s.room_at = now;
+        } else if (s.room && !room && !s.loading) {   // the start was called off before the level load
+            const uint8_t no = 0;
+            if (!held.follow && s.go != 2 && !send(m, 0x10e, &no, 1)) continue;
+            held = {};
+            s.room = 0;
+        }
+        if (held.decision) {
+            const uint8_t go = held.decision == 1;
+            if (send(m, 0x10e, &go, 1)) {
+                s.go = held.decision;
+                held.decision = 0;
+            }
+            continue;
+        }
+        if (s.room && !s.go) {   // waiting for its 0x10d
+            uint8_t &a = pst.ans[i];
+            if (!a) a = pmsg::answer(base, name);
+            if (a == 1) linked++;
+            else if (a == 0xff || now - s.room_at >= pmsg::WAIT_10D) failed++;
+            else waiting++;
+        }
+        if (s.room && s.go == 1 && ns == 0x2c) s.loading = 1;   // the level load started (v7.253 part 1: no 0x106, see above)
+    }
+    pmsg::lobby_out(base, leads && mode == 2);   // after 0x110 / 0x114 of this frame
+    if (!failed && (waiting || !linked)) return;
+    const uint8_t go = failed ? 0 : 1;
+    for (uint32_t i = 0; i < 10; i++) {
+        auto &s = st.led[i];
+        if (!s.name[0] || !s.room || s.go || (!is_ps3(s.name) && !u3x_start_pc_led(base))) continue;
+        auto &held = pmsg::deferred_start[i];
+        if (held.follow) {
+            if (failed) {
+                held.follow = false;
+                s.go = 2; // this guest never received a follow for the cancelled room
+            }
+            continue;
+        }
+        if (held.decision) continue;
+        const uint8_t decision = go ? 1 : 2;
+        if (send(slot(ps, i), 0x10e, &go, 1)) s.go = decision;
+        else held.decision = decision;
+    }
+    if (may_log(st.log)) {
+        Line l;
+        put(base, st.log, l.s(pmsg::t_go).d(go).s(xt_sp).d(linked).s(xt_slash).d(failed));
+    }
+}
+
+namespace mm254 { extern const uintptr_t PS; }
+namespace r2_G39::g39p1 { extern const uint32_t SP_PROTO_SID; }
+namespace r2_G49::g49c {
+extern const uintptr_t GAME_CMD_LIST;
+extern const uint32_t CMD_CAPACITY, MAX_NOTES, ANIM_TENSE_IDLE, ANIM_BINDPOSE;
+extern const int32_t MAX_LAYERS;
+inline uint32_t *ec();
+void pack_actor_frame(uintptr_t base, uint8_t *bs, uint8_t *actor);
+bool pack_camera(uintptr_t base, uint8_t *bs, uint8_t *actor);
+bool not_found(uint32_t id);
+}
+extern "C" uint8_t *u3x_art_tab(uint8_t *group);
+extern "C" int32_t u3x_tab_find(uint8_t *table, uint32_t id);
+
+// Native multiplayer releases the campaign actor group on entry. Resolve its
+// clip in the actor's other groups, or use the base pose that the actor owns.
+template<class Notes>
+U3X_FN bool u3x_shared_animation_notes(Notes &notes, uint8_t **tabs, uint32_t neutral) {
+    using r2_G39::g39p1::SP_PROTO_SID;
+    for (uint32_t i = 0; i < notes.entries; ++i) {
+        if (notes.gsid[i] && notes.gsid[i] != SP_PROTO_SID) continue;
+        uint32_t wanted = notes.sid[i];
+        int32_t index = -1;
+        uint32_t slot = 0;
+        for (; slot < 8; ++slot) {
+            const uint8_t *group = tabs[slot];
+            if (!group || !rd<uint32_t>(group, 0x18) || rd<uint32_t>(group, 0x18) == SP_PROTO_SID) continue;
+            uint8_t *table = u3x_art_tab(tabs[slot]);
+            if (table && (index = u3x_tab_find(table, wanted)) >= 0) break;
+        }
+        if (index < 0) {
+            slot = 0;
+            const uint32_t name = tabs[0] ? rd<uint32_t>(tabs[0], 0x18) : 0;
+            uint8_t *table = name && name != SP_PROTO_SID ? u3x_art_tab(tabs[0]) : nullptr;
+            if (!table || (index = u3x_tab_find(table, neutral)) < 0)
+                return r2_G49::g49c::not_found(wanted);
+            wanted = neutral;
+        }
+        notes.group[i] = slot;
+        notes.index[i] = static_cast<uint32_t>(index);
+        notes.gsid[i] = rd<uint32_t>(tabs[slot], 0x18);
+        notes.sid[i] = wanted;
+    }
+    return true;
+}
+
+template<class Notes, class List>
+U3X_FN uint32_t u3x_pack_network_pose(uintptr_t base, uint8_t *msg, uint8_t *bs, uint8_t *actor, uint8_t **tabs, int32_t param5,
+                     int32_t param6, uint8_t **buf) {
+    using namespace r2_G49::g49c;
+    uint8_t *controller = rd<uint8_t *>(actor, 0x138);
+    if (!controller) return 0;
+    uint8_t *words = u3h_anim_cmd_buffer();
+    if (!words) {
+        ec()[74] += 1;
+        return 0;
+    }
+    *buf = words;
+
+    struct alignas(16) { uint8_t *buffer; uint32_t capacity, written; uint64_t rest[2]; } block;
+    block.buffer = words;
+    block.capacity = CMD_CAPACITY;
+    block.written = 0;
+    block.rest[0] = 0;
+    block.rest[1] = 0;
+    game_call<void>(base + GAME_CMD_LIST, controller, reinterpret_cast<uint8_t *>(&block));
+    const uint32_t n = block.written < CMD_CAPACITY ? block.written : CMD_CAPACITY;
+    if (ec()[0] & 0x1000) u3h_loop_src119(words, n);
+
+    const bool wide = xp::session_ps3(mm254::sess(base, mm254::MS)) ||
+                      xp::session_ps3(mm254::sess(base, mm254::PS));
+    u3x_bsw(bs, wide ? 1 : 0, 1);
+    pack_actor_frame(base, bs, actor);
+    if ((rd<uint32_t>(msg, 0x148) & 1) && !pack_camera(base, bs, actor)) return 0;
+
+    Notes notes;
+    for (uint32_t i = 0; i < MAX_NOTES; i++) notes.index[i] = notes.group[i] = notes.use[i] = notes.sid[i] = notes.gsid[i] = 0;
+    notes.wide = wide;
+    for (int32_t i = 0; i < MAX_LAYERS; i++) notes.total[i] = 0;
+    notes.entries = 0;
+    notes.uses = 0;
+    const List list = {words, n, 0};
+    if (!collect(base, list, tabs, param5, param6, &notes)) return 0;
+    if (notes.uses > 63 || notes.entries >= 32) {
+        ec()[70] += 1;
+        return 0;
+    }
+    if (wide && !u3x_shared_animation_notes(notes, tabs, param5 ? ANIM_TENSE_IDLE : ANIM_BINDPOSE)) return 0;
+    write_table(bs, &notes);
+    write_commands(base, bs, list, param6, &notes, tabs);
+    return rd<uint32_t>(bs, 8);
+}
+// End of multiplayer pose packing.
+
 // ===== end of contributor section =====
 // (keep these three lines unchanged: they separate the contributor section from the parts appended below)
 // (-)
@@ -13022,49 +13289,7 @@ U3X_FN [[clang::minsize]] void write_commands(uintptr_t base, uint8_t *bs, List 
 }
 
 // 4.14 steps 3 to 14 (the "packing" byte is set around this)
-U3X_FN uint32_t pack(uintptr_t base, uint8_t *msg, uint8_t *bs, uint8_t *actor, uint8_t **tabs, int32_t param5,
-                     int32_t param6, uint8_t **buf) {
-    uint8_t *controller = rd<uint8_t *>(actor, 0x138);
-    if (!controller) return 0;
-    uint8_t *words = u3h_anim_cmd_buffer();
-    if (!words) {
-        ec()[74] += 1;
-        return 0;
-    }
-    *buf = words;
-
-    struct alignas(16) { uint8_t *buffer; uint32_t capacity, written; uint64_t rest[2]; } block;
-    block.buffer = words;
-    block.capacity = CMD_CAPACITY;
-    block.written = 0;
-    block.rest[0] = 0;
-    block.rest[1] = 0;
-    game_call<void>(base + GAME_CMD_LIST, controller, reinterpret_cast<uint8_t *>(&block));
-    const uint32_t n = block.written < CMD_CAPACITY ? block.written : CMD_CAPACITY;
-    if (ec()[0] & 0x1000) u3h_loop_src119(words, n);
-
-    // v7.280: the wide form while a PS3 player is in the session (see write_table), else 12-bit indexes
-    const bool wide = u3x_xp_ps3_present() != 0;
-    u3x_bsw(bs, wide ? 1 : 0, 1);
-    pack_actor_frame(base, bs, actor);
-    if ((rd<uint32_t>(msg, 0x148) & 1) && !pack_camera(base, bs, actor)) return 0;
-
-    Notes notes;
-    for (uint32_t i = 0; i < MAX_NOTES; i++) notes.index[i] = notes.group[i] = notes.use[i] = notes.sid[i] = notes.gsid[i] = 0;
-    notes.wide = wide;
-    for (int32_t i = 0; i < MAX_LAYERS; i++) notes.total[i] = 0;
-    notes.entries = 0;
-    notes.uses = 0;
-    const List list = {words, n, 0};
-    if (!collect(base, list, tabs, param5, param6, &notes)) return 0;
-    if (notes.uses > 63 || notes.entries >= 32) {
-        ec()[70] += 1;
-        return 0;
-    }
-    write_table(bs, &notes);
-    write_commands(base, bs, list, param6, &notes, tabs);
-    return rd<uint32_t>(bs, 8);
-}
+U3X_FN uint32_t pack(uintptr_t base, uint8_t *msg, uint8_t *bs, uint8_t *actor, uint8_t **tabs, int32_t param5, int32_t param6, uint8_t **buf) { return u3x_pack_network_pose<Notes, List>(base, msg, bs, actor, tabs, param5, param6, buf); }
 
 }  // namespace g49c
 
@@ -47246,29 +47471,7 @@ PM_FN bool in_session(const uint8_t *s, const char *name) {
 }
 
 // one message to one member (PC byte order); a PS3 peer gets at most RATE_MAX in RATE_WINDOW
-PM_FN void send(uintptr_t base, const uint8_t *m, uint32_t type, const void *d, uint32_t n) {
-    const char *name = reinterpret_cast<const char *>(m);
-    const uint32_t conn = rd<uint32_t>(m, 0x34), now = at<uint32_t>(base + xp::CLOCK);
-    if (xp::is_ps3(name)) {
-        State::Rate *r = nullptr;
-        for (State::Rate &q : pst.rate)
-            if (q.n && q.conn == conn) r = &q;
-        if (!r || now - r->since >= RATE_WINDOW) {
-            if (!r) r = &pst.rate[pst.rate_next++ & 7];
-            r->conn = conn;
-            r->since = now;
-            r->n = 0;
-        }
-        if (++r->n > RATE_MAX) {
-            if (!pst.held++ && xp::may_log(xp::st.log)) {
-                Line l;
-                xp::put(base, xp::st.log, l.s(t_rate).x(type, 3));
-            }
-            return;
-        }
-    }
-    xp::send_to(base, conn, type, d, n, name);
-}
+PM_FN void send(uintptr_t base, const uint8_t *m, uint32_t type, const void *d, uint32_t n) { u3x_try_party_send(base, m, type, d, n, pst, xp::st.log); }
 // to every member of a session but this PC that speaks the message layer (PS3 members only with ps3_only)
 PM_FN void to_all(uintptr_t base, uintptr_t session, uint32_t type, const void *d, uint32_t n, bool ps3_only = false) {
     const uint8_t *s = reinterpret_cast<const uint8_t *>(base + session);
@@ -47905,82 +48108,7 @@ XP_FN void u3x_xp_search_started(uintptr_t base) {
 // also when the room goes before the level load (the level load has started at net state 0x2c: no cancel after it;
 // v7.253 part 1: no 0x106 there, PS3 sends 0x106 only as a player info request). (v7.254: the 0x11b to a member that
 // joins while this PC's match runs is the jip block's.) PC members keep following by the member data marks.
-XP_FN void u3x_xp_lead_tick(uintptr_t base) {
-    using namespace xp;
-    uint8_t *ps = reinterpret_cast<uint8_t *>(base + PARTY);
-    const uint8_t *ms = reinterpret_cast<const uint8_t *>(base + MATCH);
-    const bool leads = pmsg::owns(ps);
-    const uint32_t mode = at<uint32_t>(base + NET_MENU_MODE) == 2 ? 2 : 0;
-    const uint64_t room = pmsg::owns(ms) && mode == 2 ? rd<uint64_t>(ms, 0x18) : 0;
-    const uint32_t ns = at<uint32_t>(base + NET_STATE), now = at<uint32_t>(base + CLOCK);
-    uint32_t waiting = 0, failed = 0, linked = 0;
-    for (uint32_t i = 0; i < 10; i++) {
-        const uint8_t *m = slot(ps, i);
-        State::Member &s = st.led[i];
-        const char *name = reinterpret_cast<const char *>(m);
-        const bool led = leads && m[0x25] && rd<uint32_t>(m, 0x2c) != rd<uint32_t>(ps, 0x12e4) && pmsg::speaks(m);
-        if (!led || !same(s.name, name)) {
-            for (char &c : s.name) c = 0;
-            s.mode = 0xff;
-            s.room = 0;
-            s.go = s.loading = 0;
-            if (!led) continue;
-            for (int c = 0; c < 16 && name[c]; c++) s.name[c] = name[c];
-        }
-        const bool ps3 = is_ps3(name);
-        if (s.mode != mode) {
-            if (s.mode == 2) pmsg::send(base, m, 0x115, nullptr, 0);
-            uint32_t d = mode;
-            if (ps3) pmsg::send(base, m, 0x110, &d, 4);
-            if (mode == 2) pmsg::send(base, m, 0x114, nullptr, 0);
-            s.mode = mode;
-        }
-        if (!ps3 && !u3x_start_pc_led(base)) continue;   // v7.253 start (A5 R9): level-2 PC members on the PS3 path too
-        uint8_t d[0x30];
-        // (v7.254 jip: the 0x11b to a member that joins while this PC's match runs moved to the jip block, A7 R1:
-        // from the match owner, leader or not, to PS3 and level-3 members)
-        const uint32_t sel = static_cast<uint32_t>(static_cast<int32_t>(at<int16_t>(base + LOBBY_SEL)));
-        if (room && s.room != room && ps3 && (st.off || ps3_index(sel) == NO_PS3)) {   // no such PS3 net game (or crossplay off): it stays out
-            if (st.refused_room != static_cast<uint32_t>(room) && may_log(st.log)) {
-                st.refused_room = static_cast<uint32_t>(room);
-                Line l;
-                put(base, st.log, l.s(xt_xp).s(xt_no_ng).d(sel));
-            }
-        } else if (room && s.room != room) {
-            pmsg::follow_block(base, d);
-            pmsg::send(base, m, 0x102, d, 0x30);
-            s.room = room;
-            s.room_at = now;
-            s.go = s.loading = 0;
-            pmsg::pst.ans[i] = 0;
-        } else if (s.room && !room && !s.loading) {   // the start was called off before the level load
-            const uint8_t no = 0;
-            if (s.go != 2) pmsg::send(base, m, 0x10e, &no, 1);
-            s.room = 0;
-        }
-        if (s.room && !s.go) {   // waiting for its 0x10d
-            uint8_t &a = pmsg::pst.ans[i];
-            if (!a) a = pmsg::answer(base, name);
-            if (a == 1) linked++;
-            else if (a == 0xff || now - s.room_at >= pmsg::WAIT_10D) failed++;
-            else waiting++;
-        }
-        if (s.room && s.go == 1 && ns == 0x2c) s.loading = 1;   // the level load started (v7.253 part 1: no 0x106, see above)
-    }
-    pmsg::lobby_out(base, leads && mode == 2);   // after 0x110 / 0x114 of this frame
-    if (!failed && (waiting || !linked)) return;
-    const uint8_t go = failed ? 0 : 1;
-    for (uint32_t i = 0; i < 10; i++) {
-        State::Member &s = st.led[i];
-        if (!s.name[0] || !s.room || s.go || (!is_ps3(s.name) && !u3x_start_pc_led(base))) continue;
-        pmsg::send(base, slot(ps, i), 0x10e, &go, 1);
-        s.go = go ? 1 : 2;
-    }
-    if (may_log(st.log)) {
-        Line l;
-        put(base, st.log, l.s(pmsg::t_go).d(go).s(xt_sp).d(linked).s(xt_slash).d(failed));
-    }
-}
+XP_FN void u3x_xp_lead_tick(uintptr_t base) { u3x_lead_party_start(base, xp::st, pmsg::pst); }
 
 // u3x_queue_send (RPCN): 1 = not sent (a helper-only message to a PS3 player); a longer message than the PS3 reader
 // takes is cut to its size. v7.253: a message that goes is shown / counted by A0 ("msg out np").
