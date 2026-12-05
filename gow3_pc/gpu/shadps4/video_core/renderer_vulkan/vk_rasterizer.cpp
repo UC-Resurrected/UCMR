@@ -6406,10 +6406,6 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             // same draw (a feedback read).
             const bool occlusion_traced =
                 TraceOcclusionDraws() && scheduler.OcclusionQueryTraced();
-            if (occlusion_traced) {
-                std::printf("Occlusion trace: stencil link of binding %u: %s\n", binding_index,
-                            texture_cache.DescribeStencilLink(image).c_str());
-            }
             if (TracedShader(stage.pgm_hash) || occlusion_traced) {
                 static std::atomic<int> traced{0};
                 if (occlusion_traced || traced.fetch_add(1) < 80) {

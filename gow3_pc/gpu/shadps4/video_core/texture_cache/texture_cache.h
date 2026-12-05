@@ -315,39 +315,23 @@ public:
 
     /// Get the associated depth stencil image if it is still valid.
     ImageId GetAssociatedDepth(Image& image) {
-        if (image.depth_id) {
-            if (!IsStencilProxyCandidate(image)) {
-                // A color texture reusing the stencil's memory reads its own data.
-                image.DisassociateDepth();
-                return {};
-            }
-            if (IsLiveDepth(image.depth_id, image.depth_uid)) {
-                return image.depth_id;
-            }
-            // The linked depth image is no longer valid, disassociate it.
-            image.DisassociateDepth();
-        }
-        // gow3 5 Dec 2026: an 8-bit texture of a stencil plane that was made after the depth
-        // buffer was bound (FindDepthTarget links the images that exist then) read its own
-        // memory, zeros. Uncharted's crosshair test (an occlusion query whose pixel shader reads
-        // the stencil at the crosshair) never saw a character. Such a texture, at the plane's
-        // address and of the depth buffer's size, is linked here.
-        if (image.info.num_bits != 8 || image.info.props.is_depth) {
+        if (!image.depth_id) {
             return {};
         }
-        for (const StencilPlane& plane : stencil_planes) {
-            if (plane.address != image.info.guest_address ||
-                !IsLiveDepth(plane.depth_id, plane.depth_uid)) {
-                continue;
-            }
-            const auto& depth_image = slot_images[plane.depth_id];
-            if (depth_image.info.size.width != image.info.size.width ||
-                depth_image.info.size.height != image.info.size.height) {
-                continue;
-            }
-            image.AssociateDepth(plane.depth_id, plane.depth_uid);
-            return plane.depth_id;
+        if (!IsStencilProxyCandidate(image)) {
+            // A color texture reusing the stencil's memory reads its own data.
+            image.DisassociateDepth();
+            return {};
         }
+        if (slot_images.is_allocated(image.depth_id)) {
+            auto& depth_image = slot_images[image.depth_id];
+            if (depth_image.image_uid == image.depth_uid &&
+                depth_image.flags & ImageFlagBits::Registered) {
+                return image.depth_id;
+            }
+        }
+        // The linked depth image is no longer valid, disassociate it.
+        image.DisassociateDepth();
         return {};
     }
 
@@ -395,9 +379,6 @@ public:
     /// Net games: the stencil bits of the depth image that held a stencil plane, copied to the
     /// one taking it over (GOW3_STENCIL_CARRY, texture_cache.cpp).
     void CarryStencil(Image& from, Image& to);
-    /// gow3 diagnostics (GOW3_TRACE_OCCLUSION=1): whether `image` is, or could stand for, a
-    /// depth buffer's stencil plane, and why not.
-    std::string DescribeStencilLink(const Image& image);
 
     /// gow3 (GOW3_HTILE_KEEP_CLEARS): a shader fill of the HTILE surface of a depth image freed
     /// since (no live metadata there). The clear is kept for the depth image that comes back with
@@ -557,36 +538,6 @@ private:
     TileManager tile_manager;
     Common::SlotVector<Image> slot_images;
     Common::SlotVector<ImageView> slot_image_views;
-    /// gow3 5 Dec 2026: the depth image bound last with each stencil plane, by the plane's
-    /// address (FindDepthTarget writes, GetAssociatedDepth reads). Games have a few planes; the
-    /// oldest entry is taken for a new one.
-    struct StencilPlane {
-        VAddr address{};
-        ImageId depth_id{};
-        u64 depth_uid{};
-    };
-    std::array<StencilPlane, 16> stencil_planes{};
-    u32 stencil_plane_next = 0;
-    void NoteStencilPlane(VAddr address, ImageId depth_id, u64 depth_uid) {
-        for (StencilPlane& plane : stencil_planes) {
-            if (plane.address == address) {
-                plane.depth_id = depth_id;
-                plane.depth_uid = depth_uid;
-                return;
-            }
-        }
-        stencil_planes[stencil_plane_next++ % stencil_planes.size()] = {address, depth_id,
-                                                                        depth_uid};
-    }
-    /// Whether `depth_id` still is the registered image it was when its uid was taken.
-    bool IsLiveDepth(ImageId depth_id, u64 depth_uid) {
-        if (!depth_id || !slot_images.is_allocated(depth_id)) {
-            return false;
-        }
-        const Image& depth_image = slot_images[depth_id];
-        return depth_image.image_uid == depth_uid &&
-               True(depth_image.flags & ImageFlagBits::Registered);
-    }
     tsl::robin_map<u64, Sampler> samplers;
     std::unordered_set<ImageId> download_images;
     std::unordered_set<ImageId> tiny_downloads; ///< gow3: under download_images_mutex
