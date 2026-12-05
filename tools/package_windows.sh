@@ -4,7 +4,8 @@
 # Players need 64-bit Windows 10 or 11 (on Arm: Windows 11) and a Vulkan graphics card; no Python or MSYS2 of their own.
 #
 # What the package holds:
-#   UCMR_Launcher.exe        the launcher's window (Qt 6, launcher-qt/), with Qt's DLLs and plugins beside it
+#   UCMR_Launcher.exe        what players start: the launcher's window (Qt 6, launcher-qt/)
+#   launcher-qt\             Qt's DLLs and plugins for it (a private assembly its manifest names)
 #   launcher\native\         the launcher's core and the game starter
 #   gow3_pc\                 the game runtime with its DLLs
 #   u2mp\, u3mp\             the multiplayer importers (u2import.exe, u3import.exe, u3fix.exe, tables, the helper builds, ffmpeg, objdump)
@@ -297,13 +298,12 @@ launcher_core() {   # the launcher's native code: its core and the game starter 
 # the Qt window with what it loads and nothing else
 qt_window() {
     need "$msys/$env/bin/windeployqt6.exe" "install Qt 6 in MSYS2's $env (its qt6-declarative package)"
-    # deployed into a folder of its own first, so only its own files count below, then into the package's top folder:
-    # UCMR_Launcher.exe is the window itself, with Qt beside it, as rpcs3.exe is (a small program that only started
-    # launcher-qt\UCMRLauncher.exe was taken for a dropper by an antivirus engine)
-    local build=dist/stage/qt-build win=dist/stage/qt-window
-    rm -rf "$win"
+    # UCMR_Launcher.exe in the top folder is the window itself, as rpcs3.exe is (a small program there that only started
+    # launcher-qt\UCMRLauncher.exe was taken for a dropper by an antivirus engine); Qt stays in launcher-qt\, which its
+    # manifest names (UCMR_QT_FOLDER, launcher-qt/assets/UCMR_Launcher.manifest) and which holds the list of its DLLs
+    local build=dist/stage/qt-build win=$out/launcher-qt
     cmake -S launcher-qt -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang \
-        -DCMAKE_CXX_COMPILER=clang++ "${CMAKE_CACHE[@]}" > /dev/null
+        -DCMAKE_CXX_COMPILER=clang++ "${CMAKE_CACHE[@]}" -DUCMR_QT_FOLDER=ON > /dev/null
     ninja -C "$build" UCMRLauncher > "$build.log" 2>&1 || { tail -40 "$build.log" >&2; exit 1; }
     mkdir -p "$win"
     llvm-strip -o "$win/UCMR_Launcher.exe" "$build/UCMR_Launcher.exe"
@@ -315,7 +315,6 @@ qt_window() {
     rm -rf "$win/qml" "$win/qmltooling" "$win/generic" "$win/tls" "$win/networkinformation"
     rm -f "$win/Qt6QuickEffects.dll"   # the window's blur is its own C++ (launcher-qt/src/effects.cpp)
     find "$win/imageformats" -name '*.dll' ! -name qico.dll -delete
-    printf '[Paths]\r\nPrefix = .\r\nPlugins = .\r\n' > "$win/qt.conf"   # never an installed Qt
     # the MSYS2 DLLs Qt and its plugins load (windeployqt only brings Qt's own)
     local dll
     find "$win" \( -name '*.exe' -o -name '*.dll' \) -print0 | xargs -0 -n 20 ldd 2>/dev/null |
@@ -346,7 +345,17 @@ qt_window() {
     done
     for dll in "$win"/*.dll; do from_msys+=("$(cygpath -m "$msys/$env/bin/$(basename -- "$dll")")"); done
     echo "launcher window: $(du -sh "$win" | cut -f1)"
-    cp -a "$win"/. "$out/"
+    # launcher-qt\ as the private assembly the program's manifest asks for: every DLL in it, for the program and for the
+    # Qt plugins it loads later (their own folders below it are read through the qt.conf built into the program)
+    {
+        printf '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n'
+        printf '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">\r\n'
+        printf '  <assemblyIdentity type="win32" name="launcher-qt" version="1.0.0.0" processorArchitecture="%s"/>\r\n' \
+            "$([[ $arch == arm64 ]] && echo arm64 || echo amd64)"
+        for dll in "$win"/*.dll; do printf '  <file name="%s"/>\r\n' "$(basename -- "$dll")"; done
+        printf '</assembly>\r\n'
+    } > "$win/launcher-qt.manifest"
+    mv "$win/UCMR_Launcher.exe" "$out/UCMR_Launcher.exe"
 }
 
 texts() {
