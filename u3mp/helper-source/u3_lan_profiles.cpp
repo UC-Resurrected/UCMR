@@ -991,6 +991,7 @@ __attribute__((visibility("hidden"))) void u3x_i01_focus(uintptr_t base,void *s)
 __attribute__((visibility("hidden"))) int u3x_i01_user_party(void);
 __attribute__((visibility("hidden"))) void u3x_kr_port(uintptr_t base,uint8_t *info,void *s);
 __attribute__((visibility("hidden"))) void u3x_invite_notice_tick(uintptr_t base, uint32_t now, int signed_in);
+__attribute__((visibility("hidden"))) void u3x_split_lan_netinit(uintptr_t base,void *s);
 /* ===== end of contributor prototypes ===== */
 /* (keep these three lines unchanged) */
 /* (-) */
@@ -5118,7 +5119,7 @@ EXT __attribute__((used)) static int64_t lnb_s12(LanBe *be,uint8_t *ss,const uin
 /* PS3 NetInit worker, LAN branch (1.19 0x2971f8..0x297440), at the helper's NetInit point (after its Session Init of
  * g_matchSession, which is PS3's f_37ef48(<PS3 match session>)). */
 EXT static void lnb_netinit(uintptr_t base,ProfileState *s){
- u3x_lan_netinit(base,s);}   /* v7.171 C++ */
+ u3x_split_lan_netinit(base,s);}
 /* The LAN pieces of PS3 NetUpdate f_292b98, from the per-frame tick like PS3's frame loop (0x3ffa0, net +5 set). */
 EXT static void lnb_tick(uintptr_t base,ProfileState *s){
  u3x_lan_tick(base,s);}   /* v7.171 C++ */

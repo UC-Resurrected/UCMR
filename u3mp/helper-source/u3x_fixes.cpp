@@ -3997,16 +3997,19 @@ extern "C" U3X_FN int u3x_load_box_source(uintptr_t base, int32_t *ev, void *s) 
 // ready, and gets almost nothing sent to it (the owner sees the guest frozen).
 // host_id = the host's member id (host member +0x2c). true = an in-use record of that player is there and not gone,
 // and find-or-make must not be called.
-extern "C" U3X_FN bool u3x_host_record_there(uintptr_t base, uint32_t host_id) {
+U3X_FN uint8_t *u3x_live_match_player(uintptr_t base, uint32_t member_id, uint32_t user) {
     constexpr uintptr_t NGM = 0x17cb060, FIRST = 0x390, SIZE = 0x9c0;
     constexpr uintptr_t R_IN_USE = 0xe1, R_ID = 0x1e4, R_SUB = 0x1e8, R_GONE = 0x5e4;
     for (uintptr_t i = 0; i < 10; i++) {
         const uintptr_t r = base + NGM + FIRST + i * SIZE;
-        if (at<uint8_t>(r + R_IN_USE) && !at<uint8_t>(r + R_GONE) && at<uint32_t>(r + R_ID) == host_id &&
-            at<uint32_t>(r + R_SUB) == 0)
-            return true;
+        if (at<uint8_t>(r + R_IN_USE) && !at<uint8_t>(r + R_GONE) && at<uint32_t>(r + R_ID) == member_id &&
+            at<uint32_t>(r + R_SUB) == user)
+            return reinterpret_cast<uint8_t *>(r);
     }
-    return false;
+    return nullptr;
+}
+extern "C" U3X_FN bool u3x_host_record_there(uintptr_t base, uint32_t host_id) {
+    return u3x_live_match_player(base, host_id, 0) != nullptr;
 }
 
 // ---- Matchmaking start: HUD, in-game sound, remote kits, player infos (TDM retest on v7.262, both PCs) ----
@@ -4761,6 +4764,159 @@ U3X_FN uint32_t u3x_receive_room_message(void *be, uintptr_t base, uint8_t *m, u
     return size;
 }
 }  // namespace invite_room
+
+extern "C" void u3x_lnb_note(void *, int);
+extern "C" void u3h_cg_log(const char *, int32_t);
+namespace r2_G10::g10b {
+inline bool solo_on();
+inline uint8_t *state_of(const void *);
+inline uintptr_t image_base(const void *);
+extern const uintptr_t IMG_NET_MANAGER, IMG_NET_PLAYERS, SS_MEMBERS, MEMBER_SIZE, MB_IN_USE, MB_ID, SS_OWN_ID;
+extern const int MEMBER_COUNT;
+}
+namespace r2_G14::g14p3 {
+extern const char t_made[], t_local[], t_there[];
+extern const uintptr_t IMG_MAKE_NET_PLAYER;
+}
+namespace r2_S09::s09a {
+extern const uintptr_t SECOND_USER, SECOND_SIGNED_IN, SECOND_STATE, OWN_ID, PAD_INFO;
+extern const int32_t SECOND_PAD, PRESENT;
+extern const uint32_t ID_BYTES, NAME_MAX, PAD_CONNECTED, SPLIT_BODY, SPLIT_TITLE;
+extern const char second_tag[4], note_in[], note_out[];
+}
+namespace r2_G32::g32 {
+extern const uintptr_t G_UI_STATE, G_COOP_FLAG, S_SWITCH_WORD, S_SHOW_PAGE, EXT_COOP_WORDS;
+extern const uint32_t SWITCH_COOP_NEEDS_USER, TEXT_NO_SECOND_USER, TITLE_NO_SECOND_USER, PAGE_LAN_PROFILES;
+}
+namespace r2_S01::s01a {
+extern const uintptr_t kSlotSecond;
+}
+namespace r2_G48::g48a {
+extern const uintptr_t LOCAL_PLAYERS;
+}
+extern "C" void u3x_lan_netinit(uintptr_t base, void *s);
+
+namespace split_entry {
+U3X_FN bool u3x_second_pad(uintptr_t base) {
+    using namespace r2_S09::s09a;
+    uint8_t info[28]{};
+    return game_call<int32_t>(base + PAD_INFO, SECOND_PAD, info) == 0 && info[PAD_CONNECTED];
+}
+
+// The lobby row toggles the guest. The co-op profile path can only join them,
+// after NetInit has copied the chosen profile's name and before the party is created.
+U3X_FN void u3x_split_user(uintptr_t base, void *s, bool from_profile) {
+    using namespace r2_S09::s09a;
+    if (from_profile && (!at<uint8_t>(base + r2_G32::g32::G_COOP_FLAG) || u3x_split_screen(base))) return;
+    auto *user = &at<uint8_t>(base + SECOND_USER);
+    auto &state = at<volatile int32_t>(base + SECOND_USER + SECOND_STATE);
+    const bool join = state != PRESENT;
+    if (join && !u3x_second_pad(base)) {
+        if (!from_profile) u3h_show_dialog(base, s, SPLIT_BODY, SPLIT_TITLE, 0, 0, 0, 0);
+        return;
+    }
+    const auto *own = &at<uint8_t>(base + OWN_ID);
+    for (uint32_t i = 0; i < ID_BYTES; ++i) user[i] = join ? own[i] : 0;
+    if (join) {
+        uint32_t n = 0;
+        while (n < NAME_MAX - (sizeof second_tag - 1) && own[n]) ++n;
+        for (uint32_t i = 0; second_tag[i]; ++i) user[n++] = static_cast<uint8_t>(second_tag[i]);
+        while (n <= NAME_MAX) user[n++] = 0;
+    }
+    user[SECOND_SIGNED_IN] = join;
+    state = join ? PRESENT : 0;
+    u3h_so_note(join ? note_in : note_out, join ? reinterpret_cast<const char *>(user) : nullptr, -1, nullptr);
+}
+
+U3X_FN void u3x_choose_lan(uintptr_t base, const int32_t *ev, void *s) {
+    using namespace r2_G32::g32;
+    const uint32_t ui = at<uint32_t>(base + G_UI_STATE);
+    if (ui == 7 || ui == 8) return;
+    const uint64_t context = rd<uint64_t>(ev, 8);
+    const bool coop = context != 0;
+    if (coop && (rd<uint32_t>(s, S_SWITCH_WORD) & SWITCH_COOP_NEEDS_USER) &&
+        !u3x_split_screen(base) && !u3x_second_pad(base)) {
+        u3h_show_dialog(base, s, TEXT_NO_SECOND_USER, TITLE_NO_SECOND_USER, 0, 0, 0, 0);
+        return;
+    }
+    u3h_lan_chosen();
+    auto *words = reinterpret_cast<uint32_t *>(u3h_ext() + EXT_COOP_WORDS);
+    ++words[0];
+    words[1] = static_cast<uint32_t>(context);
+    at<uint8_t>(base + G_COOP_FLAG) = coop;
+    words[2] = coop;
+    if (rd<uintptr_t>(s, S_SHOW_PAGE)) u3h_show(base, s, PAGE_LAN_PROFILES, 0);
+}
+}  // namespace split_entry
+
+extern "C" U3X_FN void u3x_split_lan_netinit(uintptr_t base, void *s) {
+    split_entry::u3x_split_user(base, s, true);
+    u3x_lan_netinit(base, s);
+}
+
+namespace split_players {
+using Factory = uint8_t *(*)(void *, uint8_t *, uint8_t *, uint32_t, uint32_t);
+
+// A room member is one machine. Its two local players have the same member
+// ID and different user indices in the match. Re-making a live record would
+// release its character, so find each user separately on a repeated start.
+U3X_FN int u3x_make_match_players(uintptr_t base, uint8_t *ss, Factory create) {
+    using namespace r2_G10::g10b;
+    const bool started = at<void *>(base + IMG_NET_PLAYERS) != nullptr;
+    const bool match = ss == reinterpret_cast<uint8_t *>(base + mm254::MS);
+    if (started && !match) return 0;
+    const bool split = match && u3x_split_screen(base);
+    const uint32_t own_id = rd<uint32_t>(ss, SS_OWN_ID);
+    int made = 0;
+    for (int i = 0; i < MEMBER_COUNT; ++i) {
+        uint8_t *member = ss + SS_MEMBERS + i * MEMBER_SIZE;
+        if (!member[MB_IN_USE]) continue;
+        const uint32_t id = rd<uint32_t>(member, MB_ID);
+        // The local sign-in is authoritative even before the room echoes it.
+        // A remote machine advertises its guest in the same slot the roster counts.
+        const bool local = id == own_id;
+        const bool pair = match && (local ? split : member[r2_S01::s01a::kSlotSecond] != 0);
+        const unsigned users = pair ? 2 : 1;
+        for (unsigned user = 0; user < users; ++user) {
+            auto *p = match ? u3x_live_match_player(base, id, user) : nullptr;
+            if (!p) {
+                p = create(reinterpret_cast<void *>(base + IMG_NET_MANAGER), ss, member, user, 0);
+                if (!p) break;
+                at<int32_t>(reinterpret_cast<uintptr_t>(p) + 0x21c) = -1;
+                p[0x365] = 0;
+                ++ext_eb()[93];
+                ++made;
+            }
+            // Respawn, camera and input dispatch use these per-screen pointers.
+            if (local && pair) {
+                auto **screens = reinterpret_cast<uint8_t **>(base + IMG_NET_MANAGER + r2_G48::g48a::LOCAL_PLAYERS);
+                screens[user] = p;
+            }
+        }
+    }
+    return made;
+}
+
+U3X_FN int64_t u3x_lan_start_players(void *be, uint8_t *ss, int32_t lock) {
+    using namespace r2_G10::g10b;
+    u3x_lnb_note(be, 11);
+    if (!solo_on() || !lock || !ss) return 0;
+    uint8_t *state = state_of(be);
+    if (!state) return 0;
+    const auto create = rd<Factory>(state, 768 + 8 * 8);
+    if (create) u3x_make_match_players(image_base(be), ss, create);
+    return 0;
+}
+
+U3X_FN void u3x_online_start_players(uintptr_t base, uint8_t *ss) {
+    using namespace r2_G14::g14p3;
+    const bool started = at<void *>(base + r2_G10::g10b::IMG_NET_PLAYERS) != nullptr;
+    const int made = u3x_make_match_players(base, ss, reinterpret_cast<Factory>(base + IMG_MAKE_NET_PLAYER));
+    if (started && !made) { u3h_cg_log(t_there, -1); return; }
+    u3h_cg_log(t_made, made);
+    u3h_cg_log(t_local, at<void *>(base + r2_G10::g10b::IMG_NET_PLAYERS) ? 1 : 0);
+}
+}  // namespace split_players
 
 // ===== end of contributor section =====
 // (keep these three lines unchanged: they separate the contributor section from the parts appended below)
@@ -27022,30 +27178,7 @@ extern "C" U3X_FN uint32_t u3x_menu_user(uintptr_t base) {
 // the name "<name>(2)", signed in, state 3, and from then on the game's own splitscreen code (local player count 2,
 // party members, pad port 1) takes over. Without a second pad: the game's notice dialog, as before.
 extern "C" U3X_FN [[clang::minsize]] void u3x_splitscreen_row(uintptr_t base, void *s) {
-    using namespace s09a;
-    uint8_t *user = &at<uint8_t>(base + SECOND_USER);
-    volatile int32_t &state = at<volatile int32_t>(base + SECOND_USER + SECOND_STATE);
-    const bool join = state != PRESENT;
-    if (join) {
-        uint8_t info[28];   // OrbisPadControllerInformation
-        for (uint32_t i = 0; i < sizeof info; ++i) info[i] = 0;
-        if (game_call<int32_t>(base + PAD_INFO, SECOND_PAD, info) != 0 || !info[PAD_CONNECTED]) {
-            u3h_show_dialog(base, s, SPLIT_BODY, SPLIT_TITLE, 0, 0, 0, 0);
-            return;
-        }
-    }
-    // joining: the player's own id, renamed "<name>(2)"; leaving: an empty id
-    const uint8_t *own = &at<uint8_t>(base + OWN_ID);
-    for (uint32_t i = 0; i < ID_BYTES; ++i) user[i] = join ? own[i] : 0;
-    if (join) {
-        uint32_t n = 0;
-        while (n < NAME_MAX - (sizeof second_tag - 1) && own[n]) ++n;
-        for (uint32_t i = 0; second_tag[i]; ++i) user[n++] = static_cast<uint8_t>(second_tag[i]);
-        while (n <= NAME_MAX) user[n++] = 0;
-    }
-    user[SECOND_SIGNED_IN] = join;
-    state = join ? PRESENT : 0;
-    u3h_so_note(join ? note_in : note_out, join ? reinterpret_cast<const char *>(user) : nullptr, -1, nullptr);
+    split_entry::u3x_split_user(base, s, false);
 }
 
 // 4.7: enter a net state: state first, then the game clock at that moment
@@ -28788,22 +28921,7 @@ template <typename T> [[gnu::always_inline]] inline T &field(void *p, uintptr_t 
 
 // 4.1 the LAN / Splitscreen choice
 U3X_FN void u3x_lan_choice(uintptr_t base, const int32_t *ev, void *s) {
-    using namespace g32;
-    const uint32_t ui = at<uint32_t>(base + G_UI_STATE);
-    if (ui == 7 || ui == 8) return;   // the menu is changing pages
-    const uint64_t context = rd<uint64_t>(ev, 8);
-    if (context != 0 && (rd<uint32_t>(s, S_SWITCH_WORD) & SWITCH_COOP_NEEDS_USER)) {
-        u3h_show_dialog(base, s, TEXT_NO_SECOND_USER, TITLE_NO_SECOND_USER, 0, 0, 0, 0);
-        return;
-    }
-    u3h_lan_chosen();
-    uint32_t *coop = reinterpret_cast<uint32_t *>(u3h_ext() + EXT_COOP_WORDS);
-    const uint32_t split = context != 0 ? 1 : 0;
-    coop[0]++;
-    coop[1] = static_cast<uint32_t>(context);
-    at<uint8_t>(base + G_COOP_FLAG) = static_cast<uint8_t>(split);
-    coop[2] = split;
-    if (can_show(s)) u3h_show(base, s, PAGE_LAN_PROFILES, 0);
+    split_entry::u3x_choose_lan(base, ev, s);
 }
 
 // 4.2 Find Game / Community rows of the online lobby
@@ -42209,27 +42327,7 @@ extern "C" U3X_FN int64_t u3x_lnb_s9(void *be, uint8_t *ss, uint32_t id) {
 
 // 5.6: slot 11, the net players of a solo match
 extern "C" U3X_FN int64_t u3x_lnb_s11(void *be, uint8_t *ss, int32_t lock) {
-    using namespace g10b;
-    using CreatePlayer = uint8_t *(*)(void *manager, uint8_t *session, uint8_t *member, uint32_t, uint32_t);
-    u3x_lnb_note(be, 11);
-    if (!solo_on()) return 0;
-    uint8_t *const state = state_of(be);
-    if (!state || !lock || !ss) return 0;
-    const CreatePlayer create_player = rd<CreatePlayer>(state, 768 + 8 * 8);   // native 8
-    if (!create_player) return 0;
-    const uintptr_t base = image_base(be);
-    if (at<void *>(base + IMG_NET_PLAYERS)) return 0;   // the net players exist already
-
-    for (int i = 0; i < MEMBER_COUNT; ++i) {
-        uint8_t *const member = ss + SS_MEMBERS + static_cast<uintptr_t>(i) * MEMBER_SIZE;
-        if (!rd<uint8_t>(member, MB_IN_USE)) continue;
-        uint8_t *const player = create_player(reinterpret_cast<void *>(base + IMG_NET_MANAGER), ss, member, 0, 0);
-        if (!player) continue;
-        fld<int32_t>(player, 0x21c) = -1;   // no team
-        fld<uint8_t>(player, 0x365) = 0;    // not ready
-        ext_eb()[93] += 1;
-    }
-    return 0;
+    return split_players::u3x_lan_start_players(be, ss, lock);
 }
 
 // 5.7: slot 12, MemberData
@@ -45323,24 +45421,7 @@ U3X_FN static void send_room_name(uint8_t *ss) {
 
 // Match start (spec 6.3 step 2): a net player for every member, unless the local one exists already.
 U3X_FN static void make_net_players(uintptr_t base, uint8_t *ss) {
-    if (at<void *>(base + IMG_LOCAL_NET_PLAYER)) {
-        u3h_cg_log(t_there, -1);
-        return;
-    }
-    int32_t made = 0;
-    for (uint32_t i = 0; i < 10; ++i) {
-        uint8_t *member = ss + SS_MEMBERS + i * SS_MEMBER_SIZE;
-        if (!member[0x25]) continue;   // slot not in use
-        uint8_t *player = game_call<uint8_t *>(base + IMG_MAKE_NET_PLAYER, reinterpret_cast<void *>(base + IMG_NET_GAME_MANAGER),
-                                               ss, member, uint32_t{0}, uint32_t{0});
-        if (!player) continue;
-        put<int32_t>(player, 0x21c, -1);   // no team
-        player[0x365] = 0;                 // not ready
-        ++ext_eb()[93];
-        ++made;
-    }
-    u3h_cg_log(t_made, made);
-    u3h_cg_log(t_local, at<void *>(base + IMG_LOCAL_NET_PLAYER) ? 1 : 0);
+    split_players::u3x_online_start_players(base, ss);
 }
 
 // ---- the exported functions (C names; defined inside the namespace so that its helpers are found first)
