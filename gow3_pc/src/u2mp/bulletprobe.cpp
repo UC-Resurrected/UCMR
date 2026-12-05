@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #include "u2mp_internal.h"
 
@@ -42,6 +43,42 @@ U2MP_GUEST uint64_t all_layers(void *probe, uint32_t query, uint32_t mask, uint3
         log("bullet probe: asked for layer mask 0x%x, flags 0x%x (testing every layer instead)", mask, flags);
     }
     return reinterpret_cast<LayersFn>(image.base + fLayers)(probe, query, 0xffffffffu, flags, arg);
+}
+
+// GOW3_BULLET_PEEK=2 also logs, once per distinct value, the collision filter word of every body or triangle the
+// bullet's probe is checked against, and whether the bullet's own layer mask (0x3fe) would test it or skip it. The
+// game's filter check (0xbfee0: filter object, word a, word b) takes a probe word (bit 31 set: its layer mask in the
+// low 16 bits, its exclusion flags in bits 26-30, its group in bits 16-25) and a body or triangle word (the layer in
+// the low 4 bits). The bullet's probe word is the one with every layer set (the test above) and exclusion flags 2.
+constexpr uint64_t fFilter = 0xbfee0;
+// the calls and tail jumps to it from the ray / shape cast checks of single triangles and bodies
+constexpr uint64_t kFilterSites[] = {0xc0140, 0xc02bf, 0xc0348, 0xc03bf, 0xc0405, 0xc043a, 0xc0446};
+using FilterFn = bool(U2MP_GUEST *)(void *, uint32_t, uint32_t);
+
+std::mutex g_seen_lock;
+uint32_t g_seen[96];
+unsigned g_nseen = 0;
+
+bool bullet_word(uint32_t w) { return (w >> 31) && ((w >> 26) & 31) == 2 && (w & 0xfdfd) == 0xfdfd; }
+
+U2MP_GUEST bool filter_check(void *filter, uint32_t a, uint32_t b) {
+    const auto check = reinterpret_cast<FilterFn>(image.base + fFilter);
+    const bool result = check(filter, a, b);
+    const uint32_t probe = bullet_word(a) ? a : bullet_word(b) ? b : 0;
+    if (probe) {
+        const uint32_t other = probe == a ? b : a;
+        std::lock_guard<std::mutex> hold(g_seen_lock);
+        bool seen = false;
+        for (unsigned i = 0; i < g_nseen && !seen; i++) seen = g_seen[i] == other;
+        if (!seen && g_nseen < sizeof g_seen / sizeof *g_seen) {
+            g_seen[g_nseen++] = other;
+            const bool own = probe == a ? check(filter, (probe & 0xffff0000u) | 0x3feu, b)
+                                        : check(filter, a, (probe & 0xffff0000u) | 0x3feu);
+            log("bullet probe: candidate filter 0x%x (layer %u, flags 0x%x, group 0x%x): %s with the bullet's mask 0x3fe",
+                other, other & 15, (other >> 26) & 31, (other >> 16) & 0x3ff, own ? "tested" : "SKIPPED");
+        }
+    }
+    return result;
 }
 
 template <typename T> T rd(const unsigned char *p, uint64_t offset) {
@@ -90,8 +127,10 @@ void install_bulletprobe(int &installed) {
     const char *env = std::getenv("GOW3_BULLET_PEEK");
     if (!image.base || !env || (std::strcmp(env, "1") != 0 && std::strcmp(env, "2") != 0)) return;
     if (retarget_call(kEvaluateCall, fEvaluate, reinterpret_cast<void *>(&evaluate), "bullet probe log")) installed += 1;
-    if (std::strcmp(env, "2") == 0 && retarget_call(kLayersCall, fLayers, reinterpret_cast<void *>(&all_layers), "bullet probe: every layer"))
-        installed += 1;
+    if (std::strcmp(env, "2") != 0) return;
+    if (retarget_call(kLayersCall, fLayers, reinterpret_cast<void *>(&all_layers), "bullet probe: every layer")) installed += 1;
+    for (uint64_t site : kFilterSites)
+        if (retarget_call(site, fFilter, reinterpret_cast<void *>(&filter_check), "bullet probe: filter check")) installed += 1;
 }
 
 }  // namespace u2mp

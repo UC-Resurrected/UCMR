@@ -87,7 +87,8 @@ bool replace_function(uint64_t offset, unsigned length, void *host, const char *
 }
 
 bool retarget_call(uint64_t offset, uint64_t expected_target, void *host, const char *name) {
-    if (!image.executable(offset, 5) || image.base[offset] != 0xe8) {
+    // a call (e8) or a tail jump (e9) with a 32-bit displacement: the same retarget for both
+    if (!image.executable(offset, 5) || (image.base[offset] != 0xe8 && image.base[offset] != 0xe9)) {
         log("%s at 0x%llx: not a call, left alone", name, (unsigned long long)offset);
         return false;
     }
