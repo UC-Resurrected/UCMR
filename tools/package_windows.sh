@@ -315,9 +315,14 @@ qt_window() {
     rm -rf "$win/qml" "$win/qmltooling" "$win/generic" "$win/tls" "$win/networkinformation"
     rm -f "$win/Qt6QuickEffects.dll"   # the window's blur is its own C++ (launcher-qt/src/effects.cpp)
     find "$win/imageformats" -name '*.dll' ! -name qico.dll -delete
-    # the MSYS2 DLLs Qt and its plugins load (windeployqt only brings Qt's own)
-    local dll
-    find "$win" \( -name '*.exe' -o -name '*.dll' \) -print0 | xargs -0 -n 20 ldd 2>/dev/null |
+    # the MSYS2 DLLs the program, Qt and its plugins load (windeployqt only brings Qt's own). The program's own imports
+    # are read from its import table: ldd would start it, and its manifest names the launcher-qt assembly, whose
+    # manifest is only written below
+    local dll name
+    while read -r name; do
+        [[ ! -f $msys/$env/bin/$name || -f $win/$name ]] || cp "$msys/$env/bin/$name" "$win/"
+    done < <(llvm-objdump -p "$win/UCMR_Launcher.exe" | awk '/DLL Name:/ {print $3}')
+    find "$win" -name '*.dll' -print0 | xargs -0 -n 20 ldd 2>/dev/null |
         awk -v env="/$env/" 'index($3, env) {print $3}' | sort -u | while read -r dll; do
         [[ -f $win/$(basename -- "$dll") ]] || cp "$dll" "$win/"
     done
