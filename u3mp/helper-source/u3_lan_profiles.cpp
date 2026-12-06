@@ -380,6 +380,7 @@ __attribute__((visibility("hidden"))) void u3x_retag_net_profile(uint8_t *page);
 __attribute__((visibility("hidden"))) void u3x_fam_natives_link(uintptr_t base);   /* N18 net-command */
 __attribute__((visibility("hidden"))) void u3x_m05_row(uintptr_t base,int32_t *ev,int after);   /* v7.258 fam: LIST_MATCHMAKING row */
 __attribute__((visibility("hidden"))) void u3x_mm_focus(uintptr_t base,int32_t *ev,void *s);   /* v7.259 fam: focus keeper on the matchmaking page */
+__attribute__((visibility("hidden"))) void u3x_party_tags(uintptr_t base,int32_t *ev);   /* v7.296: clan tags of the other members in the party list */
 __attribute__((visibility("hidden"))) void u3x_fam_notice1(uintptr_t base);   /* NP-R6 server notice 1 */
 __attribute__((visibility("hidden"))) int u3x_net_profile_source(uintptr_t base,int32_t *ev,void *s);
 __attribute__((visibility("hidden"))) int u3x_film_select(uintptr_t base,void *s,int idx);
@@ -2070,7 +2071,7 @@ static int profile_new_marker(uintptr_t base,int32_t *event){
  return 1;
 }
 EXT static int lobby_source(uintptr_t base,int32_t *event,ProfileState *s){
- int r=u3x_lobby_source(base,event,s);if(r)u3x_mm_focus(base,event,(void*)s);   /* v7.259: the focus keeper on the matchmaking page */
+ int r=u3x_lobby_source(base,event,s);if(r){u3x_mm_focus(base,event,(void*)s);u3x_party_tags(base,event);}   /* v7.259: the focus keeper on the matchmaking page; v7.296: clan tags in the party list */
  return r;}   /* v7.183 C++ */
 static int show(uintptr_t base,ProfileState*s,uint32_t page,int silent){
  return ((int(*)(void*,uint32_t,int,int))s->show_page)((void*)(base+0x17bd080),page,0,silent)&255;
