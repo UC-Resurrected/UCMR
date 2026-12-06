@@ -331,8 +331,8 @@ private:
         }
         static u32 skipped = 0;
         if (++skipped <= 16) {
-            std::printf("GPU: spare image memory block not made: %llu of %llu MiB in use (pressure "
-                        "mark %llu MiB; GOW3_SPARE_BLOCK_BUDGET_CHECK)\n",
+            std::printf("GPU: spare image memory block not made (a held one is freed): %llu of "
+                        "%llu MiB in use (pressure mark %llu MiB; GOW3_SPARE_BLOCK_BUDGET_CHECK)\n",
                         static_cast<unsigned long long>(usage >> 20),
                         static_cast<unsigned long long>(budget >> 20),
                         static_cast<unsigned long long>(Vulkan::MemoryPressureMark(budget) >> 20));
@@ -381,7 +381,13 @@ private:
                     continue;
                 }
                 if (!BudgetAllows()) {
-                    break;
+                    // The spare held now goes too: images use its room, and its block can go
+                    // back to the driver once empty. (`held` is only used on this thread.)
+                    if (held[type]) {
+                        vmaFreeMemory(allocator, held[type]);
+                        held[type] = VK_NULL_HANDLE;
+                    }
+                    continue;
                 }
                 const VkMemoryRequirements requirements = {
                     .size = Spare, .alignment = 64 * 1024, .memoryTypeBits = 1u << type};

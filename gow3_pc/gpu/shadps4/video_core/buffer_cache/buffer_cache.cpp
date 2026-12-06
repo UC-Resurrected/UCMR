@@ -3804,6 +3804,8 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
     const u64 end_block = (first_addr + total_size) >> block_shift;
     auto* new_arena = &arenas.emplace_back(instance, first_addr, total_size, MemoryType::Sparse);
     auto* bind = BindsForArena(new_arena);
+    // (The old arenas keep their bindings to this memory, which GiveBackArenaMemory may free
+    // later: they are never accessed again, address_space names the new one.)
     resident_ranges.ForEachInRange(base_block, end_block, [&](const Backing& backing) {
         const u64 start = std::max(base_block, backing.start);
         const u64 end = std::min(end_block, backing.end);
@@ -4359,6 +4361,7 @@ void BufferCache::ReclaimArenaMemory() {
         const int seconds = env && env[0] ? std::atoi(env) : 60;
         return static_cast<u16>(std::clamp(seconds, 6, 2 * (int(ReclaimEpochRing) - 4)) / 2);
     }();
+    arena_limit_bytes = limit; // for GiveBackArenaMemory
     if (!sparse_arenas) {
         ReclaimFullArenas(limit, age_epochs);
         return;
@@ -4754,6 +4757,19 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
 
     pending_binds.clear();
+    // gow3 6 Dec 2026: binds the driver refused were not applied: memory whose unbinds were in
+    // them may still be bound, so it is neither reused nor given back (counted as bound again).
+    if (has_pending_unbinds && submit_result != vk::Result::eSuccess) {
+        has_pending_unbinds = false;
+        for (const auto& run : quarantined_runs) {
+            NoteArenaMemoryBound(run.memory, s64(run.blocks));
+        }
+        std::printf("GPU: arena memory binds not submitted (%s): %zu runs given back are kept "
+                    "out of use\n",
+                    vk::to_string(submit_result).c_str(), quarantined_runs.size());
+        std::fflush(stdout);
+        quarantined_runs.clear();
+    }
     // gow3 20 Oct 2026: memory whose unbinds are now submitted may be bound elsewhere.
     if (has_pending_unbinds) {
         has_pending_unbinds = false;
@@ -4768,25 +4784,28 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
 // peak, usage past the card's size, FPS halved, never lower after the level unloaded). Now an
 // allocation none of whose blocks are bound, its unbinds submitted, goes back to the driver once
 // the GPU has finished the work submitted after them (FreeArenaMemory's timing), while the free
-// runs hold more than GOW3_ARENA_KEEP_FREE_MB (default 64; 0: keep none; off: keep all, as
-// before). Only a whole allocation goes: a 64 MiB reserve chunk shared by ranges still in use
-// stays.
+// runs hold more than the room left up to the arena limit, or, under memory pressure, more than
+// GOW3_ARENA_KEEP_FREE_MB (default 64; 0: keep none; off: keep all, as before). Only a whole
+// allocation goes: a 64 MiB reserve chunk shared by ranges still in use stays.
 void BufferCache::GiveBackArenaMemory() {
-    static const u64 keep_bytes = [] {
-        const char* env = std::getenv("GOW3_ARENA_KEEP_FREE_MB");
-        if (env && std::string_view{env} == "off") {
+    // Without memory pressure the free runs keep the room up to the arena limit (growth to it
+    // needs no driver allocation on this thread); under pressure only the setting.
+    static const u64 setting_bytes = [this] {
+        const u64 bytes = Vulkan::ArenaKeepFreeBytes(std::getenv("GOW3_ARENA_KEEP_FREE_MB"));
+        if (bytes == UINT64_MAX) {
             std::printf("GPU: buffer arenas keep all memory given back for reuse "
                         "(GOW3_ARENA_KEEP_FREE_MB=off)\n");
-            std::fflush(stdout);
-            return ~u64{0};
+        } else {
+            std::printf("GPU: buffer arenas free unused arena memory to the driver: above the "
+                        "arena limit (%llu MiB), or above %llu MiB kept for reuse while video "
+                        "memory use is at or above 85%% of the driver's budget%s "
+                        "(GOW3_ARENA_KEEP_FREE_MB; off: keep all)\n",
+                        static_cast<unsigned long long>(arena_limit_bytes >> 20),
+                        static_cast<unsigned long long>(bytes >> 20),
+                        instance.CanReportMemoryUsage() ? "" : " (no budget reading: limit only)");
         }
-        const u64 mib = std::min<u64>(env && env[0] ? std::strtoull(env, nullptr, 10) : 64,
-                                      u64{1} << 30);
-        std::printf("GPU: buffer arenas free unused arena memory to the driver, keeping up to "
-                    "%llu MiB for reuse (GOW3_ARENA_KEEP_FREE_MB; off: keep all)\n",
-                    static_cast<unsigned long long>(mib));
         std::fflush(stdout);
-        return mib << 20;
+        return bytes;
     }();
     u64 total_free = 0;
     std::unordered_map<VkDeviceMemory, u64> free_by_memory;
@@ -4794,7 +4813,16 @@ void BufferCache::GiveBackArenaMemory() {
         total_free += run.blocks;
         free_by_memory[static_cast<VkDeviceMemory>(run.memory)] += run.blocks;
     }
-    const u64 keep_blocks = keep_bytes >> block_shift;
+    if (total_free <= (setting_bytes >> block_shift)) {
+        return; // the keep is never below the setting
+    }
+    const bool under_pressure =
+        instance.CanReportMemoryUsage() &&
+        Vulkan::UnderMemoryPressure(instance.GetDeviceMemoryUsage(),
+                                    instance.GetDeviceMemoryBudgetNow());
+    const u64 keep_blocks = Vulkan::ArenaKeepBytes(setting_bytes, under_pressure, arena_limit_bytes,
+                                                   resident_in_use_blocks << block_shift) >>
+                            block_shift;
     if (total_free <= keep_blocks) {
         return;
     }
@@ -4836,10 +4864,11 @@ void BufferCache::GiveBackArenaMemory() {
         return gone.contains(static_cast<VkDeviceMemory>(run.memory));
     });
     std::printf("GPU: buffer arenas freed %llu MiB of arena memory to the driver (%u allocations); "
-                "%llu MiB free kept for reuse, %llu MiB allocated (GOW3_ARENA_KEEP_FREE_MB)\n",
+                "%llu MiB free kept for reuse, %llu MiB allocated%s (GOW3_ARENA_KEEP_FREE_MB)\n",
                 static_cast<unsigned long long>(freed_bytes >> 20), freed,
                 static_cast<unsigned long long>((total_free << block_shift) >> 20),
-                static_cast<unsigned long long>(Gow3Stats::arena_memory_bytes.load() >> 20));
+                static_cast<unsigned long long>(Gow3Stats::arena_memory_bytes.load() >> 20),
+                under_pressure ? ", under memory pressure" : "");
     std::fflush(stdout);
 }
 

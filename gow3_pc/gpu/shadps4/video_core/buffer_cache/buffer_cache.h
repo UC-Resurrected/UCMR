@@ -833,6 +833,7 @@ private:
         u64 bound_blocks;
     };
     std::unordered_map<VkDeviceMemory, ArenaMemoryUse> arena_memory_use;
+    u64 arena_limit_bytes = 0; ///< ReclaimArenaMemory's limit (GOW3_ARENA_LIMIT_MB)
     void NoteArenaMemoryBound(vk::DeviceMemory memory, s64 blocks) {
         arena_memory_use[static_cast<VkDeviceMemory>(memory)].bound_blocks += static_cast<u64>(blocks);
     }
