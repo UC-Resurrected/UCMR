@@ -1448,7 +1448,9 @@ static bool apply_coop_characters(uint8_t *base) {
         uint8_t *slot = base + 0x2c0 * uint64_t(k);
         const int32_t id = int32_t(rd32(slot, 0x120));
         const int32_t rank = rds32(slot, 0x198);
-        const int32_t at = id >= 1 && id <= 10 ? merged_position(coop::preset_id(g.type, g.chars, rank)) : -1;
+        // A player's id: the session's 1..10, or with a PS3 in the room any room member id (crossplay-ps3.md 10.2).
+        const bool player = session::room_ids() ? id > 0 && id < 0x1000 : id >= 1 && id <= 10;
+        const int32_t at = player ? merged_position(coop::preset_id(g.type, g.chars, rank)) : -1;
         if (at >= 0) {
             if (at < 10) {
                 // Records 0..9 name slot art buffers; this one names its own package while a slot plays it.
@@ -1482,8 +1484,11 @@ void unlocks_apply_slot_skins() {
     for (int k = 0; k < 10; ++k) {
         uint8_t *slot = base + 0x2c0 * uint64_t(k);
         const int32_t id = int32_t(rd32(slot, 0x120));
-        if (id < 1 || id > 10) continue;
-        const int32_t index = id - 1;
+        // The slot art record: id - 1 for the session's ids 1..10; with a PS3 in the room the ids are room member ids
+        // (any 12-bit value, crossplay-ps3.md 10.2), so the tracker's own position, which is unique as well.
+        const bool room_ids = session::room_ids();
+        if (room_ids ? id <= 0 || id >= 0x1000 : id < 1 || id > 10) continue;
+        const int32_t index = room_ids ? k : id - 1;
         std::string member_hero, member_villain;
         const char *hero = local_hero, *villain = local_villain;
         if (slot != local && session::member_skins(uint32_t(id), member_hero, member_villain)) {

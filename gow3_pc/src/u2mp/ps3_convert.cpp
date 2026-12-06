@@ -8,6 +8,7 @@
 // which matches what every Write already sends.
 // Types 8 and 9 are converted in events.cpp (their PC words are appended there); type 69's host kick is remaining.cpp B7.
 #include "bitstream.h"
+#include "host_memory.h"
 #include "ps3_anim.h"
 #include "ps3_anim_groups.h"
 #include "ps3_events.h"
@@ -68,47 +69,73 @@ void *group_of_slot(uint32_t row, uint32_t slot) {
     return usable ? reinterpret_cast<GroupOfSlot>(image.base + kGroupOfSlot)(row, slot) : nullptr;
 }
 
-// Player row 0: one table per slot, read again when the slot's group or its count changes (a group load).
-struct RuntimeGroups : ps3_anim::GroupTables {
-    struct Slot {
-        const void *group = nullptr;
-        int32_t count = -1;
-        ps3_anim::GroupTable table;
-        bool logged = false;
-    };
-    mutable Slot slots[7];
+// The groups of the character whose anim data is converted now (crossplay-ps3-events.md section 3): its own list,
+// each group's table read once per load and guarded by count and fingerprint.
+bool mem_read(uint64_t at, void *out, size_t n) {
+    if (at < 0x10000 || at >= 0x0000800000000000ull || !host_readable(reinterpret_cast<const void *>(at), n)) return false;
+    std::memcpy(out, reinterpret_cast<const void *>(at), n);
+    return true;
+}
+bool group_table(uint64_t g, std::vector<uint32_t> &ids, std::vector<uint16_t> &frames) {
+    return netanim_group_table(reinterpret_cast<const void *>(g), ids, frames);
+}
+int32_t group_count(uint64_t g) { return netanim_group_count(reinterpret_cast<const void *>(g)); }
+void log_group(const ps3_anim::GroupTable &t, uint32_t row, uint32_t slot) {
+    const char *name = ps3_anim::kNetAnimRows[row][slot];
+    if (t.proven)
+        log("ps3 anim: group %s (row %u, slot %u): %u anims, fingerprint %08x, same as the PS3", name, row, slot, t.count(),
+            t.fingerprint);
+    else
+        log("ps3 anim: group %s (row %u, slot %u): %u anims, fingerprint %08x, PS3 %u / %08x: not proven, its anims "
+            "cross as the bind pose",
+            name, row, slot, t.count(), t.fingerprint, t.ps3 ? t.ps3->count : 0, t.ps3 ? t.ps3->fingerprint : 0);
+}
+ps3_anim::ListGroups make_groups() {
+    ps3_anim::ListGroups g;
+    g.read_table = group_table;
+    g.count_of = group_count;
+    g.on_table = log_group;
+    return g;
+}
+ps3_anim::ListGroups g_anim = make_groups();   // the net frame's thread only
 
-    const ps3_anim::GroupTable *group(bool player, uint32_t code, uint32_t) const override {
-        if (!player || code >= 7) return nullptr;   // object rows: the character's row is not known here
-        Slot &s = slots[code];
-        const void *g = group_of_slot(ps3_anim::kPlayerRow, code);
-        if (!g) return nullptr;
-        const int32_t count = netanim_group_count(g);
-        if (g != s.group || count != s.count) {
-            std::vector<uint32_t> ids;
-            std::vector<uint16_t> frames;
-            s.group = g, s.count = count, s.logged = false;
-            netanim_group_table(g, ids, frames);
-            s.table = ps3_anim::make_group(ps3_anim::name_id(ps3_anim::kNetAnimRows[0][code]), std::move(ids),
-                                           std::move(frames));
+// Types 7 and 64 name a player's (slot, index): the row-0 groups as the game's resolver gives them (the list a player
+// keeps equals them, crossplay-ps3-events.md section 3).
+void use_row0_list() {
+    ps3_anim::GroupList l;
+    for (uint32_t s = 0; s < ps3_anim::kSlots; ++s)
+        l.slot[s] = reinterpret_cast<uint64_t>(group_of_slot(ps3_anim::kPlayerRow, s));
+    l.known = true;
+    g_anim.player = l;
+}
+
+// Type 12: the character the event names (+0xc4: a player's net id or an object's handle), its list for this blob.
+// Not found: the list stays unknown (the bind-pose fallback) and one line per id says so.
+constexpr size_t kMoveFlags = 0xc0, kMoveId = 0xc4;
+constexpr uint64_t kNetManager = 0x113b760;
+void use_character_list(const void *ev, bool player, bool writing) {
+    const uint32_t id = load<uint32_t>(ev, kMoveId);
+    const uint64_t manager = reinterpret_cast<uint64_t>(image.base + kNetManager);
+    ps3_anim::GroupList l;
+    if (player) {
+        l = ps3_anim::player_list(mem_read, manager, id, writing);
+    } else {
+        const uint64_t character = ps3_anim::character_of_handle(mem_read, manager, id);
+        l = ps3_anim::npc_list(mem_read, character, reinterpret_cast<uint64_t>(image.base));
+        static bool first_object = true;
+        if (l.known && first_object) {
+            first_object = false;
+            log("ps3 anim: first object character found by its handle (row %u): its anims cross by its own groups", l.row);
         }
-        if (!s.logged) {
-            s.logged = true;
-            const ps3_anim::GroupTable &t = s.table;
-            if (t.proven)
-                log("ps3 anim: group %s (slot %u): %u anims, fingerprint %08x, same as the PS3", slot_name(code), code,
-                    t.count(), t.fingerprint);
-            else
-                log("ps3 anim: group %s (slot %u): %u anims, fingerprint %08x, PS3 %u / %08x: not proven, its anims "
-                    "cross as the bind pose",
-                    slot_name(code), code, t.count(), t.fingerprint, t.ps3 ? t.ps3->count : 0,
-                    t.ps3 ? t.ps3->fingerprint : 0);
-        }
-        return &s.table;
     }
-    static const char *slot_name(uint32_t code) { return ps3_anim::kNetAnimRows[0][code]; }
-};
-const RuntimeGroups g_anim;
+    (player ? g_anim.player : g_anim.object) = l;
+    if (l.known) return;
+    static std::vector<uint32_t> logged;   // once per id, at most 32 lines
+    if (logged.size() >= 32 || std::find(logged.begin(), logged.end(), id) != logged.end()) return;
+    logged.push_back(id);
+    log("ps3 anim: CharacterMove %s: %s %u (%s) or its group list not found: bind pose only", writing ? "to a PS3" : "from a PS3",
+        player ? "player net id" : "object handle", id, (load<uint32_t>(ev, kMoveFlags) & 1u) ? "player form" : "object form");
+}
 
 // crossplay-ps3-events.md section 3: the run-time counts of proto and npc-normal-base (1548 / 4 = animations only), once.
 void log_table_counts() {
@@ -240,6 +267,7 @@ U2MP_GUEST void apply_load_level(void *ev, void *conn) {
 void anim_write(int type, size_t index_at, void *ev, BitStream *bs) {
     if (!ps3_form::active) return g_game[type].write(ev, bs);
     log_table_counts();
+    use_row0_list();
     const int32_t slot = load<int32_t>(ev, index_at - 4), index = load<int32_t>(ev, index_at);
     const int32_t sent = index == -1 ? -1 : ps3_anim::event_anim_to_ps3(g_anim, slot, index);
     if (sent != index) store<int32_t>(ev, index_at, sent);
@@ -256,6 +284,7 @@ void anim_read(int type, size_t index_at, void *ev, BitStream *bs) {
     note(type, false, true);
     const int32_t slot = load<int32_t>(ev, index_at - 4), index = load<int32_t>(ev, index_at);
     if (index == -1) return;
+    use_row0_list();
     const int32_t pc = ps3_anim::event_anim_to_pc(g_anim, slot, index);
     if (pc != index) store<int32_t>(ev, index_at, pc);
     if (pc == -1 && first(type, kUnknown))
@@ -292,6 +321,7 @@ U2MP_GUEST void write_move(void *ev, BitStream *bs) {
     log_table_counts();
     ps3_anim::BodyBlob before;
     const bool found = ps3_anim::find_blob(bs->data, start, bs->bits, before);
+    if (found) use_character_list(ev, before.player, true);
     bool ok = false;
     const ps3_anim::Outcome o = ps3_anim::body_to_ps3(*bs, start, g_anim, ok, g_pc_anim_form);
     if (!ok) {
@@ -325,6 +355,7 @@ U2MP_GUEST void read_move(void *ev, BitStream *bs) {
                 load<uint32_t>(ev, kMoveBlobBits), b.n);
         return;
     }
+    use_character_list(ev, b.player, false);
     Bits pc;
     const ps3_anim::Outcome o = ps3_anim::ps3_to_pc(blob, b.player, g_anim, pc);
     ps3_anim::blob_to_memory(pc, mem, ps3_anim::kEventBlobBytes);
@@ -508,9 +539,9 @@ void install_ps3_events(int &installed) {
     installed += hooked;
     log("ps3 events: %d of %zu event types wrapped for PS3 peers", hooked, sizeof kHooks / sizeof kHooks[0]);
     if (g_game[43].read) log("ps3 events: NpcChangeOwnership Read takes its u32 again (all peers)");
-    log("ps3 anim: player anims cross as the same (slot, index) where the group matches the PS3's tables%s; PC anim "
-        "form %s",
-        is_ret_stub(kGroupOfSlot) ? " (group resolver missing: none does)" : "",
+    log("ps3 anim: player and object (co-op enemy) anims cross as the same (slot, index) of the character's own groups "
+        "where the group matches the PS3's tables%s; PC anim form %s",
+        is_ret_stub(kGroupOfSlot) ? " (group resolver missing: types 7 / 64 send no anim)" : "",
         g_pc_anim_form ? "10-bit phases" : "unknown (netanim off): only the blob header crosses to a PS3");
 }
 

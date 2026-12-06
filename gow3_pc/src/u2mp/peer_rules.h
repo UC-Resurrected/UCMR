@@ -40,6 +40,12 @@ private:
 // and that we did not end ourselves, stands for PS3's "peer unreachable".
 inline bool dead_means_unreachable(bool was_active, bool ended_by_us) { return !was_active && !ended_by_us; }
 
+// Number of a player row's connection bars (PS3 bars helper, the lobby roster's picture 0x1d) from the latency in ms,
+// which on PS3 is half the round trip: <= 49 ms 5, <= 79 4, <= 119 3, <= 199 2, else 1.
+inline uint32_t bars_of(uint32_t latency_ms) {
+    return latency_ms <= 49 ? 5 : latency_ms <= 79 ? 4 : latency_ms <= 119 ? 3 : latency_ms <= 199 ? 2 : 1;
+}
+
 // Colour word of a player row's connection bars (PS3 0x4bfac8 from the signaling state 0x4e8f1c, spec I5), by the
 // link state of u2_online_abi.h; -1 (no record), dead and anything else are grey. Written as PS3 writes it (the PS4
 // byte order is parity-b-menus.md 2's open point).

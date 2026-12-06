@@ -615,8 +615,181 @@ static void test_anim_groups() {
     check(ps3_anim::ps3_to_pc(ps3_mp, true, players, back) == ps3_anim::Outcome::bind_only, "R4: PS3 entry of an unproven group -> bind only");
 }
 
+// ---- the character's own group list (crossplay-ps3-events.md section 3, "whose groups") ------------------------------
+
+// Fake game memory: host buffers registered as readable; anything else (null, unregistered) is not.
+static std::vector<std::pair<const uint8_t *, size_t>> g_readable;
+static bool fake_read(uint64_t at, void *out, size_t n) {
+    for (const auto &r : g_readable) {
+        const uint64_t b = reinterpret_cast<uint64_t>(r.first);
+        if (at >= b && at + n <= b + r.second) {
+            std::memcpy(out, reinterpret_cast<const void *>(at), n);
+            return true;
+        }
+    }
+    return false;
+}
+template <typename T> static void put_at(std::vector<uint8_t> &m, size_t off, T v) { std::memcpy(m.data() + off, &v, sizeof v); }
+static uint64_t addr(const std::vector<uint8_t> &m, size_t off = 0) { return reinterpret_cast<uint64_t>(m.data() + off); }
+
+// Group tables by address for ListGroups (the tests' "run-time tables").
+struct FakeGroup {
+    uint64_t at;
+    std::vector<uint32_t> ids;
+    std::vector<uint16_t> frames;
+};
+static std::vector<FakeGroup> g_groups;
+static int g_table_reads = 0;
+static bool fake_table(uint64_t g, std::vector<uint32_t> &ids, std::vector<uint16_t> &frames) {
+    ++g_table_reads;
+    for (const FakeGroup &f : g_groups)
+        if (f.at == g) return ids = f.ids, frames = f.frames, true;
+    return false;
+}
+static int32_t fake_count(uint64_t g) {
+    for (const FakeGroup &f : g_groups)
+        if (f.at == g) return int32_t(f.ids.size());
+    return -1;
+}
+
+static void test_character_lists() {
+    namespace L = ps3_anim::layout;
+    using ps3_anim::Entry;
+    using ps3_anim::GroupList;
+    g_readable.clear();
+    const uint64_t image_base = 0x400000;
+
+    // Characters (processes) with a pid at +0x44, their slots, an NPC generator.
+    std::vector<uint8_t> npc(0x3000, 0), gen(0x970, 0), other(0x100, 0), slots(0x40, 0);
+    put_at<uint32_t>(npc, L::kProcessPid, 77);
+    put_at<uint32_t>(other, L::kProcessPid, 5);
+    put_at<uint64_t>(slots, 0, addr(npc));
+    put_at<uint64_t>(slots, 8, addr(other));
+    put_at<uint64_t>(slots, 16, 0);   // an empty slot
+    put_at<uint64_t>(npc, L::kNpcGenerator, addr(gen));
+    put_at<uint64_t>(gen, 0, image_base + L::kGeneratorVtable);
+    put_at<uint32_t>(gen, L::kGeneratorRow, 1);
+    for (uint64_t s = 0; s < 8; ++s) put_at<uint64_t>(gen, L::kGeneratorList + 8 * s, s == 7 ? 0 : 0x10000 + s);
+
+    // The net manager: 4 buckets + the sentinel entry; one chain bucket -> n1 -> n2 -> sentinel.
+    std::vector<uint8_t> mgr(0x2000, 0), buckets(5 * 8, 0), n1(0x28, 0), n2(0x28, 0), n3(0x28, 0), n4(0x28, 0),
+        sentinel(0x28, 0);
+    put_at<uint64_t>(mgr, L::kHandleBuckets, addr(buckets));
+    put_at<int32_t>(mgr, L::kHandleCount, 4);
+    for (int b = 0; b <= 4; ++b) put_at<uint64_t>(buckets, size_t(8 * b), addr(sentinel));
+    auto node = [&](std::vector<uint8_t> &n, uint32_t key, uint64_t slot, uint32_t pid) {
+        put_at<uint32_t>(n, L::kNodeKey, key);
+        put_at<uint64_t>(n, L::kNodeValue, slot);
+        put_at<uint32_t>(n, L::kNodeValue + 8, pid);
+        const uint32_t b = ps3_anim::handle_hash(key) % 4;
+        uint64_t head = 0;
+        std::memcpy(&head, buckets.data() + 8 * b, 8);
+        put_at<uint64_t>(n, L::kNodeNext, head);   // pushed in front of its bucket's chain
+        put_at<uint64_t>(buckets, 8 * b, addr(n));
+    };
+    node(n1, 0x1234, addr(slots, 0), 77);   // the NPC
+    node(n2, 0x5678, addr(slots, 8), 6);    // pid mismatch (the process has 5)
+    node(n3, 0x9abc, addr(slots, 16), 9);   // the slot holds no process
+    node(n4, 0xdef0, 0, 9);                 // null slot
+    for (auto *m : {&npc, &gen, &other, &slots, &mgr, &buckets, &n1, &n2, &n3, &n4, &sentinel})
+        g_readable.emplace_back(m->data(), m->size());
+
+    check(ps3_anim::handle_hash(0) == 0x4b95f515u, "handle hash: FNV-1a over 4 zero bytes");
+    const uint64_t m = addr(mgr);
+    check(ps3_anim::character_of_handle(fake_read, m, 0x1234) == addr(npc), "handle map: present handle -> its character");
+    check(ps3_anim::character_of_handle(fake_read, m, 0x4321) == 0, "handle map: absent handle -> none");
+    check(ps3_anim::character_of_handle(fake_read, m, 0x5678) == 0, "handle map: pid mismatch -> none");
+    check(ps3_anim::character_of_handle(fake_read, m, 0x9abc) == 0 && ps3_anim::character_of_handle(fake_read, m, 0xdef0) == 0,
+          "handle map: empty slot / null slot -> none");
+    check(ps3_anim::character_of_handle(fake_read, addr(other), 0x1234) == 0, "handle map: no map (unreadable buckets) -> none");
+
+    // The generator's list.
+    GroupList l = ps3_anim::npc_list(fake_read, addr(npc), image_base);
+    bool order = l.known && l.row == 1;
+    for (uint64_t s = 0; s < 8; ++s) order = order && l.slot[s] == (s == 7 ? 0 : 0x10000 + s);
+    check(order, "generator: generator row 1, its 8 pointers in slot order (null = no group)");
+    put_at<uint64_t>(gen, 0, image_base + L::kGeneratorVtable + 8);
+    check(!ps3_anim::npc_list(fake_read, addr(npc), image_base).known, "generator: wrong vtable -> no list");
+    put_at<uint64_t>(gen, 0, image_base + L::kGeneratorVtable);
+    put_at<uint32_t>(gen, L::kGeneratorRow, 7);
+    check(!ps3_anim::npc_list(fake_read, addr(npc), image_base).known, "generator: row 7 -> no list");
+    put_at<uint32_t>(gen, L::kGeneratorRow, 1);
+    put_at<uint64_t>(npc, L::kNpcGenerator, 0);
+    check(!ps3_anim::npc_list(fake_read, addr(npc), image_base).known && !ps3_anim::npc_list(fake_read, 0, image_base).known,
+          "generator: no generator / no character -> no list");
+    put_at<uint64_t>(npc, L::kNpcGenerator, addr(gen));
+
+    // Players. Tracker 2 holds net id 13 (a room member id) whose player is `pl`; the local tracker pointer is mgr+0.
+    std::vector<uint8_t> pl(0x2800, 0), block(0x40, 0), pslot(8, 0);
+    put_at<uint32_t>(pl, L::kProcessPid, 41);
+    put_at<uint64_t>(pslot, 0, addr(pl));
+    for (uint64_t s = 0; s < 8; ++s) {
+        put_at<uint64_t>(pl, L::kPlayerList + 8 * s, 0x20000 + s);
+        put_at<uint64_t>(block, 8 * s, 0x30000 + s);
+    }
+    put_at<uint64_t>(pl, L::kWriterList, addr(block));
+    const size_t t2 = L::kTrackers + 2 * L::kTrackerStride;
+    put_at<uint32_t>(mgr, t2 + L::kTrackerNetId, 13);
+    put_at<uint64_t>(mgr, t2 + L::kTrackerSlot, addr(pslot));
+    put_at<uint32_t>(mgr, t2 + L::kTrackerPid, 41);
+    put_at<uint64_t>(mgr, 0, addr(mgr, t2));   // our own player
+    g_readable.emplace_back(pl.data(), pl.size());
+    g_readable.emplace_back(block.data(), block.size());
+    g_readable.emplace_back(pslot.data(), pslot.size());
+    const GroupList w = ps3_anim::player_list(fake_read, m, 13, true), r = ps3_anim::player_list(fake_read, m, 13, false);
+    check(w.known && w.row == 0 && w.slot[0] == 0x30000 && w.slot[6] == 0x30006, "player list: Write of our own player -> its writer block (+0x2730)");
+    check(r.known && r.row == 0 && r.slot[0] == 0x20000 && r.slot[6] == 0x20006, "player list: Read -> the row-0 list (+0x338)");
+    put_at<uint64_t>(mgr, 0, addr(mgr, L::kTrackers));   // another player is ours: tracker 2's events are relays
+    check(ps3_anim::player_list(fake_read, m, 13, true).slot[0] == 0x20000, "player list: Write of a relayed player -> the receiver's list");
+    check(!ps3_anim::player_list(fake_read, m, 14, false).known && !ps3_anim::player_list(fake_read, m, 0, false).known,
+          "player list: unknown net id -> no list");
+
+    // Rows 1..6 over ListGroups: a group counts only under the name its row gives that slot.
+    g_groups = {{0x10001, {0x1a1c52d3, 0x298449e7, 0x55c118a9, 0xc490458f}, {1, 10, 101, 1}}};   // npc-normal-base
+    g_table_reads = 0;
+    ps3_anim::ListGroups lg;
+    lg.read_table = fake_table;
+    lg.count_of = fake_count;
+    Entry e;
+    uint32_t frames = 0;
+    lg.object = ps3_anim::npc_list(fake_read, addr(npc), image_base);   // row 1: slot 1 = npc-normal-base
+    check(lg.ps3_bind_pose(false, e, frames) && e.code == 1 && e.index == 0 && frames == 1,
+          "row 1: object bind pose = npc-normal-base (slot 1) index 0");
+    check(lg.to_ps3(false, Entry{1, 2, 0}, e, frames) && frames == 101 && !lg.to_ps3(false, Entry{1, 3, 0}, e, frames),
+          "row 1: npc-normal-base 0..2 cross, null-base (3) not");
+    check(!lg.to_ps3(true, Entry{1, 2, 0}, e, frames), "the player form does not use the object's list");
+    lg.object.row = 2;   // row 2 names npc-normal-base in slot 1 too
+    check(lg.ps3_bind_pose(false, e, frames) && e.code == 1, "row 2: npc-normal-base in slot 1");
+    check(g_table_reads == 1, "a group's table is read once per (address, name, count)");
+    lg.object.row = 3;   // row 3: slot 1 is anim-fight-soldier: this table is not that group
+    check(!lg.ps3_bind_pose(false, e, frames) && !lg.to_ps3(false, Entry{1, 0, 0}, e, frames),
+          "row 3: the slot's group is not the row's name -> not proven, no bind pose");
+    lg.object.row = 4;   // row 4: slot 1 is npc-normal-base again
+    check(lg.ps3_bind_pose(false, e, frames) && e.code == 1, "row 4: npc-normal-base in slot 1");
+    for (uint32_t row : {5u, 6u}) {
+        lg.object.row = row;   // rows 5 / 6: only slot 0 is named, by a group neither side has
+        check(!lg.ps3_bind_pose(false, e, frames) && !lg.to_ps3(false, Entry{1, 1, 0}, e, frames),
+              row == 5 ? "row 5: no group the PS3 knows" : "row 6: no group the PS3 knows");
+    }
+    lg.object.row = 1;
+
+    // An unknown handle: no list, so a PC -> PS3 blob carries no group-bound content, and a PS3 blob becomes the PC
+    // bind pose; never another row's groups.
+    lg.object = ps3_anim::npc_list(fake_read, ps3_anim::character_of_handle(fake_read, m, 0x4321), image_base);
+    const Bits pc = pc_tree(false, {Entry{1, 1, 0}}, true, true, {leaf(0, 341), kEnd});
+    Bits out, back;
+    check(!lg.object.known && ps3_anim::pc_to_ps3(pc, false, lg, out) == ps3_anim::Outcome::no_leaves,
+          "fallback: unknown handle -> header only, not a converted blob");
+    lg.object = ps3_anim::npc_list(fake_read, addr(npc), image_base);
+    check(ps3_anim::pc_to_ps3(pc, false, lg, out) == ps3_anim::Outcome::same_tree, "known handle -> converted blob");
+    lg.object = GroupList{};
+    check(ps3_anim::ps3_to_pc(out, false, lg, back) == ps3_anim::Outcome::bind_only, "fallback: unknown handle on Read -> bind pose only");
+    g_readable.clear();
+}
+
 int main() {
     test_anim_groups();
+    test_character_lists();
     test_grenade();
     test_explode();
     test_kill_info();

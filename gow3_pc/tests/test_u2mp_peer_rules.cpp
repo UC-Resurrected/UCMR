@@ -57,6 +57,13 @@ int main() {
     check(bars_colour(U2O_PEER_DEAD) == 0x80808080u, "dead is grey");
     check(bars_colour(-1) == 0x80808080u, "no record is grey");
 
+    // Bars from half the round trip (a PS3 peer's latency is already half): round trips 98..400 ms.
+    using u2mp::peer_rules::bars_of;
+    const uint32_t rtt[9] = {98, 99, 100, 158, 160, 238, 240, 398, 400}, want[9] = {5, 5, 4, 4, 3, 3, 2, 2, 1};
+    bool bars_ok = true;
+    for (int i = 0; i < 9; ++i) bars_ok = bars_ok && bars_of(rtt[i] / 2) == want[i];
+    check(bars_ok, "bars of rtt / 2: 98 99 100 158 160 238 240 398 400 ms -> 5 5 4 4 3 3 2 2 1");
+
     // PC or PS3 (crossplay-ps3.md L1): the first byte of a PS3 datagram is the packet kind 0..5, a PC's datagrams
     // start with "U2MP" (0x55 ...).
     using u2mp::peer_rules::datagram_origin;

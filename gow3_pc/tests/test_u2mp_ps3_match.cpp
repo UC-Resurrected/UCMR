@@ -122,20 +122,31 @@ static void test_content() {
     check(pm::party_content(7, {1, -1}) == 1 && pm::party_content(7, {7, 3}) == 3 && pm::party_content(5, {}) == 5,
           "party flags: AND, a member that did not say is skipped");
 
-    // R4 vectors: party {PC with map packs 1 and 2, PS3 base only}.
-    const uint32_t pc = 7, all = pm::party_content(pc, {1});
+    // The PS3 encoding (crossplay-ps3.md 11.2): bit 0 = map pack 1, bit 1 = map pack 2, the base game has no bit; dlc_packs() >> 1.
+    check(pm::ps3_flags(7) == 3 && pm::ps3_flags(3) == 1 && pm::ps3_flags(5) == 2 && pm::ps3_flags(1) == 0,
+          "dlc_packs -> PS3 flags: both packs 3, pack 1 only 1, pack 2 only 2, base only 0");
+    check(pm::kNoPack == 0, "a PS3 that published nothing counts as no pack");
+
+    // Start Match vectors (PS3 encoding, crossplay-ps3.md 11.3): party {PC 0x3, PS3 0x0}.
+    const uint32_t pc = 3, all = pm::party_content(pc, {0});
     check(pm::content_check(2, 0, pc, all) == Refusal::Member, "index 213 (co-op arena, base map, content 2): member box");
     check(pm::content_check(0, 1, pc, all) == Refusal::Member, "a Ruins game (map pack 1): member box, no base-Ruins exception");
-    check(pm::content_check(0, 0, pc, all) == Refusal::None, "index 63 (base map, no content bits): allowed");
+    check(pm::content_check(0, 0, pc, all) == Refusal::None, "index 63 (base map, no content value): allowed");
     check(pm::content_check(0, 2, pc, all) == Refusal::Member, "a map pack 2 map: member box");
     // This PC lacks it: its own box first, before the party's.
-    check(pm::content_check(2, 0, 1, 1) == Refusal::ThisPcPack1, "content bits this PC lacks (bit 1): box of map pack 1");
-    check(pm::content_check(4, 0, 3, 3) == Refusal::ThisPcPack2, "content bits this PC lacks (bit 2): box of map pack 2");
-    check(pm::content_check(0, 1, 1, 1) == Refusal::ThisPcPack1, "Ruins on a PC without map pack 1: refused (PS3 rule)");
-    check(pm::content_check(0, 2, 3, 3) == Refusal::ThisPcPack2, "map pack 2 map on a PC without it: its box");
-    // Content first, then the map: a co-op arena on a map pack 2 map with this PC lacking both names the content.
-    check(pm::content_check(2, 2, 1, 1) == Refusal::ThisPcPack1, "the content bits are checked before the map's pack");
-    check(pm::content_check(2, 1, 7, 7) == Refusal::None, "everyone has everything: allowed");
+    check(pm::content_check(2, 0, 1, 1) == Refusal::ThisPcPack2, "PC 0x1 alone, index 213 (content 2): 0x2341ea7b, not 0x0e39fdf3");
+    check(pm::content_check(0, 1, 2, 2) == Refusal::ThisPcPack1, "PC 0x2, a facility game (pack 1): 0x0e39fdf3");
+    check(pm::content_check(0, 2, 1, 1) == Refusal::ThisPcPack2, "PC 0x1, a map pack 2 map: 0x2341ea7b");
+    check(pm::content_check(0, 1, 0, 0) == Refusal::ThisPcPack1, "Ruins on a PC without map pack 1: refused (PS3 rule)");
+    // Content first, then the map: a co-op arena on a map pack 1 map with this PC lacking both names the content.
+    check(pm::content_check(2, 1, 0, 0) == Refusal::ThisPcPack2, "the content value is checked before the map's pack");
+    // Allowed.
+    check(pm::content_check(2, 1, 3, 3) == Refusal::None, "everyone has everything: allowed");
+    check(pm::content_check(2, 0, 2, 2) == Refusal::None, "co-op arena with map pack 2 everywhere: allowed");
+    check(pm::content_check(0, 1, 1, pm::party_content(1, {1, 3})) == Refusal::None, "Ruins with map pack 1 everywhere: allowed");
+    check(pm::content_check(0, 0, 0, 0) == Refusal::None, "base map, nobody has a pack: allowed");
+    check(pm::content_check(0, -1, 0, 0) == Refusal::None, "map not in the level table (pack -1): no pack test");
+    check(pm::content_check(3, 0, 1, 1) == Refusal::None, "a value with two bits needs either (mask, not all bits)");
 }
 
 int main() {

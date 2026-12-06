@@ -715,14 +715,16 @@ std::array<uint8_t, kBlobSize> member_blob(const Room *r = nullptr) {
     // PS3 0x4af240 (PORT-MATCHMAKING.md 1.8): +0 party room id (party of more than one), +8 rank badge,
     // +9 team preference. +10..+47 (NetPlayerData stats / address words, G) are not known on PS4: 0.
     // +0 is big-endian as PS3 writes it (crossplay-ps3.md R6); blob_party still reads the old little-endian form.
-    // +19, only while a PS3 is in the room: our content flags, which a PS3 host's Start Match ANDs (11.2).
+    // +19, only while a PS3 is in the room: our content flags in the PS3 encoding (bit 0 map pack 1, bit 1 map pack 2,
+    // dlc_packs() >> 1), which a PS3 host's Start Match ANDs (11.2). The party and the custom game room both take it
+    // from here; without a PS3 the byte stays 0 as before.
     std::array<uint8_t, kBlobSize> b{};
     const uint64_t party = party_room.id && party_room.members.size() > 1 ? party_room.id : 0;
     pres::put_member_party(b.data(), party);
     b[8] = uint8_t(session::member_rank(session::local_id()));
     const int32_t team = G<int32_t>(kNpd + NPD_TEAM);
     b[9] = team == 1 || team == 2 ? uint8_t(team) : 0;
-    if (r && r->ps3_member) b[ps3_match::kMemberContentAt] = uint8_t(dlc_packs());
+    if (r && r->ps3_member) b[ps3_match::kMemberContentAt] = uint8_t(ps3_match::ps3_flags(dlc_packs()));
     return b;
 }
 
@@ -1759,7 +1761,15 @@ void ps3_owner_tick(double t) {
 // session knows one, a placeholder no tracker uses (kPs3Unkeyed + handle). The record goes when the member leaves our
 // rooms or its link goes down (a PS3 resets its own record then too), never otherwise: a reset on one side only would
 // make the other drop every packet until the sequences meet again.
-constexpr uint32_t kPs3Unkeyed = 0x8000;   // net ids are 12 bits
+constexpr uint32_t kPs3Unkeyed = 0x8000;   // net ids are 12 bits (ps3_session.h kPs3Unkeyed: the mailbox takes these too)
+
+}  // namespace
+
+std::string ps3_npid_of_handle(uint32_t handle) {
+    return handle && handle <= peers.size() && peers[handle - 1].kind.ps3 ? peers[handle - 1].npid : std::string();
+}
+
+namespace {
 
 void ps3_link_send(uint32_t peer, const uint8_t *data, size_t size) {
     if (peer && peer <= peers.size()) link.send(address_of(int(peer) - 1), data, size);
@@ -1870,7 +1880,7 @@ void finish_migration(Room &r, const Member &owner) {
     const uint64_t room_id = r.id;
     if (migrating_match) {
         migrating_match = false;
-        const uint32_t id = mine ? session::local_id() : session::net_id_of(owner.npid);
+        const uint32_t id = mine ? session::local_number() : session::net_id_of(owner.npid);   // session numbers
         log("online: match migration: %s (%s, net id %u) owns room %llx now%s", owner.name.c_str(), owner.npid.c_str(), id,
             (unsigned long long)room_id, mine ? " (this PC)" : "");
         if (!id) {
@@ -3461,6 +3471,11 @@ bool peer_rtt(const std::string &npid, uint32_t &rtt_ms, bool &up) {
 int32_t peer_link_state(const std::string &npid) {
     const int i = npid.empty() ? -1 : peer_index(npid, false);
     return i < 0 ? -1 : peers[size_t(i)].state;
+}
+
+int ps3_latency_ms(const std::string &npid) {
+    const int i = npid.empty() ? -1 : peer_index(npid, false);
+    return i < 0 || !peers[size_t(i)].kind.ps3 ? -1 : gamenet::ps3_latency_ms(uint32_t(i + 1));   // handle = index + 1
 }
 
 // The match room's real slot count (parity H1: 3 for a co-op custom game, the playlist's maximum in matchmaking);

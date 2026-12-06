@@ -191,6 +191,11 @@ bool peer_rtt(const std::string &npid, uint32_t &rtt_ms, bool &up);   // false: 
 // The link state to that player (U2O_PEER_* of u2_online_abi.h: the matchmaking rows' bar colour, PS3 0x4e8f1c);
 // -1 when there is no connection record or no state was reported yet.
 int32_t peer_link_state(const std::string &npid);
+// A PS3 peer's latency from its game record's pongs: half the round trip in ms, as the PS3 keeps it (record +0x170);
+// -1 when it is no PS3 with a record or no pong came yet.
+int ps3_latency_ms(const std::string &npid);
+// The online id of the PS3 peer with this gamenet handle (its peer index + 1); empty when there is none.
+std::string ps3_npid_of_handle(uint32_t handle);
 // The match room's slot count (custom or matchmaking); without one the size a matchmaking room of the chosen
 // playlist gets (matchmaking page) or 10. 0 when online matchmaking is off.
 int mm_slots();

@@ -58,17 +58,39 @@ The PS3 1.10 and PC net anim group rows, slot order and all 13 groups those rows
 name id at every index, same frame count. So a (slot, index) means the same animation on both, and nothing ships.
 What runs is a guard per group:
 
-- When a slot of the player row (row 0) is first used, or its group or count changes, the PC's own table is read
-  (name id and clip frame count per index) and its count and FNV-1 fingerprint are compared with the PS3's values
-  (`kPs3Groups`). Equal: the group is proven. Not equal (a mod, another build): its entries go to a PS3 as the bind
-  pose, and entries a PS3 sends for it cannot be read (bind pose on the PC).
+- Whose groups: a CharacterMove's (slot, index) points into the 8 groups of that character's net anim row, in slot
+  order, as the game resolved them for it. Writer and receiver read one list, so the conversion takes the same list
+  (`ps3_anim_groups.h` `GroupList`, `ListGroups`; every read checked, nothing in the game called):
+  - Object form (flags bit 0 clear; co-op enemies and other NPCs): the event's id (+0xc4) is the character's 32-bit
+    handle. It is looked up in the net manager's handle map (manager `0x113b760`: bucket array +0x1ba0, bucket count
+    +0x1bdc; FNV-1a 32 over the id's 4 bytes, bucket = hash mod count; node +0 next, +0x10 key, +0x18 {slot pointer,
+    pid}; the walk ends at the bucket array's entry at index count). The value counts only when the slot holds a
+    process whose pid (+0x44) is the stored one. The character's net pose generator (+0x2a8) must exist, have the
+    generator vtable (image + `0x103fab0`) and a row (+0x20) of 0..6; its 8 group pointers (+0x28) are the list. The
+    group of slot s is the group of row `row`, slot s (`kNetAnimRows`; rows 1..6 name the 13 groups below or none).
+    The owner registers every replicated NPC in the map while it lives, so the lookup works on owner and receiver, at
+    Read (PS3 -> PC) and at Write (PC -> PS3).
+  - Player form: the tracker whose net id (+0x120) is the event's id, its player (tracker +0x10 slot, +0x18 pid).
+    Written by this PC's own player: the 8-pointer block its writer used (player +0x2730). Received, or relayed by this
+    host for another player: the row-0 list the receiver reads (player +0x338).
+  - Not found (the character is gone between queueing and sending, an unknown id, a generator that fails a check):
+    no list, so no group: the PS3 gets the header only and the PC the bind pose; one log line per id. Never another
+    row's groups.
+  - Types 7 and 64 name a player's (slot, index) without the character: the row-0 groups of the game's own resolver
+    (`0x66b070`, read-only), which the player's list equals.
+- When a group is first used under a name (its address, the name its row and slot give it, its count), the PC's own
+  table is read (name id and clip frame count per index) and its count and FNV-1 fingerprint are compared with the
+  PS3's values (`kPs3Groups`). Equal: the group is proven. Not equal (a mod, another build, a list entry that is not the
+  group its row names): its entries go to a PS3 as the bind pose, and entries a PS3 sends for it cannot be read (bind
+  pose on the PC).
 - Phase widths come from the PC's frame count: 1..8 frames 4 bits, 9..64 8 bits, more 16 bits.
 - Received (slot, index): no group, a group not proven, or index >= count: no table read, the bind pose (type 12) or
   no animation (types 7, 64).
 - npc-normal-base: only indices 0..2 go to a PS3; null-base (3) goes as the bind pose until the table building rule is
   confirmed on both sides.
-- Only the player form is resolved. An object character's blob (a co-op enemy) needs that character's row, which the
-  conversion does not know; its entries go as the bind pose (or, without a bind pose, header only).
+- The object bind pose (`bindpose`, `0x1a1c52d3`) is taken from the lowest proven slot of the character's list that
+  holds it: npc-normal-base index 0 (slot 1) in rows 1, 2 and 4. A character whose groups hold none sends an unproven
+  entry as header only.
 
 ## 4. CharacterMove animation blob (type 12)
 
@@ -90,8 +112,8 @@ padded to 32. The PS3 form has logical bit order, phases of 4 / 8 / 16 bits by f
 At start:
 1. `ps3 events: N of 11 event types wrapped for PS3 peers` (expect 11).
 2. `ps3 events: NpcChangeOwnership Read takes its u32 again (all peers)`.
-3. `ps3 anim: player anims cross as the same (slot, index) where the group matches the PS3's tables; PC anim form
-   10-bit phases`.
+3. `ps3 anim: player and object (co-op enemy) anims cross as the same (slot, index) of the character's own groups where
+   the group matches the PS3's tables; PC anim form 10-bit phases`.
 
 In a match with a PS3 (each once):
 4. `ps3 events: skin map A PC / B PS3 records (C PC-only, sent as the side's default); boosters ...`.
@@ -101,12 +123,18 @@ In a match with a PS3 (each once):
    not on PC)`.
 7. `ps3 anim: run-time table counts: proto P, npc-normal-base Q (PS3 data: 1548 / 4 animations; -1 = not resident)`.
    P = 1548 and Q = 4 (or -1) confirm the table rule; anything else: report it.
-8. `ps3 anim: group <name> (slot S): N anims, fingerprint F, same as the PS3` per used slot; a `not proven` line
-   instead means that group's animations show the bind pose on the PS3.
+8. `ps3 anim: group <name> (row R, slot S): N anims, fingerprint F, same as the PS3` per group first used (row 0 the
+   players, 1..6 object characters); a `not proven` line instead means that group's animations show the bind pose on
+   the other side. In a co-op game: `ps3 anim: first object character found by its handle (row R): its anims cross by
+   its own groups`.
+   `ps3 anim: CharacterMove to / from a PS3: object handle H (object form) or its group list not found: bind pose
+   only` (once per id, at most 32): that character crosses as the bind pose (it was gone, or a check failed); a few
+   right after a death are normal, many for one id are not.
 9. `ps3 anim: first CharacterMove to a PS3 with same tree (blob X -> Y bits)` and `... from a PS3 ...`; then every
    512 events `ps3 anim: 512 CharacterMove ...: same tree a, bind-pose leaves b, bind pose only c, no leaves d`.
    Mostly "same tree" is the good case.
 10. `ps3 events: type T written in the PS3 form` / `read in the PS3 form` the first time each type crosses.
 
 Lines that point at a problem: `payload does not fit the stream`, `CharacterMove event memory not as expected`,
-`CharacterMove from a PS3 shorter than its blob`, `not proven`, `type T anim (slot S, index I) not proven on the PS3`.
+`CharacterMove from a PS3 shorter than its blob`, `not proven`, `type T anim (slot S, index I) not proven on the PS3`,
+many `... or its group list not found: bind pose only` lines (a layout of section 3 differs on this build).

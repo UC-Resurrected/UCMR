@@ -185,6 +185,21 @@ static void test_r12() {
     const Bytes p = ps::results_done(3, kRoom);
     ps::ResultsDone r;
     check(ps::parse_results_done(p.data(), p.size(), r) && r.net_id == 3 && r.room == kRoom, "R12 decode");
+    check(p.size() == 16 && p[0] == 0 && p[3] == 3 && p[8] == 0 && p[15] == 0x12, "0x105 encoder: 16 bytes big-endian");
+
+    // The host's 0x105 (results page): a fake tracker array; net ids 1, 13 (a room member id), 7.
+    std::vector<uint8_t> t(10 * ps::kTrackerStride, 0);
+    const uint32_t ids[3] = {1, 13, 7};
+    for (size_t i = 0; i < 3; ++i) std::memcpy(t.data() + i * ps::kTrackerStride + ps::kTrackerNetId, &ids[i], 4);
+    auto done = [&](size_t i) { return t[i * ps::kTrackerStride + ps::kTrackerResultsDone]; };
+    ps::ResultsDone m{13, kRoom};
+    check(ps::mark_results_done(t.data(), 10, m, kRoom) == 1 && done(1) == 1 && done(0) == 0 && done(2) == 0,
+          "0x105: the tracker with the message's net id (13) is marked, no other");
+    t[1 * ps::kTrackerStride + ps::kTrackerResultsDone] = 0;
+    check(ps::mark_results_done(t.data(), 10, m, kRoom + 1) == -1 && done(1) == 0, "0x105 for another room: nothing marked");
+    m.net_id = 99;
+    check(ps::mark_results_done(t.data(), 10, m, kRoom) == -1 && done(0) == 0 && done(1) == 0 && done(2) == 0,
+          "0x105 with an unknown net id: nothing marked");
 }
 
 static void test_r6() {

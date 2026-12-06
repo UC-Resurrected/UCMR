@@ -216,6 +216,23 @@ inline bool parse_results_done(const uint8_t *d, size_t n, ResultsDone &out) {
     out.room = get64(d + 8);
     return true;
 }
+// 0x105 on the host (crossplay-ps3.md 10.1): what the game's results page does with it. When its room is the local
+// net info room, the tracker whose net id (+0x120) is the message's gets "finished the results" (+0x26d = 1); the
+// page leaves once every other player in use and not left has it. Returns the tracker's position, -1 when nothing was
+// marked (another room, an unknown net id). `trackers` = the 10 trackers of 0x2c0 bytes.
+constexpr size_t kTrackerStride = 0x2c0, kTrackerNetId = 0x120, kTrackerResultsDone = 0x26d;
+inline int mark_results_done(uint8_t *trackers, size_t count, const ResultsDone &r, uint64_t our_room) {
+    if (!trackers || !r.room || r.room != our_room || !r.net_id) return -1;
+    for (size_t i = 0; i < count; ++i) {
+        uint8_t *t = trackers + i * kTrackerStride;
+        uint32_t id = 0;
+        std::memcpy(&id, t + kTrackerNetId, 4);   // the game's own memory: little-endian
+        if (id != r.net_id) continue;
+        t[kTrackerResultsDone] = 1;
+        return int(i);
+    }
+    return -1;
+}
 // F29, 0x106: 16 bytes whose content means nothing (sent as zeros, O7).
 inline std::vector<uint8_t> player_info_request() { return std::vector<uint8_t>(kRequestSize, 0); }
 
@@ -306,6 +323,11 @@ inline bool parse_lobby_state(const uint8_t *d, size_t n, LobbyState &out) {
 constexpr uint32_t kPs3KeyBase = 0x1000;
 inline uint32_t member_key(uint32_t session_id, bool ps3) { return ps3 ? kPs3KeyBase + session_id : session_id; }
 inline bool is_ps3_key(uint32_t key) { return key > kPs3KeyBase && key < 2 * kPs3KeyBase; }
+// Until the session knows a PS3 member, its record carries a placeholder key no tracker uses: kPs3Unkeyed + its link
+// handle. The game's send then queues nothing on that record (no tracker has its key); a message the PS3 sends is
+// filed under the placeholder and must still be taken by us (its payload is big-endian, no game reader may take it).
+constexpr uint32_t kPs3Unkeyed = 0x8000;
+inline bool is_unkeyed(uint32_t key) { return key > kPs3Unkeyed && key < kPs3Unkeyed + kPs3KeyBase; }
 
 struct RoomMember {
     uint16_t id = 0;

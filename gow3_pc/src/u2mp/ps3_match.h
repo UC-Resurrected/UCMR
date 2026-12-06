@@ -63,10 +63,14 @@ inline NetGameMap build_net_game_map(int32_t count, const std::vector<NetGameRec
 }
 
 // ---- 11.2 content flags -------------------------------------------------------------------------------------------
-// A player's content flags: bit 0 the base game (always), bit n map pack n (dlc_packs order). A PS3 publishes them in
-// its room member data at +19 (one byte); the PC does the same while a PS3 is in that room.
+// The PS3 content flags: bit 0 = map pack 1 (Facility, the map pack Ruins), bit 1 = map pack 2 (Highrise, Museum); the
+// base game has no bit. A PS3 publishes them in its room member data at +19 (one byte); the PC does the same while a
+// PS3 is in that room. Our dlc_packs() has bit 0 = base (always), bit 1 = pack 1, bit 2 = pack 2: one shift apart.
 constexpr size_t kMemberContentAt = 19;
-constexpr uint32_t kBaseOnly = 1;   // what a PS3 is taken to have while its member data does not say (GOTY: no pack)
+constexpr uint32_t kNoPack = 0;   // what a PS3 is taken to have while its member data does not say (GOTY: no pack)
+
+// dlc_packs() bits -> the PS3 flags (a PC's own and a PC member's kInfo packs alike).
+constexpr uint32_t ps3_flags(uint32_t dlc_packs) { return dlc_packs >> 1; }
 
 // The byte at +19, -1 when the member data is shorter.
 inline int member_content(const uint8_t *bin, size_t len) { return bin && len > kMemberContentAt ? bin[kMemberContentAt] : -1; }
@@ -80,24 +84,27 @@ inline uint32_t party_content(uint32_t mine, const std::vector<int> &members) {
 }
 
 // ---- 11.3 Start Match with a PS3 in the party (PC host) ------------------------------------------------------------
-// The PS3 order before the countdown: first the record's content bits (PS4 record +0x8c), then the map's pack (level
-// table +0x10), each first against this PC's flags, then against the party's common flags. No base-Ruins exception:
-// a PS3 needs map pack 1 for either Ruins. Too many / too few / one team follow as without a PS3.
+// The PS3 order before the countdown, all in the PS3 flags: first the record's content value v (PS4 record +0x8c),
+// then the map's pack p (level table +0x10: 0, 1, 2), each used as a mask against the flags: none of its bits in this
+// PC's flags -> this PC lacks it (box 0x0e39fdf3 when the value is 1, else 0x2341ea7b); none in the party's common
+// flags -> a member lacks it (0x58d7fbb3). 0 needs nothing. No base-Ruins exception. Too many / too few / one team
+// follow as without a PS3.
 enum class Refusal {
     None,
-    ThisPcPack1,   // box 0x0e39fdf3: this PC lacks map pack 1
-    ThisPcPack2,   // box 0x2341ea7b: this PC lacks the content (map pack 2 or another bit)
+    ThisPcPack1,   // box 0x0e39fdf3: this PC lacks map pack 1 (value 1)
+    ThisPcPack2,   // box 0x2341ea7b: this PC lacks the content (any other value: map pack 2, the co-op arena's 2)
     Member,        // box 0x58d7fbb3: a party member lacks it
 };
-constexpr Refusal content_check(uint32_t content, int32_t pack, uint32_t mine, uint32_t all) {
-    if (const uint32_t missing = content & ~mine) return (missing & 2u) ? Refusal::ThisPcPack1 : Refusal::ThisPcPack2;
-    if (content & ~all) return Refusal::Member;
-    if (pack == 1 || pack == 2) {
-        const uint32_t bit = 1u << pack;
-        if (!(mine & bit)) return pack == 1 ? Refusal::ThisPcPack1 : Refusal::ThisPcPack2;
-        if (!(all & bit)) return Refusal::Member;
-    }
+constexpr Refusal content_test(uint32_t value, uint32_t mine, uint32_t all) {
+    if (!value) return Refusal::None;
+    if (!(value & mine)) return value == 1 ? Refusal::ThisPcPack1 : Refusal::ThisPcPack2;
+    if (!(value & all)) return Refusal::Member;
     return Refusal::None;
+}
+// pack < 0: the map is not in this PC's level table (nothing to test).
+constexpr Refusal content_check(uint32_t content, int32_t pack, uint32_t mine, uint32_t all) {
+    const Refusal r = content_test(content, mine, all);
+    return r != Refusal::None ? r : content_test(pack > 0 ? uint32_t(pack) : 0, mine, all);
 }
 
 }  // namespace u2mp::ps3_match
