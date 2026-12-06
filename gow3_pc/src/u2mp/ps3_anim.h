@@ -1,6 +1,5 @@
 // u2mp PS3 animation data: game-free conversion of the type 12 (CharacterMove) animation blob between the PC form and
-// the form a PS3 (Uncharted 2 1.10) sends and reads (u2mp/docs/spec/crossplay-ps3-events.md part 2; research
-// SPEC-anim F7..F12, R3, R5, R6, R10).
+// the form a PS3 (Uncharted 2 1.10) sends and reads (u2mp/docs/spec/crossplay-ps3-events.md section 4).
 //
 // The PC form stays what PCs use between themselves (netanim.cpp): every leaf carries a 10-bit phase, the blob is held
 // as little-endian 32-bit words (so its wire bytes are each 4-byte group reversed) and the bit count is rounded up to
@@ -386,7 +385,7 @@ inline Outcome body_to_ps3(BitStream &bs, uint32_t start, const Tables &tab, boo
     return o;
 }
 
-// ---- tables as data rows (tests; the run-time remap SPEC-anim-tables O-1 asks for if the table rules differ) -------
+// ---- tables as data rows (tests; a run-time remap (crossplay-ps3-events.md section 3) if the table rules differ) -------
 
 constexpr uint8_t kFormPlayer = 1, kFormObject = 2;
 constexpr uint16_t kNoTwin = 0xffff;
@@ -464,7 +463,7 @@ inline void add_group_rows(std::vector<Row> &rows, uint8_t forms, uint8_t code, 
     }
 }
 
-// ---- types 7 and 64: one (group slot, index) of the player (F12 of SPEC-events, F13.2 of SPEC-anim) ----------------
+// ---- types 7 and 64: one (group slot, index) of the player (crossplay-ps3-events.md sections 2 and 3) ----------------
 
 // The index a PS3 gets for the PC's (slot, index); -1 = none (has-anim 0).
 inline int32_t event_anim_to_ps3(const Tables &tab, int32_t slot, int32_t index) {

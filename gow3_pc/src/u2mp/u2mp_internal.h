@@ -82,9 +82,13 @@ bool netanim_phases_installed();        // netanim.cpp: every snapshot leaf carr
 bool netanim_group_table(const void *group, std::vector<uint32_t> &ids, std::vector<uint16_t> &frames);
 int32_t netanim_group_count(const void *group);
 void install_ps3_events(int &installed); // ps3_convert.cpp: events and anim data in the PS3 form for PS3 peers
-// ps3_convert.cpp: a PS3 host's LoadLevel named a net game this PC lacks and was not applied (SPEC-match-start R2):
+// ps3_convert.cpp: a PS3 host's LoadLevel named a net game this PC lacks and was not applied (crossplay-ps3.md 11.4):
 // true once per refusal, with the PS3's index. The session code leaves the match with "map not on PC".
 bool ps3_load_level_refused(int32_t &index);
+// ps3_convert.cpp: the one net game index map between a PS3 and this PC (crossplay-ps3.md 11.1, ps3_match.h), built
+// over the bound *net-games* table: -1 = no such game on the other side.
+int32_t net_game_from_ps3(int32_t ps3_index);
+int32_t net_game_to_ps3(int32_t pc_index);
 void install_frontend3(int &installed); // frontend3.cpp: matchmaking, vote, leader back-out (PORT-FRONTEND3.md)
 void install_spawn(int &installed); // spawn.cpp: spawner lookup at match start (PORT-SPAWN.md)
 //void scan_type_vtables();        // spawn.cpp: find the per-type update pointers in the image (off: see session.cpp frame_work)

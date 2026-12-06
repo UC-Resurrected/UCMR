@@ -1,6 +1,6 @@
 // u2mp PS3 session rules: the game-link session messages, identity and the connection handshake between a PC and a
-// PS3 (Uncharted 2 1.10 on RPCS3), u2mp/docs/spec/crossplay-ps3.md section 10 (maintainer spec SPEC-session R1..R12,
-// SPEC-match-start F15 / R10). Game-free and header-only, so tests/test_u2mp_ps3_session.cpp checks every byte vector
+// PS3 (Uncharted 2 1.10 on RPCS3), u2mp/docs/spec/crossplay-ps3.md section 10 (the options and the
+// net game index: section 11). Game-free and header-only, so tests/test_u2mp_ps3_session.cpp checks every byte vector
 // and the handshake without the game; session.cpp and online.cpp only glue these rules to the game.
 //
 // A PS3 sends its session messages as one event type, 46 (NetEventMessage): a code 0x100..0x11a and a payload that is
@@ -20,7 +20,7 @@
 
 namespace u2mp::ps3_session {
 
-// ---- codes and sizes (SPEC-session F20..F37) -------------------------------------------------------------------
+// ---- codes and sizes (crossplay-ps3.md section 10) -------------------------------------------------------------------
 enum : uint32_t {
     kReserve = 0x100,          // {u64 room, u32 count, 10 x NpId, 4 pad}: the leader / a solo joiner asks the owner
     kReserveReply = 0x101,     // {u8 granted, 39 pad, u64 room}
@@ -219,7 +219,7 @@ inline bool parse_results_done(const uint8_t *d, size_t n, ResultsDone &out) {
 // F29, 0x106: 16 bytes whose content means nothing (sent as zeros, O7).
 inline std::vector<uint8_t> player_info_request() { return std::vector<uint8_t>(kRequestSize, 0); }
 
-// ---- the custom game options (SPEC-match-start F15 / R10) --------------------------------------------------------
+// ---- the custom game options (crossplay-ps3.md section 11) --------------------------------------------------------
 // The 0x14-byte block SetNetGame keeps (PC: NetGameManager +0x21b4, little-endian memory; PS3: the same fields
 // big-endian). It is converted field by field, never by swapping whole words: the two byte fields sit in the FIRST
 // byte of their big-endian word (friendly fire on = 01 00 00 00).
@@ -295,16 +295,7 @@ inline bool parse_lobby_state(const uint8_t *d, size_t n, LobbyState &out) {
     return true;
 }
 
-// ---- net game index (SPEC-match-start F15.4, R1 fallback) ---------------------------------------------------------
-// The PC *net-games* table is record for record the first 284 records of every PS3 net-patch9: identity for 0..283.
-// A PS3 index from 284 on (or past the PC table) has no PC record: -1, and nothing is applied.
-constexpr int32_t kSharedNetGames = 284;
-inline int32_t pc_net_game(int32_t ps3_index, int32_t pc_records) {
-    if (ps3_index < 0) return -1;
-    return ps3_index < kSharedNetGames && ps3_index < pc_records ? ps3_index : -1;
-}
-// The other way: identity (the PC lists only shared records); -1 stays -1.
-inline int32_t ps3_net_game(int32_t pc_index) { return pc_index >= 0 && pc_index < kSharedNetGames ? pc_index : -1; }
+// The net game index in [1] goes through the one net game map (ps3_match.h, crossplay-ps3.md 11.1).
 
 // ---- R6: identity -----------------------------------------------------------------------------------------------
 // A tracker's net id is what events carry (12 bits); its key (tracker +0x23c = connection record +0) is local and

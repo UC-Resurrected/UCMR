@@ -1414,7 +1414,7 @@ bool unlocks_index_tables(IndexTableIds &out) {
     // The tables the game indexes now (the merged skin table once bound, else the PS4 stub; likewise boosters).
     take(dc_find(kSkinSym), 0x30, 0x10, 512, false, out.skin_pc, &out.side_pc);
     take(dc_find(kBoosterSym), 0x20, 0xc, 63, false, out.booster_pc, nullptr);
-    // net-patch9's own tables: the PS3's record order (SPEC-match-start F13).
+    // net-patch9's own tables: the PS3's record order (crossplay-ps3.md section 11).
     if (g_patch) {
         if (const uint8_t *np9 = patch_symbol(kSkinSym)) {
             const int32_t n = rds32(np9);
@@ -1489,6 +1489,14 @@ void unlocks_apply_slot_skins() {
         if (slot != local && session::member_skins(uint32_t(id), member_hero, member_villain)) {
             hero = member_hero.c_str();
             villain = member_villain.c_str();
+            // A PS3 sends no package names: its PlayerInfo skin positions (tracker +0x155 hero, +0x156 villain, PC
+            // positions once ps3_convert.cpp mapped them) name its records (crossplay-ps3.md 11.5).
+            const uint8_t *t = member_hero.empty() && session::member_ps3(uint32_t(id)) ? dc_find(kSkinSym) : nullptr;
+            if (t && rdptr(t, 8)) {
+                auto package = [&](uint8_t i) { return int32_t(i) < rds32(t) ? record_package(rdptr(t, 8), i) : nullptr; };
+                hero = package(slot[0x155]);
+                villain = package(slot[0x156]);
+            }
         }
         const int32_t team = int32_t(rd32(slot, 0x134));
         const char *art = villain && *villain && team == 1 ? villain : hero;

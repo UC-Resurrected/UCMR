@@ -1,10 +1,10 @@
 // u2mp PS3 conversion: the net events whose PS3 1.10 form differs from the PC form, converted per peer.
 //
-// Behaviour: u2mp/docs/spec/crossplay-ps3-events.md (research SPEC-events R1..R16, SPEC-anim R1..R11, SPEC-match-start
-// R2 / R3 / R6 / R7). The rules are game-free (ps3_events.h, ps3_anim.h); this file wraps the events' Read / Write /
+// Behaviour: u2mp/docs/spec/crossplay-ps3-events.md (the net game index and the skin / booster maps also in
+// crossplay-ps3.md section 11). The rules are game-free (ps3_events.h, ps3_anim.h); this file wraps the events' Read / Write /
 // Apply vtable slots and calls them only while u2mp::ps3_form::active says the game packs or unpacks for a PS3 peer
 // (gamenet.cpp sets it). With the flag clear every wrapper only calls the game's own slot, so PC <-> PC bytes and game
-// state stay as they were. The one change for all peers: type 43's Read takes its u32 again (SPEC-events R8, F16),
+// state stay as they were. The one change for all peers: type 43's Read takes its u32 again (crossplay-ps3-events.md section 2),
 // which matches what every Write already sends.
 // Types 8 and 9 are converted in events.cpp (their PC words are appended there); type 69's host kick is remaining.cpp B7.
 #include "bitstream.h"
@@ -12,11 +12,14 @@
 #include "ps3_anim_groups.h"
 #include "ps3_events.h"
 #include "ps3_form.h"
+#include "ps3_match.h"
 #include "u2mp_internal.h"
 #include "unlocks.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <mutex>
 
 namespace u2mp {
 namespace {
@@ -32,11 +35,12 @@ template <typename T> T load(const void *p, size_t off) {
 }
 template <typename T> void store(void *p, size_t off, T v) { std::memcpy(static_cast<uint8_t *>(p) + off, &v, sizeof v); }
 
-// Image facts (PS4 1.02). Event payloads start at +0xc; PS4 offsets of the fields used here: SPEC-events F12 (7, 64),
-// T16 (16 +0x68, 17 +0x6c inferred), SPEC-match-start F1 (2 +0xc); 24 / 25 +0x48 and 43 +0xc follow F4 (inferred).
+// Image facts (PS4 1.02). Event payloads start at +0xc. Field offsets used here: the anim index of 7 and 64, 2 +0xc
+// (LoadLevel index), 16 +0x68 and 17 +0x6c (inferred); 24 / 25 +0x48 and 43 +0xc inferred from the layouts.
 constexpr uint64_t kVtablesFrom = 0x103e000, kVtablesTo = 0x1043000;
 constexpr uint64_t kLookupPointer = 0xa15e70;
-constexpr uint32_t kNetGamesId = 0x3b9a067d;
+constexpr uint32_t kNetGamesId = 0x3b9a067d, kLevelsId = 0x0dec97a4;
+constexpr uint64_t kNetGameStride = 0x90, kLevelStride = 0x38;
 constexpr size_t kLoadLevelIndex = 0x0c;
 constexpr size_t kKillTrailer16 = 0x68, kKillTrailer17 = 0x6c;
 constexpr size_t kPickupSpawner = 0x48;
@@ -52,10 +56,10 @@ GameSlots g_game[80];
 
 bool g_pc_anim_form = false;   // netanim's 10-bit phases are in place
 
-// ---- the anim groups: identity over the PC's own tables, guarded (SPEC-anim-tables R1..R7) ---------------------------
+// ---- the anim groups: identity over the PC's own tables, guarded (crossplay-ps3-events.md section 3) ---------------------------
 
-// The game's net anim group resolver: (row, slot) -> the resident art group, NULL when none (SPEC-anim-tables F3, the
-// PS4 address in its section 5; row and slot are its two arguments).
+// The game's net anim group resolver: (row, slot) -> the resident art group, NULL when none (crossplay-ps3-events.md section 3;
+// row and slot are its two arguments).
 constexpr uint64_t kGroupOfSlot = 0x66b070;
 using GroupOfSlot = void *(U2MP_GUEST *)(uint32_t row, uint32_t slot);
 
@@ -106,7 +110,7 @@ struct RuntimeGroups : ps3_anim::GroupTables {
 };
 const RuntimeGroups g_anim;
 
-// SPEC-anim-tables O-1: the run-time counts of proto and npc-normal-base (1548 / 4 = animations only), once.
+// crossplay-ps3-events.md section 3: the run-time counts of proto and npc-normal-base (1548 / 4 = animations only), once.
 void log_table_counts() {
     static bool done = false;
     if (done) return;
@@ -163,30 +167,75 @@ Maps current_maps() {
     return m;
 }
 
-// ---- 2 LoadLevel: an index this PC has no record for is not applied (SPEC-match-start R2) ---------------------------
+// ---- the net game map (crossplay-ps3.md 11.1): one map for every user ----------------------------------------------
+// Built over the bound `*net-games*` and level tables, again whenever the table moves (a new net data load). Users:
+// the LoadLevel Apply below, the 0x104 reader and writer and the Start Match check (session.cpp), presence (online.cpp).
 
-int32_t net_game_records() {
+const uint8_t *dc_table(uint32_t id) {
     const auto lookup = reinterpret_cast<const uint8_t *(U2MP_GUEST *)(uint32_t)>(image.base + kLookupPointer);
-    const uint8_t *table = lookup(kNetGamesId);
-    return table ? load<int32_t>(table, 0) : 0;
+    return image.base ? lookup(id) : nullptr;
 }
+
+std::mutex g_games_mutex;
+struct GamesCache {
+    const uint8_t *table = nullptr, *records = nullptr;
+    int32_t count = -1;
+    ps3_match::NetGameMap map;
+} g_games;
+
+ps3_match::NetGameMap net_game_map() {
+    std::lock_guard<std::mutex> lock(g_games_mutex);
+    const uint8_t *table = dc_table(kNetGamesId);
+    const int32_t count = table ? load<int32_t>(table, 0) : 0;
+    const uint8_t *records = table ? load<const uint8_t *>(table, 8) : nullptr;
+    if (table == g_games.table && count == g_games.count && records == g_games.records) return g_games.map;
+    g_games.table = table, g_games.count = count, g_games.records = records;
+    std::vector<ps3_match::NetGameRecord> recs;
+    std::vector<uint32_t> levels;
+    const int32_t n = std::min(count, ps3_match::kSharedNetGames);
+    for (int32_t i = 0; records && i < n; ++i) {
+        const uint8_t *r = records + kNetGameStride * uint64_t(i);
+        recs.push_back({load<uint32_t>(r, 0), load<uint32_t>(r, 4), load<int32_t>(r, 0xc)});
+    }
+    if (const uint8_t *lt = dc_table(kLevelsId)) {
+        const int32_t nl = load<int32_t>(lt, 0);
+        const uint8_t *lr = load<const uint8_t *>(lt, 8);
+        for (int32_t i = 0; lr && i < nl && i < 256; ++i) levels.push_back(load<uint32_t>(lr + kLevelStride * uint64_t(i), 0));
+    }
+    g_games.map = ps3_match::build_net_game_map(count, recs, levels);
+    const ps3_match::NetGameMap &m = g_games.map;
+    if (!table)
+        log("ps3 match: no *net-games* table bound yet: no net game is shared with a PS3");
+    else if (m.checked)
+        log("ps3 match: net game map: PS3 and PC indexes 0..%d name the same games (%d PC records, fixed 0x90 records "
+            "checked: ids, levels, game types)%s",
+            m.shared - 1, count, count > ps3_match::kSharedNetGames ? "; PC records from 284 on are not shared" : "");
+    else
+        log("ps3 match: net game map: the bound *net-games* (%d records) fails the fixed-record check at record %d (not "
+            "a 0x90 table?): identity for 0..%d as a fallback",
+            count, m.bad, m.shared - 1);
+    return m;
+}
+
+// ---- 2 LoadLevel: an index this PC has no record for is not applied (crossplay-ps3.md 11.4) -------------------------
 
 U2MP_GUEST void apply_load_level(void *ev, void *conn) {
     if (ps3_form::active) {
         const int32_t index = load<int32_t>(ev, kLoadLevelIndex);
-        const int32_t records = net_game_records();
-        if (!ps3_events::load_level_known(index, records)) {
+        const int32_t pc = net_game_map().from_ps3(index);
+        if (pc < 0) {
             log("LoadLevel index %d -> none (map not on PC)", index);
             g_load_level_index.store(index);
             g_load_level_refused.store(true);
             return;
         }
-        if (first(2, kRead)) log("ps3 events: LoadLevel from a PS3 host: net game %d (same on the PC, %d records)", index, records);
+        if (pc != index) store<int32_t>(ev, kLoadLevelIndex, pc);
+        if (first(2, kRead)) log("ps3 events: LoadLevel from a PS3 host: net game %d (PC net game %d)", index, pc);
     }
     g_game[2].apply(ev, conn);
 }
 
-// ---- 7 EmitProjectileBullet, 64 PlayerDeath: the (slot, index) of an animation (SPEC-events R11, SPEC-anim R10) ------
+// ---- 7 EmitProjectileBullet, 64 PlayerDeath: the (slot, index) of an animation (crossplay-ps3-events.md sections 2 and 3) ------
 
 void anim_write(int type, size_t index_at, void *ev, BitStream *bs) {
     if (!ps3_form::active) return g_game[type].write(ev, bs);
@@ -218,7 +267,7 @@ U2MP_GUEST void read_bullet(void *ev, BitStream *bs) { anim_read(7, kBulletAnimI
 U2MP_GUEST void write_death(void *ev, BitStream *bs) { anim_write(64, kDeathAnimIndex, ev, bs); }
 U2MP_GUEST void read_death(void *ev, BitStream *bs) { anim_read(64, kDeathAnimIndex, ev, bs); }
 
-// ---- 12 CharacterMove: the animation blob (SPEC-anim R3..R6) ---------------------------------------------------------
+// ---- 12 CharacterMove: the animation blob (crossplay-ps3-events.md section 4) ---------------------------------------------------------
 
 struct AnimStats {
     unsigned count = 0;
@@ -283,7 +332,7 @@ U2MP_GUEST void read_move(void *ev, BitStream *bs) {
     count_outcome(g_from_ps3, o, "from a PS3", b.n, pc.n);
 }
 
-// ---- 16 KillInfoClient, 17 KillInfo: the trailing word (SPEC-events R6) ----------------------------------------------
+// ---- 16 KillInfoClient, 17 KillInfo: the trailing word (crossplay-ps3-events.md section 2) ----------------------------------------------
 
 void kill_write(int type, size_t at, void *ev, BitStream *bs) {
     const uint32_t start = bs->bits;
@@ -314,7 +363,7 @@ U2MP_GUEST void read_kill16(void *ev, BitStream *bs) { kill_read(16, kKillTraile
 U2MP_GUEST void write_kill17(void *ev, BitStream *bs) { kill_write(17, kKillTrailer17, ev, bs); }
 U2MP_GUEST void read_kill17(void *ev, BitStream *bs) { kill_read(17, kKillTrailer17, ev, bs); }
 
-// ---- 18 AssignTeam: booster positions (SPEC-events R13) --------------------------------------------------------------
+// ---- 18 AssignTeam: booster positions (crossplay-ps3-events.md section 2) --------------------------------------------------------------
 
 U2MP_GUEST void write_assign_team(void *ev, BitStream *bs) {
     const uint32_t start = bs->bits;
@@ -332,7 +381,7 @@ U2MP_GUEST void read_assign_team(void *ev, BitStream *bs) {
     g_game[18].read(ev, bs);
 }
 
-// ---- 24 AddDroppedPickupClient, 25 AddDroppedPickup: the spawner id (SPEC-events R7) --------------------------------
+// ---- 24 AddDroppedPickupClient, 25 AddDroppedPickup: the spawner id (crossplay-ps3-events.md section 2) --------------------------------
 
 void pickup_write(int type, void *ev, BitStream *bs) {
     g_game[type].write(ev, bs);
@@ -353,7 +402,7 @@ U2MP_GUEST void read_pickup24(void *ev, BitStream *bs) { pickup_read(24, ev, bs)
 U2MP_GUEST void write_pickup25(void *ev, BitStream *bs) { pickup_write(25, ev, bs); }
 U2MP_GUEST void read_pickup25(void *ev, BitStream *bs) { pickup_read(25, ev, bs); }
 
-// ---- 43 NpcChangeOwnership: the u32 the PS4 Read skips (SPEC-events R8; all peers) ------------------------------------
+// ---- 43 NpcChangeOwnership: the u32 the PS4 Read skips (crossplay-ps3-events.md section 2; all peers) ------------------------------------
 
 U2MP_GUEST void read_ownership(void *ev, BitStream *bs) {
     uint32_t v = 0;
@@ -361,7 +410,7 @@ U2MP_GUEST void read_ownership(void *ev, BitStream *bs) {
     g_game[43].read(ev, bs);
 }
 
-// ---- 45 PlayerInfo: skin and booster positions (SPEC-events R12, SPEC-match-start R6 / R7) ---------------------------
+// ---- 45 PlayerInfo: skin and booster positions (crossplay-ps3-events.md section 2, crossplay-ps3.md section 11) ---------------------------
 
 void log_player_info(const char *dir, const uint32_t *w, uint32_t start, const uint32_t before[4]) {
     static int lines = 0;
@@ -430,6 +479,9 @@ bool ps3_load_level_refused(int32_t &index) {
     index = g_load_level_index.load();
     return true;
 }
+
+int32_t net_game_from_ps3(int32_t ps3_index) { return net_game_map().from_ps3(ps3_index); }
+int32_t net_game_to_ps3(int32_t pc_index) { return net_game_map().to_ps3(pc_index); }
 
 void install_ps3_events(int &installed) {
     if (!image.base) return;

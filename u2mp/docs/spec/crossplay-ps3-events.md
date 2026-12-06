@@ -3,8 +3,9 @@
 What the PC runtime does with the net events whose PS3 (Uncharted 2 GOTY 1.10 on RPCS3) form differs from the PC
 form. Code: `gow3_pc/src/u2mp/ps3_events.h`, `ps3_anim.h`, `ps3_anim_groups.h` (game-free rules), `ps3_convert.cpp`
 (hooks), the type 8 / 9 branches in `events.cpp`. Tests: `gow3_pc/tests/test_u2mp_ps3_events.cpp`.
-Research behind it (maintainer side): SPEC-events R1..R16, SPEC-anim R1..R11, SPEC-anim-tables R1..R8,
-SPEC-match-start R2 / R6 / R7. The link, session and handshake side is `crossplay-ps3.md`.
+This is the event layer of `crossplay-ps3.md` (its section 12 points here). The link, session and handshake side is
+`crossplay-ps3.md` sections 9 and 10; the net game index, content checks, skin and booster maps are its section 11;
+the first live test (what boot.log must show) is its section 13.
 
 ## 1. The rule
 
@@ -20,7 +21,7 @@ SPEC-match-start R2 / R6 / R7. The link, session and handshake side is `crosspla
 
 | type | name | toward a PS3 (Write) | from a PS3 (Read / Apply) |
 |---|---|---|---|
-| 2 | LoadLevel | unchanged: net game i is the same game on both for i < 284 | index without a PC record: not applied, one line, `ps3_load_level_refused` tells the session code |
+| 2 | LoadLevel | unchanged: the game's own Write (net game i is the same game on both for i < 284, `crossplay-ps3.md` 11.1) | index through the one net game map; without a PC record: not applied, one line, `ps3_load_level_refused` tells the session code, which leaves the match (11.4) |
 | 7 | EmitProjectileBullet | anim (slot, index) unchanged when the slot's group is proven (section 3), else sent without an anim | (slot, index) bounds-checked against the PC's table; out of range: applied without an anim |
 | 8 | EmitGrenade | settings id moved in front of the 6-bit weapon number (no appended PC word) | weapon number moved back in front of the settings id (the word the PC appends); weapon > 45 reads as 0 |
 | 9 | GrenadeExplode | attack word and settings id right after the opening id (no appended PC words) | both words moved behind the 11-bit time, where the PC reads them; the PC-only raw time word is absent; weapon clamped |
@@ -30,7 +31,7 @@ SPEC-match-start R2 / R6 / R7. The link, session and handshake side is `crosspla
 | 24, 25 | AddDroppedPickup(Client) | spawner name id inserted in front of the last 1-bit flag | flag moved in front of the id; the id is read after the PC payload and stored |
 | 43 | NpcChangeOwnership | unchanged | all peers: the u32 is read again before the game's Read (its Write always sent it) |
 | 45 | PlayerInfo | hero, villain skin and both boosters mapped by id | mapped back |
-| 62, >= 80 | | never sent to a PS3 (`ps3_events::may_send`, applied by the packet packer) | |
+| 62, >= 80 | | never sent to a PS3: no such event can be queued (see below) | |
 | 64 | PlayerDeath | as type 7 | as type 7 |
 | 69 | kick | the host's kick is `remaining.cpp` B7 (unchanged) | |
 
@@ -38,6 +39,18 @@ Skins: the PC's merged skin table and the PS3 order from net-patch9 are matched 
 other side lacks becomes that side's default for the field's side (hero `b095d270`, villain `d563941a`). Boosters:
 matched by id; an unknown one becomes -1 (none). Both tables are read at run time (`unlocks_index_tables`), nothing
 ships.
+
+Types 62 and >= 80: a PS3 drops the rest of a packet at a type it does not know. Every event the PC queues comes
+from the game's own event factory (`0x6180f0`: the game's senders, `session.cpp create_event`, `gamenet.cpp
+send_ps3_message`), and that factory refuses 62 and every type from 80 on, as the PS3's does. So no such event can be
+queued for any record, and the pack (the game's own, called by `gamenet.cpp`) needs no filter. `ps3_events::may_send`
+states the rule for the tests; enforcing it in the pack would need a hook inside the game's message writer.
+
+Every conversion runs exactly once per record: Write wrappers post-process the stream after the game's Write and put
+back any event field they changed, so one event queued for a PC and a PS3 record is written in each form from the
+same event; Read wrappers turn the PS3 form into the PC form before (stream) or right after (event) the game's Read,
+so an event the PC host relays on (the game's Relay re-queues the event object) leaves in the form of the record it is
+written to. The Applies run inside the unpack (`0x60a110`), still under `ps3_form::active`.
 
 ## 3. Animation groups (types 7, 12, 64)
 

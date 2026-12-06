@@ -831,7 +831,7 @@ void append_u32(BitStream &bs, uint32_t v) {
     write_bits(bs, v, 32);
 }
 
-// A PS3 peer (ps3_form.h) has these words inside the payload instead (SPEC-events T8 / T9, R3 / R4): ps3_events.h
+// A PS3 peer (ps3_form.h) has these words inside the payload instead (crossplay-ps3-events.md section 2): ps3_events.h
 // moves them before the game's Read and after its Write; the PS3 has no raw time word (the game's 11-bit time stays).
 // First use and every kind of failure are logged once.
 void ps3_note(int type, bool write, bool ok) {

@@ -1,4 +1,4 @@
-// u2mp PS3 game link rules (gow3_pc/src/u2mp/ps3_link.h; maintainer spec SPEC-link R1..R16 and its vectors V1..V6,
+// u2mp PS3 game link rules (gow3_pc/src/u2mp/ps3_link.h; its vectors V1..V6,
 // u2mp/docs/spec/crossplay-ps3.md section 9). Build: ninja -C gow3_pc/out/gpu u2mp-ps3-link-test. No game needed.
 #include "../src/u2mp/gamenet_rules.h"
 #include "../src/u2mp/ps3_link.h"

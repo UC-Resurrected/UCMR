@@ -1,5 +1,5 @@
-// u2mp PS3 session rules (gow3_pc/src/u2mp/ps3_session.h; maintainer spec SPEC-session R1..R12 with its byte vectors,
-// SPEC-match-start R10; u2mp/docs/spec/crossplay-ps3.md section 10). Build: ninja -C gow3_pc/out/gpu
+// u2mp PS3 session rules (gow3_pc/src/u2mp/ps3_session.h; its byte vectors,
+// u2mp/docs/spec/crossplay-ps3.md sections 10 and 11.5). Build: ninja -C gow3_pc/out/gpu
 // u2mp-ps3-session-test. No game needed.
 #include "../src/u2mp/ps3_link.h"
 #include "../src/u2mp/ps3_session.h"
@@ -155,27 +155,28 @@ static void test_r9_options() {
     const Bytes none = ps::lobby_state(s);
     check(ps::parse_lobby_state(none.data(), none.size(), r) && r.net_game == -1, "R9 net game -1");
 
-    // SPEC-match-start R10: {score -1, time 180.0, friendly fire 1, rounds 5, difficulty 2}.
+    // crossplay-ps3.md 11.5: {score -1, time 180.0, friendly fire 1, rounds 5, difficulty 2}.
     const Bytes pc = hex("ff ff ff ff 00 00 34 43 01 00 00 00 05 00 00 00 02 00 00 00");
     const ps::Options o = ps::options_from_pc(pc.data());
     const auto words = ps::options_to_words(o);
     check(words[0] == 0xffffffffu && words[1] == 0x43340000u && words[2] == 0x01000000u && words[3] == 0x00000005u &&
               words[4] == 0x02000000u,
-          "match-start R10: PC block -> words field by field");
+          "11.5: PC block -> words field by field");
     const auto back = ps::options_to_pc(ps::options_from_words(words.data()));
-    check(Bytes(back.begin(), back.end()) == pc, "match-start R10: round trip gives the same PC block");
+    check(Bytes(back.begin(), back.end()) == pc, "11.5: round trip gives the same PC block");
     // Not a word swap: the byte fields stay in the first byte of their word.
-    check(words[2] != 0x00000001u, "match-start R10: no whole-word swap");
-    check(ps::ps3_net_game(36) == 36 && body(0x104, ps::lobby_state([] {
-                                             ps::LobbyState x;
-                                             x.net_game = ps::ps3_net_game(36);
-                                             return x;
-                                         }()))[9 + 7] == 0x24,
-          "match-start R10: index 36 -> word [1] 00000024");
-    check(ps::pc_net_game(300, 284) == -1, "match-start R10: PS3 index 300 -> no PC record");
-    check(ps::pc_net_game(283, 284) == 283 && ps::pc_net_game(0, 284) == 0, "identity 0..283");
-    check(ps::pc_net_game(200, 150) == -1, "index past the PC table -> none");
-    check(ps::pc_net_game(-1, 284) == -1, "-1 stays none");
+    check(words[2] != 0x00000001u, "11.5: no whole-word swap");
+    check(body(0x104, ps::lobby_state([] {
+              ps::LobbyState x;
+              x.net_game = 36;
+              return x;
+          }()))[9 + 7] == 0x24,
+          "11.5: index 36 -> word [1] 00000024");
+    // Word [1] 0000012c (300): parsed as is; the net game map (test_u2mp_ps3_match.cpp) then finds no PC record.
+    ps::LobbyState r300;
+    Bytes w = ps::lobby_state(ps::LobbyState{});
+    w[4] = 0, w[5] = 0, w[6] = 0x01, w[7] = 0x2c;
+    check(ps::parse_lobby_state(w.data(), w.size(), r300) && r300.net_game == 300, "11.5: word [1] 0000012c -> 300");
 }
 
 static void test_r12() {

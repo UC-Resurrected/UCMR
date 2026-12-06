@@ -14,6 +14,8 @@ bool mm_member_at(int row, uint32_t &net_id, std::string &name);
 bool member_name(uint32_t net_id, std::string &name);
 // The member's chosen hero and villain actor packages; false when the member is unknown.
 bool member_skins(uint32_t net_id, std::string &hero, std::string &villain);
+// The member with this game net id is a PS3 player (it names its skins only by PlayerInfo position).
+bool member_ps3(uint32_t net_id);
 // Registers/loads an actor package by name; NULL when the game cannot create it.
 uint8_t *request_package(const char *name);
 // This PC's net id; 0 when it is not in a party.

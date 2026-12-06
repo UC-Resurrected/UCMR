@@ -7,7 +7,7 @@
 // echo}. Game-free and header-only, so tests/test_u2mp_peer_rules.cpp and
 // tests/test_u2mp_ps3_link.cpp check it.
 //
-// The rules of the PS3 game link itself (maintainer spec SPEC-link R1..R16, crossplay-ps3.md section 9) are below the
+// The rules of the PS3 game link itself (crossplay-ps3.md section 9) are below the
 // trace: the datagram form (big-endian words, ceil(bits / 8) bytes), the kind-0 header and its receive rules, the
 // kinds 2..5, the clock sampling, the ping and silence rules. gamenet.cpp applies them to the PS4 message layers.
 #pragma once
@@ -104,7 +104,7 @@ private:
     std::map<uint8_t, Kind> kinds_;
 };
 
-// ---- the datagram form (SPEC-link F4, F15; R1..R3, R6, R15) --------------------------------------------------
+// ---- the datagram form (crossplay-ps3.md section 9) --------------------------------------------------
 // A PS3 hands its bit stream to the socket as it lies in memory: 32-bit words of MSB-first bits, stored big-endian, so
 // byte i of the datagram holds stream bits 8i..8i+7, and only the bytes that hold bits are sent (ceil(bits / 8)). No
 // header of ours, no tag byte: the first byte is the packet kind.

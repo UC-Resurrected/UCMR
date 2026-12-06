@@ -317,7 +317,7 @@ bool key_taken(uint32_t key, int except) {
     return false;
 }
 
-// ---- PS3 peers (crossplay-ps3.md section 9, SPEC-link R1..R16) ------------------------------------------------
+// ---- PS3 peers (crossplay-ps3.md section 9) ------------------------------------------------
 namespace pl = ps3_link;
 
 struct Ps3Peer {
@@ -338,7 +338,7 @@ bool ps3_matchmaking = false, ps3_hosting = false;
 pl::ClockSync ps3_clock;
 uint32_t ps3_rng = 0x6a09e667u;
 
-// The link clock (SPEC-link R16): seconds since the first use, never moved by the net clock sync (a PS3 runs its link
+// The link clock (crossplay-ps3.md section 9): seconds since the first use, never moved by the net clock sync (a PS3 runs its link
 // timers on the frame counter for the same reason).
 double link_time() {
     static const auto start = std::chrono::steady_clock::now();
@@ -676,7 +676,7 @@ int ps3_latency_ms(uint32_t peer) {
     return p ? int(p->latency) : -1;
 }
 
-// SPEC-session F3: one reliable NetEventMessage to one record, no relay list. The event is the game's (factory
+// crossplay-ps3.md section 10: one reliable NetEventMessage to one record, no relay list. The event is the game's (factory
 // 0x6180f0, type 46: +0xc code, +0x10 payload, +0x18 size); its payload comes from the Network heap, as the message
 // Read takes it (events.cpp message_buffer), so the event's own destructor frees it when the record let go of it.
 // QueueEvent 0x609fc0 (TRANSPORT-INTERFACE 1.2) takes its own reference in the queue node.

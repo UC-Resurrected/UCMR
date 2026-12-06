@@ -1,5 +1,5 @@
 // u2mp PS3 anim groups: the animation tables a CharacterMove / PlayerDeath index points into, checked against the
-// PS3 1.10 tables (research SPEC-anim-tables R1..R7). Game-free, header-only: the glue hands in the PC's own run-time
+// PS3 1.10 tables (crossplay-ps3-events.md section 3). Game-free, header-only: the glue hands in the PC's own run-time
 // tables (ps3_convert.cpp).
 //
 // The comparison of both games' data found the 7 x 8 net anim group rows, the slot order and all 13 groups the rows
@@ -17,7 +17,7 @@
 
 namespace u2mp::ps3_anim {
 
-// Name id of a name: CRC-32, polynomial 0x04c11db7, MSB first, start 0, no final xor (SPEC-anim-tables F4.2).
+// Name id of a name: CRC-32, polynomial 0x04c11db7, MSB first, start 0, no final xor (crossplay-ps3-events.md section 3).
 constexpr uint32_t name_id(const char *s) {
     uint32_t crc = 0;
     for (; *s; ++s) {

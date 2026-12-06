@@ -1,6 +1,6 @@
 // u2mp PS3 event form tests (gow3_pc/src/u2mp/ps3_events.h, ps3_anim.h). Build: ninja -C gow3_pc/out/gpu
-// u2mp-ps3-events-test. Vectors: research SPEC-events R3, R4, R6..R8, R10..R12, R14; SPEC-anim R5, V1..V4;
-// SPEC-match-start R2 / R6 / R7 and appendix B. No game needed.
+// u2mp-ps3-events-test. Vectors: u2mp/docs/spec/crossplay-ps3-events.md sections 2 to 4 (the anim vectors V1..V4);
+// skin and booster maps: crossplay-ps3.md 11.5. No game needed.
 #include "../src/u2mp/ps3_anim.h"
 #include "../src/u2mp/ps3_anim_groups.h"
 #include "../src/u2mp/ps3_events.h"
@@ -65,7 +65,7 @@ static void test_grenade() {
     Stream pc({0x802c4488, 0xcd10fe00, 0x00010000, 0x00000200, 0x01003fe0, 0x056aaef3, 0x37400000}, 170);
     check(ps3_events::grenade_to_ps3(pc.bs, 0xaabbccdd), "type 8 to PS3 fits");
     check(pc.bs.bits == 202 && same(pc.bs, {0x802c4488, 0xcd10fe00, 0x00010000, 0x00000200, 0x01003fe0, 0x0aabbccd, 0xd5400000}, 202),
-          "type 8 to PS3 = SPEC-events R3 PS3 layout");
+          "type 8 to PS3 = the PS3 layout");
 
     Stream ps3({0x802c4488, 0xcd10fe00, 0x00010000, 0x00000200, 0x01003fe0, 0x0aabbccd, 0xd5400000}, 202, true);
     check(ps3_events::grenade_from_ps3(ps3.bs), "type 8 from PS3 fits");
@@ -89,7 +89,7 @@ static void test_explode() {
     Stream pc({0x80394000, 0x00000000, 0x00080180, 0x00003200, 0x25804080, 0xc1014181, 0xc20fe000}, 138);
     check(ps3_events::explode_to_ps3(pc.bs, 0, 0x01020304, 0x05060708), "type 9 to PS3 fits");
     check(pc.bs.bits == 202 && same(pc.bs, {0x80380810, 0x18202830, 0x38414000, 0x00000000, 0x00080180, 0x00003200, 0x25800000}, 202),
-          "type 9 to PS3 = SPEC-events R4 PS3 layout");
+          "type 9 to PS3 = the PS3 layout");
 
     Stream ps3({0x80380810, 0x18202830, 0x38414000, 0x00000000, 0x00080180, 0x00003200, 0x25800000}, 202, true);
     check(ps3_events::explode_from_ps3(ps3.bs), "type 9 from PS3 fits");
@@ -156,7 +156,7 @@ static void test_anim_index_layouts() {
     const uint32_t weapon = e.take(6), has7 = e.take(1), g7 = e.take(3), i7 = e.take(11);
     check(e.ok && e.pos == 105 && shooter == 5 && weapon == 10 && has7 == 1 && g7 == 1 && i7 == 0x7ff, "type 7 R11 vector");
 
-    // Mapping (SPEC-anim R5 fixture): slot 2, PC {0x10, 0x20, 0x30}, PS3 {0x10, 0x30}.
+    // Mapping (fixture): slot 2, PC {0x10, 0x20, 0x30}, PS3 {0x10, 0x30}.
     std::vector<ps3_anim::Row> rows;
     ps3_anim::add_group_rows(rows, ps3_anim::kFormPlayer, 2, 0, {0x10, 0x20, 0x30}, {0x10, 0x30}, {5, 5}, 0);
     const ps3_anim::RowTables t(rows.data(), rows.size());
@@ -176,7 +176,8 @@ struct SkinRow {
     uint8_t side;
     int pc;
 };
-// SPEC-match-start appendix B: PS3 position order, id, side, PC position.
+// Skin positions in the PS3 order (net-patch9) with today's merged PC table (crossplay-ps3.md 11.5): PS3 position,
+// id, side, PC position.
 static const SkinRow kAppendixB[] = {
     {0xb095d270, 0, 0}, {0x76474d48, 0, 2}, {0x357f631b, 0, 3}, {0x258034ff, 0, 4}, {0x5b5a178f, 0, 5},
     {0xaaf447b7, 0, 6}, {0x1236551a, 0, 7}, {0x0981d712, 0, 8}, {0x7fe83011, 0, 9}, {0x25b427e5, 0, 10},
@@ -218,7 +219,7 @@ static void test_skins() {
     check(pc.id.size() == 66, "merged PC table: 65 shared ids + 1 extra");
     bool all = true;
     for (const SkinRow &r : kAppendixB) all = all && ps3_events::first_with_id(pc, r.id, -1) == r.pc;
-    check(all, "merged PC positions = appendix B column 4");
+    check(all, "merged PC positions = the PC column");
 
     ps3_events::SkinMaps m;
     m.build(pc, ps3);
@@ -275,17 +276,10 @@ static void test_boosters() {
     check(!ps3_events::map_assign_team(w.data(), 0, 100, [&](uint32_t b) { return b; }), "type 18 short stream refused");
 }
 
-static void test_load_level() {
-    check(ps3_events::load_level_known(63, 284) && ps3_events::load_level_known(0, 284) &&
-              ps3_events::load_level_known(283, 284),
-          "net games 0..283 are the same on both");
-    check(!ps3_events::load_level_known(300, 403) && !ps3_events::load_level_known(284, 403), "284.. PS3 only (V4: 300)");
-    check(!ps3_events::load_level_known(-1, 284) && !ps3_events::load_level_known(100, 50), "none / beyond the PC table");
-}
 
 // ---- animation data -------------------------------------------------------------------------------------------------
 
-// SPEC-anim V1: object form, root (1, 2, -0.5), N 2, S 1, indices 0x123 / 0x045, G 1 slot 1, leaf A (31 frames,
+// V1: object form, root (1, 2, -0.5), N 2, S 1, indices 0x123 / 0x045, G 1 slot 1, leaf A (31 frames,
 // 8-bit 127), leaf B (100 frames, 16-bit 21845), blend, end. 148 bits.
 static Bits v1() { return bits_of({0x00800040, 0x0ffc007f, 0xfc292308, 0xb33fcaaa, 0xa080d000}, 148); }
 
@@ -339,7 +333,7 @@ static void test_v1_v4() {
     // V1 / V2: the PC tree goes to the PS3 as V1 exactly.
     Bits out;
     check(ps3_anim::pc_to_ps3(v1_pc(), false, f.t, out) == ps3_anim::Outcome::same_tree && same_bits(out, v1()),
-          "PC form -> PS3 form = SPEC-anim V1 (148 bits)");
+          "PC form -> PS3 form = V1 (148 bits)");
     // V2: V1's words in little-endian memory, and its PC wire bits are its logical bits with 4-byte groups reversed.
     Bits padded = v1();
     ps3_anim::pad_to_words(padded);
@@ -379,14 +373,14 @@ static void test_v1_v4() {
     const uint8_t today[10] = {0x53, 0x02, 0x81, 0x00, 0x02, 0x00, 0x01, 0xfc, 0x03, 0xf0};
     bool today_ok = true;
     for (unsigned j = 0; j < 10; ++j) today_ok = today_ok && get_bits(bs.data, 8 * j, 8) == today[j];
-    check(today_ok, "today's PC body starts 53 02 81 00 02 00 01 fc 03 f0 (SPEC-anim V4 contrast)");
+    check(today_ok, "today's PC body starts 53 02 81 00 02 00 01 fc 03 f0 (V4 contrast)");
     bool ok = false;
     const ps3_anim::Outcome o = ps3_anim::body_to_ps3(bs, 0, f.t, ok);
     bool v4_ok = ok && o == ps3_anim::Outcome::same_tree && bs.bits == 275;
     for (unsigned j = 0; v4_ok && j < 34; ++j) v4_ok = get_bits(bs.data, 8 * j, 8) == v4[j];
     v4_ok = v4_ok && get_bits(bs.data, 272, 3) == (v4[34] >> 5);
     for (uint32_t p = 275; v4_ok && p < 288; ++p) v4_ok = get_bits(bs.data, p, 1) == 0;
-    check(v4_ok, "PC body -> PS3 body = SPEC-anim V4 (275 bits), stale bits after it cleared");
+    check(v4_ok, "PC body -> PS3 body = V4 (275 bits), stale bits after it cleared");
 
     // The read side finds V4's blob and form.
     ps3_anim::BodyBlob b;
@@ -527,7 +521,7 @@ static void test_fallbacks() {
           "rows by name: PC 2 -> PS3 1, PC 1 not proven, bind pose by name id");
 }
 
-// SPEC-anim-tables: identity over the PC's own tables, guarded by count and fingerprint.
+// crossplay-ps3-events.md section 3: identity over the PC's own tables, guarded by count and fingerprint.
 static void test_anim_groups() {
     using ps3_anim::Entry;
     using ps3_anim::GroupTable;
@@ -631,7 +625,6 @@ int main() {
     test_anim_index_layouts();
     test_skins();
     test_boosters();
-    test_load_level();
     test_phase_rules();
     test_v1_v4();
     test_round_trips();

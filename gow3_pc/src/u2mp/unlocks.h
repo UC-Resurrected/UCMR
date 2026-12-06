@@ -23,7 +23,7 @@ const char *unlocks_text(uint32_t id);
 // since the player data message sends skins by position (session.cpp compares it at join).
 uint32_t unlocks_skin_fingerprint();
 
-// Skin and booster ids in record order, for the PS3 index maps (ps3_convert.cpp; SPEC-match-start R6 / R7): `pc` = the
+// Skin and booster ids in record order, for the PS3 index maps (ps3_convert.cpp; crossplay-ps3.md section 11): `pc` = the
 // tables the game indexes now, `ps3` = net-patch9's own tables (the PS3's order; empty when not imported). Skin side
 // 0 hero, 1 villain. False while the game has neither table.
 struct IndexTableIds {

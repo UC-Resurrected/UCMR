@@ -1,6 +1,6 @@
 // u2mp PS3 event forms: game-free rules that turn the PC form of a few net events into the form a PS3 (Uncharted 2
-// 1.10 on RPCS3) sends and reads, and back (u2mp/docs/spec/crossplay-ps3-events.md; research SPEC-events R1..R16,
-// SPEC-match-start R2 / R3 / R6 / R7).
+// 1.10 on RPCS3) sends and reads, and back (u2mp/docs/spec/crossplay-ps3-events.md section 2,
+// crossplay-ps3.md section 11).
 //
 // The game's own Write and Read keep running; these rules only move, insert or translate bits around them, and only
 // while u2mp::ps3_form::active says the call is for a PS3 peer (ps3_convert.cpp). Between PCs nothing here runs.
@@ -72,7 +72,7 @@ struct Cursor {
     }
 };
 
-// Wire codes shared by many events (SPEC-events section 2 notation).
+// Wire codes shared by many events (crossplay-ps3-events.md section 2).
 inline void skip_position(Cursor &c) { c.take(18), c.take(18), c.take(18); }
 inline void skip_locator(Cursor &c) {
     skip_position(c);
@@ -238,7 +238,7 @@ inline int32_t first_with_id(const TableIds &t, uint32_t id, int32_t fallback) {
     return fallback;
 }
 
-// The side defaults (SPEC-match-start R6): PS3 0 / PC 0 hero Drake, PS3 18 / PC 1 villain.
+// The side defaults (crossplay-ps3.md section 11): PS3 0 / PC 0 hero Drake, PS3 18 / PC 1 villain.
 constexpr uint32_t kHeroDefaultSkin = 0xb095d270u, kVillainDefaultSkin = 0xd563941au;
 
 // Skin positions both ways. A skin the other side lacks becomes that side's default of the field's side.
@@ -311,11 +311,6 @@ template <typename Booster> bool map_assign_team(uint32_t *w, uint32_t start, ui
     return true;
 }
 
-// 2 LoadLevel (R14 with SPEC-match-start R1..R3): the PC's `*net-games*` is, record for record, the first 284 records
-// of the PS3's; index i means the same game on both for i < 284, an index from 284 on exists on the PS3 only.
-constexpr int32_t kSharedNetGames = 284;
-inline bool load_level_known(int32_t index, int32_t pc_records) {
-    return index >= 0 && index < kSharedNetGames && index < pc_records;
-}
+// 2 LoadLevel: its index goes through the one net game map (ps3_match.h, crossplay-ps3.md 11.1).
 
 }  // namespace u2mp::ps3_events

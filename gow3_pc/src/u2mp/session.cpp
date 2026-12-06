@@ -27,6 +27,7 @@
 #include "online.h"
 #include "peer_rules.h"
 #include "progression.h"
+#include "ps3_match.h"
 #include "ps3_session.h"
 #include "roster_wire.h"
 #include "session_api.h"
@@ -259,7 +260,7 @@ const char *game_text(uint32_t id) {
     return t ? t : "";
 }
 
-// ---- PS3 identity (crossplay-ps3.md 10.2, SPEC-session R6; rules: ps3_session.h) ------------------------
+// ---- PS3 identity (crossplay-ps3.md 10.2; rules: ps3_session.h) ------------------------
 // While a PS3 is in our custom game room, the game's net ids (trackers, the match session's member records, every
 // event) are the room's member ids, the same on every PC and PS3; the keys stay the session's own numbers, a PS3
 // member's moved to 0x1000 + its number. Without a PS3 both are the session's numbers, exactly as before.
@@ -1681,11 +1682,16 @@ void ps3_on_message(uint32_t key, uint32_t code, const uint8_t *d, size_t n) {
         const auto block = ps3s::options_to_pc(s.options);
         const std::vector<uint8_t> rules(block.begin(), block.end());
         if (s.net_game == ps3_lobby_game && rules == ps3_lobby_rules) return;
+        const bool new_game = s.net_game != ps3_lobby_game;
         ps3_lobby_game = s.net_game;
         ps3_lobby_rules = rules;
-        const int32_t pc = ps3s::pc_net_game(s.net_game, table_of(lookup(kNetGamesId)).count);
+        const int32_t pc = net_game_from_ps3(s.net_game);
         if (pc < 0) {
+            // The lobby keeps showing the last game this PC could set: say why, once per game (crossplay-ps3.md 11.4).
             log("ps3 session: 0x104: the leader's net game %d has no PC record (map not on PC): not applied", int(s.net_game));
+            if (new_game && s.net_game >= 0)
+                show_notice("The party leader chose a map this PC does not have. Its game is not shown here; if the "
+                            "leader starts it, this PC leaves the match.");
             return;
         }
         guest<void(U2MP_GUEST *)(void *, int16_t, void *, int32_t)>(kSetNetGame)(ngm(), int16_t(pc), ps3_lobby_rules.data(), 10);
@@ -1755,7 +1761,7 @@ void ps3_host_frame() {
     if (mode == 2 && (net_sm() == 16 || net_sm() == 18)) {
         ps3s::LobbyState s;
         s.mode = mode;
-        s.net_game = ps3s::ps3_net_game(current_game());
+        s.net_game = net_game_to_ps3(current_game());
         s.profile = 0;   // informational on a PS3; the PC has no such word
         s.page = top_page_id();
         s.state = net_sm();
@@ -1784,11 +1790,25 @@ void ps3_member_frame() {
     session::online_party_in(false);
 }
 
+// The last guard (crossplay-ps3.md 11.4): a PS3 host's LoadLevel named a net game this PC has no record for, so the
+// LoadLevel was not applied and the wait page would wait for ever. This PC leaves the match through the game's own
+// error path, as when the PS3 host leaves, and says why.
+void ps3_refused_frame() {
+    int32_t index = -1;
+    if (!ps3_load_level_refused(index) || !active || hosting) return;
+    log("ps3 session: the PS3 host's LoadLevel names net game %d, which has no PC record (map not on PC): leaving the "
+        "match",
+        int(index));
+    show_notice("The host started a map this PC does not have. Leaving the match.");
+    g(kNetInfo)[0x1c] = 1;   // the game's own error path out of the match
+}
+
 void ps3_frame() {
     ps3_identity_frame();
     ps3_mailbox_frame();
     ps3_host_frame();
     ps3_member_frame();
+    ps3_refused_frame();
 }
 
 // R8, host in EstablishConnection with PS3 members: LoadLevel waits until each is connected and sent its PlayerInfo.
@@ -1871,6 +1891,8 @@ void ps3_on_leave(bool leader_leaves) {
 }
 
 void ps3_reset() {
+    int32_t stale = -1;
+    ps3_load_level_refused(stale);   // a refusal of a session that is over
     ps3_follow = Ps3Follow{};
     ps3_tally.reset({});
     ps3_handshake.end();
@@ -2898,7 +2920,7 @@ uint64_t state_update(int index, void *state) {
     if (index == kEstablish) {
         if (changed) {
             clock_sync_reset("match setup");   // PS3: the sample counter restarts with every connection setup
-            if (!hosting) gamenet::restart_ps3_clock_sync("match setup");   // the same with a PS3 host (SPEC-link F7)
+            if (!hosting) gamenet::restart_ps3_clock_sync("match setup");   // the same with a PS3 host (crossplay-ps3.md section 9)
             party_up.presses.clear();
         }
         uint8_t over = *g(kMatchOver), companion = *g(kMatchOverCompanion);
@@ -3403,6 +3425,45 @@ int type_max_players(int32_t type) {
     return (type >= 0 && type <= 3) || (type >= 5 && type <= 7) || type == 10 || type == 11 ? 10 : 0;
 }
 
+// Custom game with a PS3 in the party (crossplay-ps3.md 11.3): the PS3 order and texts for the content of the chosen
+// game: the record's content bits (+0x8c), then the map's pack, each against this PC and then against every member's
+// flags (a PC's from kInfo, a PS3's from its room member data +19). No base-Ruins exception. True without a PS3.
+bool ps3_content_ok(const uint8_t *rec, int16_t game, int32_t pack) {
+    std::vector<int> flags;
+    bool ps3 = false;
+    for (const Member &m : members) {
+        if (!m.used || m.net_id == my_id) continue;
+        if (!member_is_ps3(m)) {
+            flags.push_back(m.packs == 0xff ? -1 : int(m.packs));   // 0xff: an older PC that did not say
+            continue;
+        }
+        ps3 = true;
+        int f = online::member_content(npid_of_member(m));
+        if (f < 0) {
+            log("Start Match: PS3 member %s published no content flags (member data +19): taken as base only",
+                npid_of_member(m).c_str());
+            f = int(ps3_match::kBaseOnly);
+        }
+        flags.push_back(f);
+    }
+    if (!ps3) return true;
+    if (net_game_to_ps3(game) < 0)
+        return refuse("a PS3 party member has no such game (net game index past the shared records)", kMemberNoMapPack,
+                      kCustomInfo);
+    const uint32_t content = get<uint32_t>(rec + 0x8c), mine = dlc_packs();
+    const uint32_t all = ps3_match::party_content(mine, flags);
+    log("Start Match with a PS3: net game %d, content bits 0x%x, map pack %d, this PC 0x%x, party 0x%x", int(game),
+        content, int(pack), mine, all);
+    switch (ps3_match::content_check(content, pack, mine, all)) {
+    case ps3_match::Refusal::None: return true;
+    case ps3_match::Refusal::ThisPcPack1: return refuse("this PC lacks the game's content (PS3 rules)", kNoMapPack1, kCustomInfo);
+    case ps3_match::Refusal::ThisPcPack2: return refuse("this PC lacks the game's content (PS3 rules)", kNoMapPack2, kCustomInfo);
+    case ps3_match::Refusal::Member:
+        return refuse("a party member lacks the game's content (PS3 rules, no base Ruins)", kMemberNoMapPack, kCustomInfo);
+    }
+    return true;
+}
+
 // Custom game: map packs (this PC, then every member), too many, too few, type 10 on one team. Too few: a custom
 // game starts with 1 player in every game mode (owner rule 2026-11-25, start_rules.h; the minimum of 2 is for
 // matchmaking only; PS3 asked 2 for type 10 and co-op). Type 10 on one team: only with 2 or more players.
@@ -3414,6 +3475,7 @@ bool custom_start_ok() {
     const int players = party_size();
     bool local_ok = true;
     const int32_t pack = dlc_net_game_pack(game, local_ok);
+    if (!ps3_content_ok(games.records + game * 0x90, game, pack)) return false;
     if (!local_ok)
         return refuse("this PC lacks the map's map pack", pack == 1 ? kNoMapPack1 : kNoMapPack2, kCustomInfo);
     // Every PC must load the same map (session::net_game_same_map): a map pack map needs the pack on every PC. The
@@ -3526,6 +3588,12 @@ bool member_name(uint32_t net_id, std::string &name) {
     return false;
 }
 
+bool member_ps3(uint32_t net_id) {
+    for (const Member &m : members)
+        if (m.used && net_id && gid_of(m) == net_id) return member_is_ps3(m);
+    return false;
+}
+
 bool member_skins(uint32_t net_id, std::string &hero, std::string &villain) {
     for (const Member &m : members)
         if (m.used && net_id && gid_of(m) == net_id) {
@@ -3595,7 +3663,7 @@ uint32_t net_ticks() {
     return own_ticks();
 }
 
-// The PS3 clock sync with a PS3 host (gamenet.cpp, SPEC-link F8) moves the net clock: the game clock word it mirrors
+// The PS3 clock sync with a PS3 host (gamenet.cpp, crossplay-ps3.md section 9) moves the net clock: the game clock word it mirrors
 // (update_net_clock) and the clock object's +0xc now, so the new value holds from this frame on.
 void step_net_clock(int32_t ticks) {
     uint8_t *clock = g(kGameClock);

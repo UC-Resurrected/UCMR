@@ -84,11 +84,11 @@ bool receive_ps3(uint32_t peer, const uint8_t *data, size_t size);
 // is a PC); whether the room is a matchmaking room (the silence rule); whether this PC hosts. A new host restarts the
 // clock sampling.
 void set_ps3_context(uint32_t host_peer, bool matchmaking, bool hosting);
-// The clock sampling with a PS3 host starts again (a client entering the match setup, SPEC-link F7).
+// The clock sampling with a PS3 host starts again (a client entering the match setup, crossplay-ps3.md section 9).
 void restart_ps3_clock_sync(const char *why);
 // The last pong's latency (ms, half the round trip) of a PS3 peer, -1 none yet.
 int ps3_latency_ms(uint32_t peer);
-// Session message (type 46 NetEventMessage, crossplay-ps3.md section 10, SPEC-session F3) to one PS3 peer: queued
+// Session message (type 46 NetEventMessage, crossplay-ps3.md section 10) to one PS3 peer: queued
 // reliable on its record only (no relay list), as a PS3's send helper does; the PS3 form writes code, size and the
 // payload bytes as given (big-endian, built by ps3_session.h). False when the peer has no record or the payload is
 // too big for a PS3 mailbox (> 0x1fb bytes). The payload stays ours until the record let go of the event.
