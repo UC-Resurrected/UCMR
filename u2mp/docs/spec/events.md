@@ -381,6 +381,11 @@ the flag is set, else 32 bits; U32 @0x14; U32 @0x18; F32 @0x1c; F32 @0x20.
 
 **76 NetEventKillEntity** (size 0x10): U32 @0x0c. 32 bits.
 
+Not ported here, noted for its framing: **43 NpcChangeOwnership** is the game's own Read / Write. Its Write sends a
+U32 and then 1 bit; its Read takes only the bit, so it misses the word. No PC code sends type 43, only a PS3 does: the
+crossplay layer reads that word before the game's Read for a PS3's packet only (`crossplay-ps3-events.md` section 2),
+and a PC's Read stays as it is.
+
 ### 4.4 NetEventEvent (type 47) in detail
 
 Payload layout: an event memento at ev+0x10:

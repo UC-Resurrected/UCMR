@@ -314,6 +314,23 @@ inline bool parse_lobby_state(const uint8_t *d, size_t n, LobbyState &out) {
 
 // The net game index in [1] goes through the one net game map (ps3_match.h, crossplay-ps3.md 11.1).
 
+// The leader's values are checked before any reaches game code (0x104, 0x110; crossplay-ps3.md 10.1); anything else is
+// logged and dropped. Modes: the netInfo modes a PC itself sets (0 none, 1 matchmaking, 2 custom game, 3 cinema).
+// Options: what the game's own lists and records can hold: score -1 (none) .. 65535 (the team scores are 16 bits),
+// time -1.0 (none) or 0 .. 86400 s and finite, friendly fire 0 / 1, rounds -1 .. 255 (0 = not round based), co-op
+// difficulty 0 .. 4 (0 outside co-op).
+constexpr int32_t kLastMode = 3;
+inline bool mode_ok(int64_t mode) { return mode >= 0 && mode <= kLastMode; }
+inline bool time_ok(uint32_t bits) {
+    float t;
+    std::memcpy(&t, &bits, 4);
+    return t == -1.0f || (t >= 0.0f && t <= 86400.0f);   // NaN and infinities fail both
+}
+inline bool options_ok(const Options &o) {
+    return o.score >= -1 && o.score <= 65535 && time_ok(o.time_bits) && o.friendly_fire <= 1 && o.rounds >= -1 &&
+           o.rounds <= 255 && o.difficulty <= 4;
+}
+
 // ---- R6: identity -----------------------------------------------------------------------------------------------
 // A tracker's net id is what events carry (12 bits); its key (tracker +0x23c = connection record +0) is local and
 // never sent (F6). With a PS3 in the match room every PC uses the room's member ids as net ids, itself included: the
@@ -348,6 +365,39 @@ inline uint32_t game_id(const std::vector<RoomMember> &room, bool room_ids, cons
     for (const RoomMember &m : room)
         if (m.npid == npid) return m.id & 0xfffu;
     return 0;
+}
+
+// The tracker of a member. One tracker as the rule sees it: in use, its net id (+0x120), its key (+0x23c), whether it
+// is the local player's (the net manager's own pointer).
+struct TrackerView {
+    bool used = false;
+    uint32_t id = 0;
+    int32_t key = 0;
+    bool local = false;
+};
+// Without the room's ids: the first tracker in use with the member's net id, as always. With them the ids move (the room
+// may number the members in another order than the session), so the tracker is found by what never moves: the local
+// tracker for this player, else the tracker whose key is the member's key (the session's number). Only then by the id
+// last written for the member (`tracked`, 0 none), and only on a tracker that is not the local one (for another member)
+// and whose key no other member has (`others`: the keys of the other members). Never by the id the member is about to
+// get: another member may still hold it. -1: none.
+inline int find_tracker(const TrackerView *t, size_t n, bool room_ids, bool local, int32_t key, uint32_t tracked,
+                        uint32_t net_id, const std::vector<int32_t> &others) {
+    if (!room_ids) {
+        for (size_t i = 0; i < n; ++i)
+            if (t[i].used && t[i].id == net_id) return int(i);
+        return -1;
+    }
+    for (size_t i = 0; i < n; ++i)
+        if (t[i].used && (local ? t[i].local : !t[i].local && t[i].key == key)) return int(i);
+    if (!tracked) return -1;
+    for (size_t i = 0; i < n; ++i) {
+        if (!t[i].used || t[i].id != tracked || (t[i].local && !local)) continue;
+        bool other = false;
+        for (int32_t k : others) other = other || (k == t[i].key && k != key);
+        if (!other) return int(i);
+    }
+    return -1;
 }
 
 // ---- F23: the leader's tally of 0x10d ---------------------------------------------------------------------------

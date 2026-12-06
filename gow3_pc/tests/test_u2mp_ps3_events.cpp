@@ -5,6 +5,7 @@
 #include "../src/u2mp/ps3_anim_groups.h"
 #include "../src/u2mp/ps3_events.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -113,6 +114,65 @@ static void test_kill_info() {
           "type 17 to PS3 = R6 vector");
     Stream flags3({0x06000000}, 7);
     check(!ps3_events::kill_info_has_trailer(flags3.w.data(), 0), "flags bit 1 set: no trailing word");
+}
+
+// crossplay-ps3-events.md section 5: guards on a PS3's packets before the game's Read.
+static void test_guards() {
+    using ps3_events::put_bits;
+    std::vector<uint32_t> w(32, 0);
+    put_bits(w.data(), 0, 0xffffffffu, 32);
+    put_bits(w.data(), 32, 0xffffffffu, 32);
+    check(ps3_events::peek_bits(w.data(), 28, 8, 32) == 0xf0, "peek: bits at or past the limit read 0");
+    std::fill(w.begin(), w.end(), 0);
+
+    // 16, flags 1 (killer 12 bits, victim 32): the count follows 197 bits + the 1-bit extension.
+    uint32_t count = 0;
+    put_bits(w.data(), 0, 1, 7);
+    put_bits(w.data(), 198, 8, 7);
+    check(ps3_events::kill_info_count_ok(w.data(), 0, 400, false, count) && count == 8, "type 16: 8 entries fit");
+    put_bits(w.data(), 198, 9, 7);
+    check(!ps3_events::kill_info_count_ok(w.data(), 0, 400, false, count) && count == 9, "type 16: 9 entries refused");
+    put_bits(w.data(), 198, 127, 7);
+    check(!ps3_events::kill_info_count_ok(w.data(), 0, 200, false, count) && count == 96,
+          "type 16: count cut by the packet end reads its bits past the end as 0");
+    // 17: one more byte before the extension.
+    std::fill(w.begin(), w.end(), 0);
+    put_bits(w.data(), 0, 1, 7);
+    put_bits(w.data(), 206, 100, 7);
+    check(!ps3_events::kill_info_count_ok(w.data(), 0, 400, true, count) && count == 100, "type 17: count after the byte");
+    // flags 3 (both ids 12 bits), extension set (8 bits): count at 177 + 8.
+    std::fill(w.begin(), w.end(), 0);
+    put_bits(w.data(), 0, 3, 7);
+    put_bits(w.data(), 177, 1, 1);
+    put_bits(w.data(), 185, 2, 7);
+    check(ps3_events::kill_info_count_ok(w.data(), 0, 400, false, count) && count == 2, "type 16: 12-bit ids + extension");
+    // flags 0 (both 32 bits), event not at bit 0.
+    std::fill(w.begin(), w.end(), 0);
+    put_bits(w.data(), 10 + 7 + 32 + 32 + 32 + 6 + 108 + 1, 127, 7);
+    check(!ps3_events::kill_info_count_ok(w.data(), 10, 600, false, count) && count == 127, "type 16: 32-bit ids, offset start");
+
+    // 12: the 11-bit count after the 11-bit time.
+    std::fill(w.begin(), w.end(), 0);
+    uint32_t bits = 0;
+    put_bits(w.data(), 11, 1376, 11);
+    check(ps3_events::move_count_ok(w.data(), 0, 64, bits) && bits == 1376, "type 12: 1376 bits fit");
+    put_bits(w.data(), 11, 1377, 11);
+    check(!ps3_events::move_count_ok(w.data(), 0, 64, bits) && bits == 1377, "type 12: 1377 bits refused");
+
+    // 46: size below 0x1fc and within the packet.
+    std::fill(w.begin(), w.end(), 0);
+    uint32_t size = 0;
+    check(ps3_events::message_size_ok(w.data(), 0, 64, size) && size == 0, "type 46: empty message");
+    put_bits(w.data(), 32, 0x1fb, 32);
+    check(ps3_events::message_size_ok(w.data(), 0, 64 + 0x1fb * 8, size) && size == 0x1fb, "type 46: 0x1fb bytes fit");
+    check(!ps3_events::message_size_ok(w.data(), 0, 64 + 0x1fb * 8 - 1, size), "type 46: more bytes than the packet has");
+    put_bits(w.data(), 32, 0x1fc, 32);
+    check(!ps3_events::message_size_ok(w.data(), 0, 64 + 0x1fc * 8, size) && size == 0x1fc, "type 46: 0x1fc refused");
+    put_bits(w.data(), 32, 1, 32);
+    check(!ps3_events::message_size_ok(w.data(), 0, 64, size) && size == 1, "type 46: header only, its byte missing");
+
+    check(ps3_events::kLargestEventBits == 7084 && ps3_events::kUnpackSpareBits == 8192,
+          "spare words: 8192 bits after a PS3 packet cover type 18's 7084");
 }
 
 static void test_dropped_pickup() {
@@ -510,6 +570,28 @@ static void test_fallbacks() {
     check(ps3_anim::ps3_to_pc(only, false, f.t, back) == ps3_anim::Outcome::bind_leaves && back.get(77, 11) == 0x7ff &&
               back.get(88, 11) == 0x7ff,
           "PS3-only anim (frames known) -> PC index 0x7ff, phase 0, tree kept");
+    // A list entry the tables do not know and no leaf names: "no PC animation" too, never the PS3 index.
+    const Bits unnamed = []() {
+        ps3_anim::Tree t;
+        const Bits root = v1();
+        t.header.copy(root.w.data(), 0, 71);
+        t.entries = {Entry{1, 0x123, 0}, Entry{1, 0x100, 0}};
+        t.sequential = false;
+        t.one_group = true;
+        t.common = t.entries[0];
+        t.nodes = {leaf(0, 100), kEnd};
+        return ps3_anim::emit(t, {8, 8});
+    }();
+    check(ps3_anim::ps3_to_pc(unnamed, false, f.t, back) == ps3_anim::Outcome::bind_leaves &&
+              back.get(77, 11) == 0x123 && back.get(88, 11) == ps3_anim::kPcNoAnim,
+          "unknown PS3 entry no leaf names -> PC index 0x7ff, known entry kept");
+    // A blob that is not converted: the PS3 header when readable, else the origin; one leaf naming no PC anim.
+    const Bits bp = ps3_anim::pc_bind_pose(v1(), false);
+    check(bp.n % 32 == 0 && bp.get(0, 32) == 0x00800040 && bp.get(71, 5) == 1 && bp.get(77, 11) == ps3_anim::kPcNoAnim,
+          "bind pose from a readable PS3 blob: its header + bind-pose leaf");
+    const Bits bp0 = ps3_anim::pc_bind_pose(Bits{}, false);
+    check(bp0.n == bp.n && bp0.get(71, 5) == 1 && bp0.get(77, 11) == ps3_anim::kPcNoAnim,
+          "bind pose from no blob: origin header + bind-pose leaf");
     // R5 fixture rows from name lists.
     std::vector<ps3_anim::Row> rows;
     ps3_anim::add_group_rows(rows, ps3_anim::kFormPlayer, 0, 0, {0x10, 0x20, 0x30}, {0x10, 0x30}, {1, 1}, 0x30);
@@ -646,6 +728,8 @@ static bool fake_table(uint64_t g, std::vector<uint32_t> &ids, std::vector<uint1
         if (f.at == g) return ids = f.ids, frames = f.frames, true;
     return false;
 }
+static uint64_t g_stamp = 0;
+static uint64_t fake_stamp(uint64_t) { return g_stamp; }
 static int32_t fake_count(uint64_t g) {
     for (const FakeGroup &f : g_groups)
         if (f.at == g) return int32_t(f.ids.size());
@@ -761,6 +845,17 @@ static void test_character_lists() {
     lg.object.row = 2;   // row 2 names npc-normal-base in slot 1 too
     check(lg.ps3_bind_pose(false, e, frames) && e.code == 1, "row 2: npc-normal-base in slot 1");
     check(g_table_reads == 1, "a group's table is read once per (address, name, count)");
+    // A group loaded anew at the same address with the same count: its stamp differs, so its table is read again.
+    lg.stamp_of = fake_stamp;
+    g_stamp = 7;
+    lg.ps3_bind_pose(false, e, frames);
+    check(g_table_reads == 2, "stamp given: the first look reads the table again");
+    lg.ps3_bind_pose(false, e, frames);
+    check(g_table_reads == 2, "same stamp: no new read");
+    g_stamp = 8;
+    check(lg.ps3_bind_pose(false, e, frames) && e.code == 1 && g_table_reads == 3,
+          "same address and count, new stamp: the table is read again");
+    lg.stamp_of = nullptr;
     lg.object.row = 3;   // row 3: slot 1 is anim-fight-soldier: this table is not that group
     check(!lg.ps3_bind_pose(false, e, frames) && !lg.to_ps3(false, Entry{1, 0, 0}, e, frames),
           "row 3: the slot's group is not the row's name -> not proven, no bind pose");
@@ -793,6 +888,7 @@ int main() {
     test_grenade();
     test_explode();
     test_kill_info();
+    test_guards();
     test_dropped_pickup();
     test_ownership_and_framing();
     test_anim_index_layouts();

@@ -286,14 +286,31 @@ inline void pad_to_words(Bits &b) {
     while (b.n % 32) b.push(0, 1);
 }
 
+// The PC-form blob that shows the bind pose: `header` and one leaf naming no PC animation, padded to whole words.
+inline Bits pc_bind_leaf(const Bits &header) {
+    Bits out = one_leaf_tree(header, Entry{0, kPcNoAnim, 0}, kPcPhaseBits);
+    pad_to_words(out);
+    return out;
+}
+
+// The same from a PS3 blob that is not converted (crossplay-ps3-events.md section 4): its header when that can be
+// read, else the character at the origin. Never any of its PS3 list entries.
+inline Bits pc_bind_pose(const Bits &ps3, bool player) {
+    Tree t;
+    Cursor c{ps3.w.data(), 0, ps3.n};
+    bool header_ok = false;
+    parse_head(c, player, t, header_ok);
+    return pc_bind_leaf(header_ok ? t.header : zero_header(player));
+}
+
 // PS3 form -> PC form (10-bit phases, padded to whole words). A tree that cannot be read (a leaf naming an entry of
 // unknown frame count, a stream that ends early) is not passed on: the PC gets the sender's header and one leaf the
-// PC reader shows as the bind pose.
+// PC reader shows as the bind pose. A list entry the tables do not know and no leaf names becomes "no PC animation"
+// too: no PS3 code or index ever reaches the PC blob.
 inline Outcome ps3_to_pc(const Bits &ps3, bool player, const Tables &tab, Bits &out) {
     const Entry none{0, kPcNoAnim, 0};
     auto fallback = [&](const Bits &header) {
-        out = one_leaf_tree(header, none, kPcPhaseBits);
-        pad_to_words(out);
+        out = pc_bind_leaf(header);
         return Outcome::bind_only;
     };
     Tree t;
@@ -308,7 +325,11 @@ inline Outcome ps3_to_pc(const Bits &ps3, bool player, const Tables &tab, Bits &
         uint32_t frames = 0;
         Entry pc;
         bool on_pc = false;
-        if (!tab.from_ps3(player, t.entries[i], frames, pc, on_pc)) continue;   // width stays unknown
+        if (!tab.from_ps3(player, t.entries[i], frames, pc, on_pc)) {   // width stays unknown: a leaf naming it fails
+            t.entries[i] = none;
+            absent[i] = replaced = true;
+            continue;
+        }
         width[i] = ps3_width(frames).bits;
         top[i] = ps3_width(frames).max;
         if (on_pc) {

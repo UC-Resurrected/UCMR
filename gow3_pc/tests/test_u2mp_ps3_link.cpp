@@ -3,6 +3,7 @@
 #include "../src/u2mp/gamenet_rules.h"
 #include "../src/u2mp/ps3_link.h"
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -240,11 +241,37 @@ int main() {
         check(!cs.request_due(100.0, 0.0), "no requests after 8 samples");
         cs.restart();
         check(cs.count() == 0 && cs.request_due(100.0, 0.0), "restart samples again");
+        // Only echoes of our own requests count (between the first and the last value sent this round); a legitimately
+        // large step is not bounded.
+        pl::ClockSync e;
+        e.sent(5000);
+        e.sent(5010);
+        check(!e.echo_ours(4999) && !e.echo_ours(5011) && e.echo_ours(5000) && e.echo_ours(5005) && e.echo_ours(5010),
+              "echo window: first .. last request");
+        check(!e.answer(5100, 4000, 9000, clock) && e.count() == 0, "an echo before our first request is no sample");
+        check(!e.answer(5100, 6000, 9000, clock) && e.count() == 0, "an echo after our last request is no sample");
+        bool big = false;
+        for (int i = 0; i < 8; ++i) {
+            e.sent(5010 + i);
+            big = e.answer(5020 + i, 5010 + i, 5010 + i + 5 + 3000000, clock);
+        }
+        check(big && clock == 5027 + 3000000, "a large first step (10000 s) is taken as it is");
+        pl::ClockSync w;   // the window across the 32-bit wrap
+        w.sent(int32_t(0x7ffffff0));
+        w.sent(int32_t(0x80000010u));
+        check(w.echo_ours(int32_t(0x80000000u)) && !w.echo_ours(int32_t(0x80000011u)), "echo window across the wrap");
+        w.restart();
+        check(w.echo_ours(12345), "restart: no window until a request is sent");
     }
 
     // ---- R9: latency ----
     {
         check(pl::latency_ms(12.6, pl::f32_bits(12.5f)) == 50, "a 0.1 s round trip is 50");
+        check(pl::latency_ms(12.5, pl::f32_bits(12.6f)) == -1, "an echo from the future is no sample");
+        check(pl::latency_ms(1.0, pl::f32_bits(std::nanf(""))) == -1, "a NaN echo is no sample");
+        check(pl::latency_ms(1.0, pl::f32_bits(-INFINITY)) == -1, "an infinite echo is no sample");
+        check(pl::latency_ms(3000.0, pl::f32_bits(0.0f)) == -1, "1e6 ms and more is no sample");
+        check(pl::latency_ms(1999.0, pl::f32_bits(0.0f)) == 999500, "a large but finite value stays");
     }
 
     // ---- R10: cadence of an idle record and its pings on a fake clock ----

@@ -215,12 +215,16 @@ void reservation_refused();
 // ---- PS3 session messages (crossplay-ps3.md section 10; rules: ps3_session.h) ----
 bool peer_is_ps3(const std::string &npid);   // a player taken for a PS3 (its datagrams, its silence or its presence)
 bool ps3_linked(const std::string &npid);    // that PS3 has a game record (link up, in our rooms)
+// Any player that passes the game link's test (heard in the PS3 packet form, or a PS3 by presence; crossplay-ps3.md
+// section 9): the cheap test the session's per-frame PS3 steps make first.
+bool any_ps3_peer();
 // The content flags a room member published in its member data +19 (crossplay-ps3.md 11.2: bit 0 base, bit n map pack
 // n), from the match room, else the party room; -1 when its member data does not say.
 int member_content(const std::string &npid);
 // A type 46 session message on that PS3's game record (big-endian payload); false: no record or too big.
 bool send_ps3(const std::string &npid, uint32_t code, const std::vector<uint8_t> &payload);
-// Our custom game room (empty id: none): its owner, whether we own it, its members {id, NpId, PS3}.
+// Our custom game room (empty id: none): its owner, whether we own it, its members {id, NpId, PS3 (the game link's
+// test, not the silence rule)}.
 struct MatchRoomView {
     uint64_t id = 0;
     std::string owner;

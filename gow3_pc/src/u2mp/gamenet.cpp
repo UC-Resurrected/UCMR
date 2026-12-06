@@ -11,6 +11,7 @@
 
 #include "bitstream.h"
 #include "gamenet_rules.h"
+#include "ps3_events.h"
 #include "ps3_form.h"
 #include "ps3_link.h"
 #include "u2mp_internal.h"
@@ -332,7 +333,9 @@ struct Ps3Peer {
     bool stale_logged = false, ack_logged = false, bad_logged = false, pong_logged = false;
 };
 Ps3Peer ps3_peers[net::kMaxPeers];
+int ps3_count = 0;   // records attached
 Ps3Io ps3_io{};
+void (*ps3_after_unpack)() = nullptr;
 uint32_t ps3_host = 0;   // the peer hosting our game session when it is a PS3
 bool ps3_matchmaking = false, ps3_hosting = false;
 pl::ClockSync ps3_clock;
@@ -394,13 +397,16 @@ void ps3_send_peer(Ps3Peer &p, double link_now, double net_now) {
 
 // F12 for one PS3 record (R3, R5): last receive first, the header, the upward sequence and ack rules, the fresh bits,
 // the acknowledged packets delivered / lost, then the game's unpack (in the PS3 form) for a fresh packet with
-// messages. The unpack stops at the reliable section's end bit: the voice block after it is never read.
+// messages. The unpack stops at the reliable section's end bit: the voice block after it is never read. The words
+// after the packet are zero (ps3_events::kUnpackSpareBits): the unpack has no end-of-stream test, so an event cut by
+// the end, or one a guard refused (crossplay-ps3-events.md section 5), reads zeros there and the lists end.
 void ps3_receive_data(Ps3Peer &p, const uint8_t *data, size_t size, double link_now, double net_now) {
     const uint64_t M = layer_of(p.peer.record);
     p.last_data = link_now;
     field<float>(M, M_LAST_RECV) = float(net_now);
     std::vector<uint32_t> words;
     BitStream bs{nullptr, 0, pl::to_words(data, size, words), 0};
+    words.resize(words.size() + ps3_events::kUnpackSpareBits / 32, 0);
     bs.data = words.data();
     pl::Header h;
     if (!pl::read_header(bs, h)) return;   // (acceptable() let only 8 bytes and more through)
@@ -447,10 +453,14 @@ void ps3_receive_data(Ps3Peer &p, const uint8_t *data, size_t size, double link_
         p.unpacked = true;
         log("ps3 link: first message packet from peer %u unpacked, seq %u, %zu bytes", p.handle, t.seq, size);
     }
-    // A type 46 in this packet goes to the mailbox under the record key (crossplay-ps3.md 10.2).
+    // A type 46 in this packet goes to the mailbox under the record key (crossplay-ps3.md 10.2); the session takes it out
+    // right after the unpack, before a game reader can see its big-endian payload.
     field<uint32_t>(M, M_SENDER) = field<uint32_t>(record_address(p.peer.record), 0x00);
-    ps3_form::Scope scope(true);
-    fn.read(reinterpret_cast<void *>(M), &bs);
+    {
+        ps3_form::Scope scope(true);
+        fn.read(reinterpret_cast<void *>(M), &bs);
+    }
+    if (ps3_after_unpack) ps3_after_unpack();
 }
 
 void ps3_frame() {
@@ -476,12 +486,14 @@ void ps3_frame() {
         if (!p.handle) continue;   // the kick detached it
         ps3_send_peer(p, link_now, net_now);
     }
-    // F7 (R8): a client asks its PS3 host for the net clock until 8 answers came.
+    // F7 (R8): a client asks its PS3 host for the net clock until 8 answers came (only the host's answers count).
     Ps3Peer *host = ps3_find(ps3_host);
     if (!host || !ps3_io.net_clock) return;
     ps3_rng = ps3_rng * 1664525u + 1013904223u;
     if (!ps3_clock.request_due(link_now, double(ps3_rng >> 8) / double(1u << 24))) return;
-    ps3_send_small(*host, pl::kClockRequest, {ps3_io.net_clock()});
+    const uint32_t asked = ps3_io.net_clock();
+    ps3_clock.sent(int32_t(asked));
+    ps3_send_small(*host, pl::kClockRequest, {asked});
     if (ps3_clock.count() == 0) {
         static uint32_t logged_host = 0;
         if (logged_host != ps3_host) log("ps3 link: net clock: asking the PS3 host (peer %u) for its clock", ps3_host);
@@ -502,7 +514,7 @@ void frame(double now) {
             if (peers[slot].direct) send_peer(slot, peers[slot], now);
         }
     }
-    ps3_frame();
+    if (ps3_count > 0) ps3_frame();   // nothing to do (and no clock read) without a PS3 record
 }
 
 double clock() { return fn.write ? game_time() : 0; }
@@ -560,6 +572,7 @@ int attach_ps3(uint32_t peer, uint32_t key) {
     }
     if (failed_for == peer) failed_for = 0;
     *slot = Ps3Peer{};
+    ++ps3_count;
     slot->handle = peer;
     slot->peer = Peer{true, r, true, {}, false};
     slot->last_data = link_time();
@@ -597,12 +610,17 @@ void detach_ps3(uint32_t peer) {
     field<uint32_t>(layer_of(p->peer.record), M_SENDER) = 0;
     release_record(p->peer.record);
     *p = Ps3Peer{};
+    --ps3_count;
 }
 
 void detach_all_ps3() {
     for (Ps3Peer &p : ps3_peers)
         if (p.handle) detach_ps3(p.handle);
 }
+
+bool any_ps3() { return ps3_count > 0; }
+
+void set_ps3_unpacked(void (*after_unpack)()) { ps3_after_unpack = after_unpack; }
 
 bool receive_ps3(uint32_t peer, const uint8_t *data, size_t size) {
     Ps3Peer *p = ps3_find(peer);
@@ -632,8 +650,16 @@ bool receive_ps3(uint32_t peer, const uint8_t *data, size_t size) {
         logged = true;
         break;
     }
-    case pl::kClockAnswer: {   // F8 / R8: a sample while we sample a PS3 host (from whoever answers)
+    case pl::kClockAnswer: {   // F8 / R8: a sample while we sample a PS3 host, only from that host
         if (!ps3_host || !ps3_io.net_clock || !ps3_io.step_net_clock || ps3_clock.done()) break;
+        if (peer != ps3_host || !ps3_clock.echo_ours(int32_t(s.a))) {
+            static bool logged = false;
+            if (!logged)
+                log("ps3 link: net clock: an answer from peer %u (sampling the host, peer %u) %s: not a sample (once)",
+                    peer, ps3_host, peer != ps3_host ? "is not from the host" : "echoes no request of ours");
+            logged = true;
+            break;
+        }
         const int32_t now = int32_t(ps3_io.net_clock());
         int32_t clock = 0;
         if (!ps3_clock.answer(now, int32_t(s.a), int32_t(s.b), clock)) break;
@@ -644,13 +670,16 @@ bool receive_ps3(uint32_t peer, const uint8_t *data, size_t size) {
         break;
     }
     case pl::kPing: ps3_send_small(*p, pl::kPong, {s.a}); break;   // F9 / R9: the f32 back bit for bit
-    case pl::kPong:
-        p->latency = pl::latency_ms(link_now, s.a);
+    case pl::kPong: {
+        const int32_t ms = pl::latency_ms(link_now, s.a);
+        if (ms < 0) break;   // no sample (not a number, negative, absurd): the last latency stays
+        p->latency = ms;
         if (!p->pong_logged) {
             p->pong_logged = true;
             log("ps3 link: peer %u: first pong, latency %d ms (half the round trip)", peer, int(p->latency));
         }
         break;
+    }
     default: break;
     }
     return true;

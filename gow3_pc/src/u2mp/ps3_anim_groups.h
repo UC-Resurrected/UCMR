@@ -304,11 +304,14 @@ inline GroupList player_list(ReadMem read, uint64_t manager, uint32_t net_id, bo
 // Tables over the lists of the character whose blob is converted now: slot s names the list's group s, which is the
 // group of row `row`, slot s (kNetAnimRows), guarded by count and fingerprint as above. A list that is not known has no
 // group (the writer then sends the header only, the reader the bind pose). The run-time table of a group is read once
-// per load (address, name, count).
+// per load (address, name, count and, when given, its stamp: a group loaded anew at the same address with the same
+// count is read again).
 struct ListGroups : GroupTables {
     // The PC's run-time table of a group and its count alone (-1: not readable).
     bool (*read_table)(uint64_t group, std::vector<uint32_t> &ids, std::vector<uint16_t> &frames) = nullptr;
     int32_t (*count_of)(uint64_t group) = nullptr;
+    // Optional: a value that changes when the group's table is loaded anew (0: not readable).
+    uint64_t (*stamp_of)(uint64_t group) = nullptr;
     // Called once per group table read (logging): the table, the row and slot that first named it.
     void (*on_table)(const GroupTable &table, uint32_t row, uint32_t slot) = nullptr;
 
@@ -325,6 +328,7 @@ struct ListGroups : GroupTables {
         uint64_t group;
         uint32_t name;
         int32_t count;
+        uint64_t stamp;
         GroupTable table;
     };
     mutable std::vector<Cached> cache_;
@@ -333,19 +337,21 @@ struct ListGroups : GroupTables {
         if (!count_of || !read_table) return nullptr;
         const int32_t count = count_of(g);
         if (count < 0) return nullptr;
+        const uint64_t stamp = stamp_of ? stamp_of(g) : 0;
         Cached *c = nullptr;
         for (Cached &k : cache_)
             if (k.group == g && k.name == name) c = &k;
-        if (c && c->count == count) return &c->table;
+        if (c && c->count == count && c->stamp == stamp) return &c->table;
         if (!c) {
             if (cache_.size() >= 64) cache_.clear();   // groups come and go with the levels: start again
-            cache_.push_back(Cached{g, name, count, GroupTable{}});
+            cache_.push_back(Cached{g, name, count, stamp, GroupTable{}});
             c = &cache_.back();
         }
         std::vector<uint32_t> ids;
         std::vector<uint16_t> frames;
         if (!read_table(g, ids, frames)) ids.clear(), frames.clear();
         c->count = count;
+        c->stamp = stamp;
         c->table = make_group(name, std::move(ids), std::move(frames));
         if (on_table) on_table(c->table, row, slot);
         return &c->table;

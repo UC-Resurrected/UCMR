@@ -135,7 +135,8 @@ logs what the PS3 sends. No match yet.
   ping (kind 4) with a pong (kind 5, the f32 echoed). Kinds 0 and 2: section 9.
 - The party leader lists a PS3 member with an active link (`session.cpp ps3_member_add`): a held transport slot, the
   net id of that slot, in the roster and the NpId list, so every PC's party list shows it; removed when it leaves the
-  room or its link goes down. No game link (gamenet record) to it yet.
+  room or its link goes down. No game link (gamenet record) to it yet. A member taken for a PS3 by silence alone is
+  listed the same way; its game link (section 9) waits for the first PS3 packet from it.
 - Signaling (the online program): a link is active only when the CONNECT_ACK to our own CONNECT comes (RPCS3's rule;
   a CONFIRM only means "peer activated"), and game datagrams no longer keep a link alive (only signaling resets the
   60-s timer).
@@ -157,7 +158,8 @@ party menu).
   transport closes, the online layer reads the link itself (PS3 packets logged, pings answered), and the party list
   comes from the room members (the owner first as host, net id 1, then the others by member id). The owner's link must
   come up within 20 s; an owner taken for a PS3 by silence alone must also send a PS3 packet by then (else it was a PC
-  that turned us away: the join ends as before). Owner leaves: the next owner is followed (a PS3 again, or the PC
+  that turned us away: the join ends as before); until that packet it is listed but gets no game link (section 9.1).
+  Owner leaves: the next owner is followed (a PS3 again, or the PC
   path); this PC as the new owner hosts the party. Owner link down 5 s: "Couldn't talk to the party host", as for PCs.
 - Custom game or matchmaking room of a PS3 joined from the list, an invite or a friend: refused at once, logged as
   `ps3 session: refused: ...`. Since section 10 a PS3-hosted custom game IS reached by following the PS3 party leader
@@ -191,7 +193,13 @@ Code: `gamenet.cpp` (records, send / receive), `ps3_link.h` (the game-free rules
 
 - **Records (topology, L3).** `online.cpp ps3_records_tick` runs every frame: a peer that is a PS3, whose link is
   active and that is in our party room or match room gets a record (`gamenet::attach_ps3`), direct (+6 = 0); it is
-  removed when the member leaves our rooms, its link goes down, online play stops or Multiplayer is left. A PS3 resets
+  removed when the member leaves our rooms, its link goes down, online play stops or Multiplayer is left. Only a PS3
+  heard in the PS3 form (a PS3 datagram came from it) or named a PS3 by its presence gets a record and any other PS3
+  effect (room ids, member flags, PS3-form packets): a player taken for a PS3 by silence alone (section 7) stays in the
+  party list but gets no game link until a PS3 packet comes from it, so a slow PC is never sent PS3 packets. No
+  PS3-form datagram ever goes to a peer known as a PC. Leaving Multiplayer (the session teardown) does not remove the
+  records itself: it closes the transport, which leaves both rooms and stops online play, and the next
+  `ps3_records_tick` removes every record (`online play stopped` / `not in our rooms`). A PS3 resets
   its own record at the same moments, so both sides restart their sequences together. Its handle is its peer index + 1
   (the number its link address carries). Kind-0 datagrams of **any** room member are taken, routed by where they came
   from to that member's record; a data packet from a PS3 without a record is dropped (logged once), a ping is still
@@ -209,7 +217,8 @@ Code: `gamenet.cpp` (records, send / receive), `ps3_link.h` (the game-free rules
   a data packet on the 50 ms tick when something is pending, else every 2 s, in party, lobby and match alike. The
   timers run on gamenet's link clock (monotonic seconds), which no clock sync moves.
 - **Pings.** A ping is answered at once with kind 5 and its f32 bit for bit; a pong gives the latency (now - echo) x 500
-  (half the round trip, ms), kept per record (`gamenet::ps3_latency_ms`). As on PS3 (record +0x170, read only by the
+  (half the round trip, ms; a pong echoing a time in the future, not finite or of 1000 s or more is not a sample and
+  the last latency stays), kept per record (`gamenet::ps3_latency_ms`). As on PS3 (record +0x170, read only by the
   lobby bars and a debug overlay) the bars of a PS3 player's row use this value with the PS3 thresholds (up to 49 ms
   5 bars, 79 4, 119 3, 199 2, else 1; no bars before the first pong). PS4 has no such field: nothing is written into
   the image. PC rows keep the online library's full round trip (`parity-i-connection.md` open point 6).
@@ -218,14 +227,20 @@ Code: `gamenet.cpp` (records, send / receive), `ps3_link.h` (the game-free rules
   match room, else of the party room), this PC asks it (kind 2 {our net clock}) every 0.02 + 0.1 x random s until 8
   answers came, keeps the 4 with the smallest half round trip and moves its net clock by their mean offset
   (`session::step_net_clock`: the game clock word and the clock object). Sampling starts again for a new host, a new
-  host record and when this PC (a member) enters the match setup.
+  host record and when this PC (a member) enters the match setup. An answer counts only when it comes from the
+  sampled host and echoes a value between our first and our last request of this sampling (wrap-safe); any other
+  answer is not a sample (logged once). The host's clock value itself is taken as it is: a large step is a real one.
 - **Silence rule.** Only in a matchmaking room: a PS3 record with no kind-0 packet for more than 20 s is marked relayed
   (+6 = 1) on a member PC; a host PC drops it from the party list (the room service gives us no kick) and gives it no
   record until its link goes down or it leaves the room. Never in parties or custom games.
 - **Relays.** A PS3's relay lists are re-queued by the game's own relay in the unpack; this needs the record keys to be
   the trackers' keys for the PS3's net ids (9.3). Relay lists toward a PS3 go out in its packet form like any message.
 - **Event layouts.** The game's pack / unpack run unchanged; while they run for a PS3 record `ps3_form::active` is set
-  (`ps3_form.h`) so the event code can pick PS3 layouts (section 4; not done here).
+  (`ps3_form.h`) so the event code can pick PS3 layouts (section 12). A received PS3 packet is unpacked from a copy
+  with 8192 zero bits after it (`crossplay-ps3-events.md` section 5); right after each such unpack the session takes
+  the messages it filed under PS3 and placeholder keys (10.1).
+- **No PS3, no work.** Without a PS3 record, the per-frame PS3 link work, the session's PS3 identity, mailbox and
+  host steps return at once and log nothing: a PC-only session runs as before.
 
 ### 9.2 Log lines (boot.log), in order
 
@@ -249,7 +264,10 @@ A PS3 joins this PC's party (T7), or this PC joins a PS3's party (T8):
 Refusals (each once): `ps3 link: peer N: a packet with sequence ... dropped`, `ps3 link: peer N Ignoring Packet: ack
 ... > ...`, `ps3 link: peer N: a datagram of kind K, B bytes, is no PS3 packet: dropped`, `ps3 link: data from <ps3>,
 which has no game record here ...`, `ps3 link: peer N: record key K is taken by another record ...`,
-`ps3 link: peer N: ... no free connection record ...`. Removal: `online: PS3 peer <ps3>: no game record any more
+`ps3 link: peer N: ... no free connection record ...`, `online: PS3 peer <ps3> (<why>): no game link until a PS3
+packet comes from it` (a PS3 by silence only), `ps3 link: net clock: an answer from peer N (sampling the host, peer H)
+is not from the host / echoes no request of ours: not a sample (once)`. Removal (`<why>` includes `not heard as a
+PS3`): `online: PS3 peer <ps3>: no game record any more
 (<why>)`, `ps3 link: peer N: game record R removed`. Silence rule: `*************** PS3 peer N has left : timed out ...`.
 
 ### 9.3 What is left to the next layers
@@ -279,7 +297,7 @@ unchanged: every step below needs a PS3 member. Without one, the session's numbe
 nothing is sent as type 46, no mailbox entry is taken, and EstablishConnection is never held.
 Code:
 - `ps3_session.h`: the game-free rules (payload encoders and decoders, options, net game index, identity, the 0x10d
-  tally, the host handshake, the R10 / R11 tables). Tests: `tests/test_u2mp_ps3_session.cpp`, 124 checks against the
+  tally, the host handshake, the R10 / R11 tables). Tests: `tests/test_u2mp_ps3_session.cpp`, 146 checks against the
   spec vectors.
 - `gamenet.cpp`: `send_ps3_message`, and connection +0x160 = record key on PS3 records.
 - `online.cpp`: `match_room_view`, `send_ps3`, `join_ps3_match`, `drop_ps3_peer`, the 0x10d wait in `room_state`.
@@ -291,8 +309,10 @@ Code:
   on that PS3's record only, with no relay list. The payload is big-endian, built field by field by `ps3_session.h`,
   at most 0x1fb bytes. It is allocated on the Network heap, so the event's own destructor frees it.
 - **Receive.** The game unpacks a PS3's type 46 as usual. Its Apply files it in the mailbox under the record's
-  connection +0x160, which is the record key (0x1000 + the session's number). Every frame, `ps3_mailbox_frame` takes
-  each entry with a key between 0x1001 and 0x1fff (`0x660e70`) and acts on it. An entry filed while the PS3's record
+  connection +0x160, which is the record key (0x1000 + the session's number). Right after every PS3 unpack (gamenet
+  calls back into the session) each entry with a key between 0x1001 and 0x1fff is taken out of the mailbox
+  (`0x660e70`), before any game reader can see it, into the session's own inbox (at most 64 wait; above that the
+  oldest are dropped, logged once); `ps3_mailbox_frame` acts on the inbox every frame. An entry filed while the PS3's record
   still had its placeholder key (0x8000 + its link handle, 9.2: the session did not know the member yet) is taken too,
   under the member's key if the session knows it by then (else it is logged and handled as from nobody), so no PS3
   payload (big-endian) is ever left for the game's own mailbox readers:
@@ -300,14 +320,14 @@ Code:
 | code | PC action |
 |---|---|
 | 0x100 reserve | host: the slot manager reserves the NpIds for its room (`reserve_party`), answers 0x101 {granted, room} |
-| 0x102 follow | member of a PS3-led party, from the leader only: answers 0x10d {link to the room owner up}; on 1 sets up the match session as `on_follow` does, JOINING, NET_SM 12 |
+| 0x102 follow | member of a PS3-led party, from the leader only, while no match runs (NET_SM up to 18) and no follow of ours runs (else ignored, logged): answers 0x10d {link to the room owner up}; on 1 sets up the match session as `on_follow` does, JOINING, NET_SM 12 |
 | 0x10e party in | that member: {1} JoinRoom into the room of the 0x102, then mailbox 0x10e {1} for JOINING; {0} back (as `online_party_in(false)`) |
 | 0x10d link result | leader: its tally (F23); one 0 takes the party back (`abort_custom_lobby`) |
 | 0x103 / 0x117 | member, room equal to ours: posted again with netInfo +0x60 (0x117 also sets "leave with the leader") |
-| 0x104 lobby | member, from the leader only: mode (posted as 0x110 if it differs); net game through the net game map (11.1; no PC record: logged, a notice, nothing applied: 11.4) and SetNetGame with the options converted field by field |
+| 0x104 lobby | member, from the leader only; values checked first, only what a PC lobby itself can hold (mode 0..3, score -1..65535, time -1.0 or 0..86400 s and finite, friendly fire 0 / 1, rounds -1..255, difficulty 0..4; anything else: logged, the message ignored): mode (posted as 0x110 if it differs); net game through the net game map (11.1; no PC record: logged, a notice, nothing applied: 11.4) and SetNetGame with the options converted field by field |
 | 0x105 results done | host, results page up, room equal to netInfo +0x60: the tracker whose net id (+0x120) is the message's gets "finished the results" (+0x26d = 1), once per message (10.8) |
 | 0x106 PlayerInfo request | our PlayerInfo (`0x6144b0`) at once, if a match session exists |
-| 0x110 mode | member, from the leader: posted little-endian for PAGE_LOBBY |
+| 0x110 mode | member, from the leader, mode 0..3 only (else ignored, logged): posted little-endian for PAGE_LOBBY |
 | 0x114 starting | member, from the leader: the "Starting in" popup (`frontend6::member_starting`) |
 | 0x101, 0x107, 0x108, 0x113, 0x118..0x11a, others | logged and dropped (not carried) |
 
@@ -338,7 +358,11 @@ Code:
 - A player the room does not list gets no tracker. A PS3 that is not in our custom game room gets none either.
 - When to rewrite:
   - When the room or its PS3 set changes and no match runs (NET_SM up to 18), trackers and the match session are
-    rewritten (found by key or local pointer, then by id). Trackers of nobody in the room are cleared.
+    rewritten. A member's tracker is found by what never moves: the local pointer for us, else the tracker with the
+    member's key; only then by the id last written for it, never on the local tracker for another member, never on a
+    tracker whose key another member has, and never by the id about to be written (another member may still hold
+    it, e.g. when the room numbers the members in another order than the session, or two PCs swap ids). Without a
+    PS3 the tracker is found by its net id as always. Trackers of nobody in the room are cleared.
   - During a match, ids never move: newcomers are added, leavers keep theirs.
   - The match session's ids are written again whenever other code put the session's numbers back.
 - The party UI and kick, mute and promote use the same game ids. A PS3 member's kick drops its record and party row
@@ -385,7 +409,10 @@ Code:
   - A PC client of a PS3 host sends 0x105 at Leave::Enter.
   - A PS3's 0x117 / 0x103 for our room make us leave as a PC's do.
   - Shape b: if the PS3 host disappears from the room during the match: `ps3 session: HOST <ps3> LEFT`,
-    `player_left`, netInfo +0x1c = 1 (the game's error path).
+    `player_left`, netInfo +0x1c = 1 (the game's error path). The host's NpId is remembered (and "not left") only
+    while the room lists it, so its leaving fires once even when the session already names another host; it is
+    forgotten in the lobby (NET_SM up to 18) when this PC hosts or the host is no PS3, so a later PC-hosted match
+    never ends because of it.
 
 ### 10.5 Log lines (boot.log), in order
 
@@ -422,7 +449,10 @@ Code:
 7. `ps3 session: 0x106 from <ps3>: our PlayerInfo sent`.
 
 Refusals and give-ups:
-- `ps3 session: 0x... from ... ignored: <why>`.
+- `ps3 session: 0x... from ... ignored: <why>`; new reasons: 0x102 `a match runs`, `a follow of ours already runs`;
+  0x104 `a value no PC lobby has` (after `ps3 session: 0x104 values out of range (mode ..., score ..., time bits ...,
+  friendly fire ..., rounds ..., difficulty ...)`); 0x110 `not a mode a PC lobby has`.
+- `ps3 session: 64 PS3 messages wait unhandled: the oldest are dropped (once)`.
 - `ps3 session: refused: the custom room ... is hosted by a PS3 ...` (list / invite join).
 - `ps3 session: <ps3> did not finish the handshake in time ...: dropped`, then
   `ps3 session: dropping PS3 peer <ps3> (...): game record and party row removed, no room kick`.
@@ -515,7 +545,11 @@ Code:
   i < 284; the PS3 records from 284 on are on ten levels no PC (and no PS3 package here) has.
 - One map serves every user: the LoadLevel Apply (11.4), the 0x104 reader and writer (section 10.1), the Start Match
   check (11.3) and the presence index (section 1; a PS3 friend's unmapped game shows no map line).
-- It is built over the bound table at first use and again when the table moves. Run-time check: count, then per
+- The presence block's net game index is the raw index, as before: PC -> PS3 is the identity for every shared index,
+  so the presence needs no map call.
+- It is built over the bound table at first use and again when the table moves, only on the game's net thread (the
+  frame that runs the session), with checked reads of the table head, each record and each level id; a call from any
+  other thread gets the last map built, or the identity over the 284 shared indexes before the first. Run-time check: count, then per
   record (read with the 0x90 stride, up to 284) a non-zero record id that no other record repeats, a level id the
   level table has, a game type 0..12. Passed: indexes 0..min(count, 284) - 1 are shared. Failed (for example the
   import's own `*net-games*` conversion, whose records have variable size and read as garbage from record 1 on with
@@ -607,7 +641,8 @@ with today's data). Matchmaking with a PS3 is not carried (section 10.7).
 ## 12. Events and animation
 
 The event layer is `crossplay-ps3-events.md`: the net event types whose PS3 form differs (2, 7, 8, 9, 12, 16, 17, 18,
-24, 25, 43, 45, 64), the animation groups and the CharacterMove animation blob, with its own log lines. How it fits
+24, 25, 43, 45, 64), the guards on a PS3's packets (types 12, 16, 17, 46), the animation groups and the CharacterMove
+animation blob, with its own log lines. How it fits
 the layers above (checked statically, 2026-12-06):
 - Every event the PC sends to a PS3 is queued through the game's own senders and packed by `gamenet.cpp` under
   `ps3_form::active`: PlayerInfo (`0x6144b0`), StartConnection (the event factory and SendEventAll with the PS3's
@@ -639,7 +674,7 @@ then a Ruins game, then a co-op game. Read the PC's boot.log top to bottom; ever
 
 | # | boot.log line (PC host) | if it is missing |
 |---|---|---|
-| 1 | `ps3 events: 11 of 11 event types wrapped for PS3 peers` and `ps3 anim: player and object (co-op enemy) anims cross ...; PC anim form 10-bit phases` | a vtable moved (another executable): those events reach the PS3 in the PC form and it drops the rest of the packet |
+| 1 | `ps3 events: 12 of 12 event types wrapped for PS3 peers`, `ps3 events: NpcChangeOwnership from a PS3: its u32 is read before the game's Read`, `ps3 events: guards on PS3 packets: CharacterMove blob <= 1376 bits, KillInfo entries <= 8, Message size < 0x1fc and within the packet` and `ps3 anim: player and object (co-op enemy) anims cross ...; PC anim form 10-bit phases` | a vtable moved (another executable): those events reach the PS3 in the PC form and it drops the rest of the packet |
 | 2 | `online: invite to <ps3> (PS3 form)`, `online: party: <ps3> joined party (member data 48 bytes: ...)` | the invite or the room join failed (sections 1, 7) |
 | 3 | `online: peer <ps3> is a PS3 (...)`, `party: PS3 member <ps3> joined the party (net id N, slot S)` | the PS3 was not recognised: no record, nothing below happens |
 | 4 | `ps3 link: peer N: game record R attached, key K, direct (PS3 packet form)`, `online: PS3 peer <ps3> is gamenet peer N (net id K)` | no free connection record, or the link is not active (signaling) |
@@ -675,7 +710,7 @@ many `... or its group list not found: bind pose only` lines means the handle ma
 |---|---|---|
 | 1 | as (a) 1 | as (a) 1 |
 | 2 | `online: invite from <ps3>: party room <id>`, `online: party: the owner <ps3> of room ... is a PS3 (...)`, `online: transport switch: the party owner is a PS3`, `party: the PS3-led party lists N member(s) from the room (owner <ps3>), our net id M` | the PS3 owner was not recognised (section 8) |
-| 3 | `ps3 link: peer N: game record R attached, ...`, `ps3 link: the game session's host is PS3 peer N: net clock sampling starts`, `ps3 link: net clock: asking the PS3 host (peer N) for its clock` | no record: nothing of the match can work |
+| 3 | `ps3 link: peer N: game record R attached, ...`, `ps3 link: the game session's host is PS3 peer N: net clock sampling starts`, `ps3 link: net clock: asking the PS3 host (peer N) for its clock` (an owner taken for a PS3 by silence alone first logs `online: PS3 peer <ps3> (...): no game link until a PS3 packet comes from it`; its record follows its first PS3 packet) | no record: nothing of the match can work |
 | 4 | `online: member data 0x59 to party room R: ..., content flags 0xF (a PS3 is in the room)` | the PS3 host sees no content flags of ours and may refuse every game (11.2) |
 | 5 | `ps3 link: first data packet ...` (both ways), `ps3 link: peer N: first pong ...`, `ps3 link: net clock: 8 samples from the PS3 host: clock moved by +D ticks (a -> b)` | as (a) 8; no clock line: our snapshots carry another time than the PS3 expects |
 | 6 | `ps3 session: 0x110 {2} from the PS3 leader: posted for the lobby`, `ps3 session: 0x104: the leader's net game G applied (score ..., rounds ..., friendly fire ..., difficulty ...)` | the PS3's type 46 is not unpacked or not taken from the mailbox (section 10.1) |
@@ -694,5 +729,7 @@ Shape (c), two PCs and one PS3 (as (a) on the PC host): both PCs log the same `p
 id)` for every player, and the PC member logs (a) 4, 7, 8 for its own record to the PS3 (`direct`).
 
 Refusals that point at a problem: any `ps3 link: ... dropped` after the first second, `ps3 session: 0x... from ...
-ignored: ...`, `ps3 events: type T ...: payload does not fit the stream`, `ps3 anim: ... not as expected`, and
-`ps3 match: ... fails the fixed-record check`.
+ignored: ...`, `ps3 session: 0x104 values out of range ...`, `ps3 events: type T ...: payload does not fit the
+stream`, `ps3 events: type T from a PS3 refused: ...`, `ps3 anim: ... not as expected ...: bind pose`,
+`ps3 link: net clock: an answer from peer N ...: not a sample`, `ps3 session: 64 PS3 messages wait unhandled ...`,
+and `ps3 match: ... fails the fixed-record check`.

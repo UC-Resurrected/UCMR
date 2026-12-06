@@ -261,6 +261,7 @@ public:
     void restart() {
         count_ = 0;
         next_ = 0;
+        asked_ = false;
     }
     // A request goes out now: link time past the next request time and fewer than 8 samples. `rnd` in [0, 1).
     bool request_due(double now, double rnd) {
@@ -268,12 +269,23 @@ public:
         next_ = now + 0.02 + 0.1 * rnd;
         return true;
     }
+    // The net clock value a request carried (the caller tells each one it sends). Once told, an answer must echo a value
+    // between the first and the last request of this round: anything else is no echo of ours (a bogus sample).
+    void sent(int32_t value) {
+        if (!asked_) first_ = value;
+        last_ = value;
+        asked_ = true;
+    }
+    bool echo_ours(int32_t echo) const {
+        return !asked_ || (int32_t(uint32_t(echo) - uint32_t(first_)) >= 0 && int32_t(uint32_t(last_) - uint32_t(echo)) >= 0);
+    }
     // One clock answer: `now` our net clock, `echo` the request's field it carries back, `remote` the answerer's net
-    // clock. half = (now - echo) / 2 truncated toward zero; a half <= 0 is no sample. With the 8th sample: the 4 with
-    // the smallest half, their mean offset (half + remote - now) truncated toward zero, and true with `clock` = now +
-    // that mean (the new net clock). Answers after the 8th are ignored.
+    // clock. half = (now - echo) / 2 truncated toward zero; a half <= 0, or an echo that is not one of our requests, is
+    // no sample. With the 8th sample: the 4 with the smallest half, their mean offset (half + remote - now) truncated
+    // toward zero, and true with `clock` = now + that mean (the new net clock). Answers after the 8th are ignored. The
+    // step itself is not bounded: a first sync can move the clock far.
     bool answer(int32_t now, int32_t echo, int32_t remote, int32_t &clock) {
-        if (done()) return false;
+        if (done() || !echo_ours(echo)) return false;
         const int32_t half = int32_t(uint32_t(now) - uint32_t(echo)) / 2;
         if (half <= 0) return false;
         samples_[count_] = Sample{half, int32_t(uint32_t(half) + uint32_t(remote) - uint32_t(now))};
@@ -292,6 +304,8 @@ private:
     Sample samples_[kSamples]{};
     int count_ = 0;
     double next_ = 0;
+    bool asked_ = false;
+    int32_t first_ = 0, last_ = 0;
 };
 
 // ---- kinds 4 / 5 and the link timers (F9, F10, F18; R9, R10, R13, R16) --------------------------------------
@@ -304,9 +318,12 @@ inline bool ping_due(double &next_ping, double now) {
     next_ping = now + kPingSeconds;
     return true;
 }
-// The pong's value: (now - the echoed ping time) x 500 in single precision, truncated: half the round trip in ms.
+// The pong's value: (now - the echoed ping time) x 500 in single precision, truncated: half the round trip in ms. The
+// echo comes from the wire: a result that is not a number, negative or 1e6 ms and more is no sample (-1).
 inline int32_t latency_ms(double now, uint32_t echo_bits) {
-    return int32_t((float(now) - f32_of(echo_bits)) * 500.0f);
+    const float ms = (float(now) - f32_of(echo_bits)) * 500.0f;
+    if (!(ms >= 0.0f && ms < 1e6f)) return -1;
+    return int32_t(ms);
 }
 
 // The silence rule of matchmaking (F18): a direct peer that sent no kind-0 packet for more than 20 s (since its last

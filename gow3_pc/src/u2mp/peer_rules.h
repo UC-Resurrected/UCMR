@@ -108,6 +108,14 @@ struct PeerKind {
     }
 };
 
+// The game link to a player (its game record, PS3-form datagrams to it, the room's ids and our member data byte,
+// crossplay-ps3.md section 9): only for a PS3 that was really heard in the PS3 packet form or that its presence names a
+// PS3, never one taken for a PS3 by silence alone (a slow PC would get PS3 packets and take us for a PS3), and never a
+// player a PC transport datagram came from. The party list keeps the silence rule (section 7).
+inline bool ps3_game_link(const PeerKind &k, bool heard_ps3_form, bool presence_ps3) {
+    return k.ps3 && !k.pc && (heard_ps3_form || presence_ps3);
+}
+
 // ---- a party room owned by a PS3 (crossplay-ps3.md, stretch 1b) ----------------------------------------------
 // The owner is taken for a PS3 when its datagrams or its presence (the PS3 block without a PC's join hint) say so,
 // never when a PC transport datagram ever came from it.

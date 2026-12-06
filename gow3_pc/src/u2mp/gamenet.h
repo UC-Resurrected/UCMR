@@ -77,6 +77,11 @@ void set_ps3_key(uint32_t peer, uint32_t key);
 void detach_ps3(uint32_t peer);
 void detach_all_ps3();
 bool ps3_attached(uint32_t peer);
+// Any PS3 record attached (the cheap test every per-frame PS3 step makes first).
+bool any_ps3();
+// Called right after each unpack of a PS3 packet (session.cpp: takes the PS3-keyed mailbox entries the unpack filed,
+// before any game reader runs; crossplay-ps3.md 10.1).
+void set_ps3_unpacked(void (*after_unpack)());
 // One datagram of the PS3 peer (any kind). False when the peer has no record (the caller decides); true otherwise,
 // also when the datagram was refused (logged once per reason).
 bool receive_ps3(uint32_t peer, const uint8_t *data, size_t size);

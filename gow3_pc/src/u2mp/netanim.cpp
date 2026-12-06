@@ -799,6 +799,20 @@ int32_t netanim_group_count(const void *group) {
     return group_index_table(group, count, entries) ? int32_t(count) : -1;
 }
 
+// A value that changes when the group's table is loaded anew at the same address with the same count: its entry table
+// address and its first and last animation ids (FNV-1a over them); 0 when not readable.
+uint64_t netanim_group_stamp(const void *group) {
+    uint32_t count = 0;
+    const uint8_t *entries = nullptr;
+    if (!group_index_table(group, count, entries)) return 0;
+    const uint64_t words[3] = {uint64_t(uintptr_t(entries)), count ? peek<uint32_t>(entries) : 0u,
+                               count ? peek<uint32_t>(entries + uint64_t(count - 1) * 16) : 0u};
+    uint64_t h = 1469598103934665603ull;
+    for (uint64_t w : words)
+        for (int i = 0; i < 8; ++i) h = (h ^ ((w >> (8 * i)) & 0xff)) * 1099511628211ull;
+    return h ? h : 1;
+}
+
 bool netanim_group_table(const void *group, std::vector<uint32_t> &ids, std::vector<uint16_t> &frames) {
     ids.clear(), frames.clear();
     uint32_t count = 0;

@@ -225,6 +225,120 @@ static void test_r6() {
           "R6 keys");
 }
 
+// 0x104 / 0x110 values: only what a PC lobby itself can hold (crossplay-ps3.md 10.1).
+static void test_lobby_values() {
+    check(ps::mode_ok(0) && ps::mode_ok(3) && !ps::mode_ok(4) && !ps::mode_ok(-1) && !ps::mode_ok(0x80000000ll),
+          "modes 0..3 only");
+    check(ps::time_ok(0xbf800000) && ps::time_ok(0) && ps::time_ok(0x47a8c000) && !ps::time_ok(0x47a8c080),
+          "time -1.0, 0 .. 86400 s");
+    check(!ps::time_ok(0x7fc00000) && !ps::time_ok(0x7f800000) && !ps::time_ok(0xff800000) && !ps::time_ok(0xc0000000),
+          "time: NaN, infinities, -2.0 refused");
+    ps::Options o;
+    o.score = 10, o.time_bits = 0x44960000, o.friendly_fire = 1, o.rounds = 255, o.difficulty = 4;
+    check(ps::options_ok(o), "options at their upper bounds");
+    o.score = -1, o.rounds = -1, o.difficulty = 0, o.friendly_fire = 0;
+    check(ps::options_ok(o), "options 'none' values");
+    ps::Options bad = o;
+    bad.score = 65536;
+    check(!ps::options_ok(bad), "score 65536 refused");
+    bad = o, bad.score = -2;
+    check(!ps::options_ok(bad), "score -2 refused");
+    bad = o, bad.friendly_fire = 2;
+    check(!ps::options_ok(bad), "friendly fire 2 refused");
+    bad = o, bad.rounds = 256;
+    check(!ps::options_ok(bad), "rounds 256 refused");
+    bad = o, bad.difficulty = 5;
+    check(!ps::options_ok(bad), "difficulty 5 refused");
+}
+
+// R6 trackers when the room's ids differ from the session's numbers. A member as tracker_of sees it; `apply` does what
+// adding the member's tracker does: find its tracker (else the first free one) and write the id, the key and `tracked`.
+struct SimMember {
+    bool local;
+    int32_t key;      // session number (PC) or 0x1000 + it (PS3); -1 for the local tracker
+    uint32_t net_id;  // the id it gets now
+    uint32_t tracked;
+};
+static int apply(ps::TrackerView *t, bool room_ids, SimMember &m, const std::vector<SimMember> &all) {
+    std::vector<int32_t> others;
+    for (const SimMember &x : all)
+        if (&x != &m) others.push_back(x.local ? -1 : x.key);
+    int i = ps::find_tracker(t, 10, room_ids, m.local, m.local ? -1 : m.key, m.tracked, m.net_id, others);
+    for (int j = 0; j < 10 && i < 0; ++j)
+        if (!t[j].used) i = j;
+    if (i < 0) return -1;
+    t[i] = {true, m.net_id, m.local ? -1 : m.key, m.local};
+    m.tracked = m.net_id;
+    return i;
+}
+static bool distinct_ids(const ps::TrackerView *t) {
+    for (int i = 0; i < 10; ++i)
+        for (int j = i + 1; j < 10; ++j)
+            if (t[i].used && t[j].used && t[i].id == t[j].id) return false;
+    return true;
+}
+
+static void test_tracker_identity() {
+    // (a) 2 PCs + 1 PS3. Session: me 1, PS3 2, A 3. Room ids: me 1, PS3 3, A 2 (a permutation). Before the PS3 came,
+    // me (slot 0, id 1) and A (slot 1, id 3) had trackers. Slot order: me, PS3, A.
+    {
+        ps::TrackerView t[10];
+        t[0] = {true, 1, -1, true};
+        t[1] = {true, 3, 3, false};
+        std::vector<SimMember> all = {{true, -1, 1, 1}, {false, int32_t(ps::member_key(2, true)), 3, 0}, {false, 3, 2, 3}};
+        const int me = apply(t, true, all[0], all), ps3 = apply(t, true, all[1], all), a = apply(t, true, all[2], all);
+        check(me == 0 && ps3 == 2 && a == 1, "R6 reorder: me keeps slot 0, the PS3 gets a new slot, A keeps its own");
+        check(t[0].id == 1 && t[1].id == 2 && t[1].key == 3 && t[2].id == 3 && t[2].key == 0x1002 && distinct_ids(t),
+              "R6 reorder: every tracker on its own member, ids distinct");
+        // The old rule (by the id about to be written) would have given the PS3 A's tracker.
+        ps::TrackerView old[10];
+        old[0] = {true, 1, -1, true};
+        old[1] = {true, 3, 3, false};
+        check(ps::find_tracker(old, 10, false, false, 0, 0, 3, {}) == 1, "R6 reorder: by id alone the PS3 lands on A's");
+        // Next frame, same ids: nothing moves.
+        check(apply(t, true, all[0], all) == 0 && apply(t, true, all[1], all) == 2 && apply(t, true, all[2], all) == 1 &&
+                  distinct_ids(t),
+              "R6 reorder: stable on the next pass");
+    }
+    // (b) A full swap: PCs A (session 2) and B (session 3) get room ids 3 and 2, a PS3 (session 4) room id 4.
+    {
+        ps::TrackerView t[10];
+        t[0] = {true, 1, -1, true};
+        t[1] = {true, 2, 2, false};
+        t[2] = {true, 3, 3, false};
+        std::vector<SimMember> all = {{true, -1, 1, 1}, {false, 2, 3, 2}, {false, 3, 2, 3},
+                                      {false, int32_t(ps::member_key(4, true)), 4, 0}};
+        const int me = apply(t, true, all[0], all), a = apply(t, true, all[1], all), b = apply(t, true, all[2], all),
+                  p = apply(t, true, all[3], all);
+        check(me == 0 && a == 1 && b == 2 && p == 3, "R6 swap: each member keeps its tracker, the PS3 a new one");
+        check(t[1].id == 3 && t[1].key == 2 && t[2].id == 2 && t[2].key == 3 && t[3].id == 4 && distinct_ids(t),
+              "R6 swap: A and B ids swapped, keys kept");
+    }
+    // (c) The id last written is a fallback only: not on the local tracker for another member, not on a tracker whose
+    // key another member has.
+    {
+        ps::TrackerView t[10];
+        t[0] = {true, 2, -1, true};
+        t[1] = {true, 2, 9, false};
+        check(ps::find_tracker(t, 10, true, false, 5, 2, 7, {-1, 9}) == -1,
+              "R6 key changed: the tracker of another member's key is not taken");
+        check(ps::find_tracker(t, 10, true, false, 5, 2, 7, {-1}) == 1, "R6 key changed: a stale key nobody has is taken");
+        t[1].used = false;
+        check(ps::find_tracker(t, 10, true, false, 5, 2, 7, {-1}) == -1, "R6: the local tracker is never another member's");
+        check(ps::find_tracker(t, 10, true, false, 5, 0, 2, {-1}) == -1, "R6: never by the id about to be written");
+    }
+    // (d) Without the room's ids: the first tracker in use with the net id, as always.
+    {
+        ps::TrackerView t[10];
+        t[0] = {true, 1, -1, true};
+        t[1] = {false, 2, 2, false};
+        t[2] = {true, 2, 7, false};
+        check(ps::find_tracker(t, 10, false, false, 0, 0, 2, {}) == 2 && ps::find_tracker(t, 10, false, true, 0, 0, 1, {}) == 0 &&
+                  ps::find_tracker(t, 10, false, false, 0, 0, 5, {}) == -1,
+              "R6 PC-only: by net id, unused trackers skipped");
+    }
+}
+
 static void test_tally() {
     ps::LinkTally t;
     t.reset({"a", "b"});
@@ -360,6 +474,8 @@ int main() {
     test_r9_options();
     test_r12();
     test_r6();
+    test_lobby_values();
+    test_tracker_identity();
     test_tally();
     test_r8();
     test_tables();

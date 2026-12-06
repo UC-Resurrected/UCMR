@@ -189,6 +189,53 @@ inline bool explode_from_ps3(BitStream &bs) {
 // The PS3 adds a trailing word when flag bit 1 (the victim's id width) is 0; the 7-bit flags open the payload.
 inline bool kill_info_has_trailer(const uint32_t *w, uint32_t start) { return (get_bits(w, start, 7) & 2u) == 0; }
 
+// ---- guards on a PS3's packets (crossplay-ps3-events.md section 5) ---------------------------------------------------
+// The game's Reads of types 12, 16, 17 and 46 take a count or a size from the wire and write that much into a fixed room
+// (or allocate it) without a bound. Before the game's Read runs for a PS3 peer the value is peeked here, the way the
+// game would read it: bits at or past `limit` are 0 (the receive buffer has zeroed words after the packet).
+
+// The n (0..32) bits at pos; those at or past `limit` read as 0.
+inline uint32_t peek_bits(const uint32_t *w, uint32_t pos, unsigned n, uint32_t limit) {
+    uint32_t v = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        const uint64_t p = uint64_t(pos) + i;
+        v = (v << 1) | (p < limit ? get_bits(w, uint32_t(p), 1) : 0u);
+    }
+    return v;
+}
+
+constexpr uint32_t kKillEntryRoom = 8;               // 16 / 17: the event holds 8 entries
+constexpr uint32_t kMoveBlobRoomBits = 172 * 8;      // 12: the event's blob room (1376 bits; game senders use 1360)
+constexpr uint32_t kMessageSizeLimit = 0x1fc;        // 46: a PS3 mailbox refuses size + 4 >= 0x200
+
+// 16 / 17 (T16): flags 7, U32, killer id and victim id (12 bits when flag bit 0 / 1 is set, else 32), weapon 6, two
+// positions, the type-17 byte, the extension (1 bit, 7 more when set), then the 7-bit entry count. True when the count
+// fits the event's room.
+inline bool kill_info_count_ok(const uint32_t *w, uint32_t start, uint32_t limit, bool type17, uint32_t &count) {
+    const uint32_t flags = peek_bits(w, start, 7, limit);
+    uint64_t at = uint64_t(start) + 7 + 32 + ((flags & 1u) ? 12 : 32) + ((flags & 2u) ? 12 : 32) + 6 + 2 * 54 +
+                  (type17 ? 8 : 0);
+    const bool extension = at < uint64_t(limit) && peek_bits(w, uint32_t(at), 1, limit);
+    at += extension ? 8 : 1;
+    count = at < uint64_t(limit) ? peek_bits(w, uint32_t(at), 7, limit) : 0;
+    return count <= kKillEntryRoom;
+}
+
+// 12: the 11-bit blob count follows the 11-bit time. True when it fits the event's blob room.
+inline bool move_count_ok(const uint32_t *w, uint32_t start, uint32_t limit, uint32_t &bits) {
+    bits = peek_bits(w, start + 11, 11, limit);
+    return bits <= kMoveBlobRoomBits;
+}
+
+// 46: U32 code, U32 size, size bytes. True when the size is below the PS3's mailbox limit and the bytes are in the
+// packet (an empty message always is).
+inline bool message_size_ok(const uint32_t *w, uint32_t start, uint32_t limit, uint32_t &size) {
+    size = peek_bits(w, start + 32, 32, limit);
+    const uint64_t body = uint64_t(start) + 64;
+    const uint64_t left = body < limit ? limit - body : 0;
+    return size == 0 || (size < kMessageSizeLimit && uint64_t(size) * 8 <= left);
+}
+
 // ---- 24 AddDroppedPickupClient / 25 AddDroppedPickup (T24, R7) ------------------------------------------------------
 
 // After the game's Write (its last field is the 1-bit flag): the spawner name id goes in front of that flag.
@@ -312,5 +359,15 @@ template <typename Booster> bool map_assign_team(uint32_t *w, uint32_t start, ui
 }
 
 // 2 LoadLevel: its index goes through the one net game map (ps3_match.h, crossplay-ps3.md 11.1).
+
+// ---- the zeroed words after a PS3 packet (crossplay-ps3-events.md section 5) ----------------------------------------
+// The game's unpack has no end-of-stream test: an event cut by the packet's end is read on past it, then the relay bit
+// and the next "more" bit. Zero bits there make every count 0 and end the lists. The longest read one event can start
+// with a count still in the packet, with the guards above holding: AssignTeam, 4 + 15 x 472 = 7084 bits (types 12, 16,
+// 17 and 46 are bounded by the guards); then at most a relay list (1 + 1 + 4 + 15 x 16) and the two end bits.
+constexpr uint32_t kLargestEventBits = 4 + 15 * kAssignTeamEntryBits;
+constexpr uint32_t kUnpackSpareBits = 8192;   // 256 zero words after every received PS3 packet
+static_assert(kUnpackSpareBits >= kLargestEventBits + 1 + 1 + 4 + 15 * 16 + 2, "spare words cover one event's read");
+static_assert(kUnpackSpareBits % 32 == 0, "whole words");
 
 }  // namespace u2mp::ps3_events

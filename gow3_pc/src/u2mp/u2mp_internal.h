@@ -81,7 +81,12 @@ bool netanim_phases_installed();        // netanim.cpp: every snapshot leaf carr
 // and its clip's frame count (0: no clip); false when not readable. The count alone: -1 when not readable.
 bool netanim_group_table(const void *group, std::vector<uint32_t> &ids, std::vector<uint16_t> &frames);
 int32_t netanim_group_count(const void *group);
+// netanim.cpp: changes when the group's table is loaded anew (entry table address, first and last id); 0 not readable.
+uint64_t netanim_group_stamp(const void *group);
 void install_ps3_events(int &installed); // ps3_convert.cpp: events and anim data in the PS3 form for PS3 peers
+// ps3_convert.cpp: the thread that runs the net frame (session.cpp frame_work) calls this every frame; only that thread
+// builds the net game map, every other caller gets the last map built (crossplay-ps3.md 11.1).
+void ps3_mark_net_thread();
 // ps3_convert.cpp: a PS3 host's LoadLevel named a net game this PC lacks and was not applied (crossplay-ps3.md 11.4):
 // true once per refusal, with the PS3's index. The session code leaves the match with "map not on PC".
 bool ps3_load_level_refused(int32_t &index);
