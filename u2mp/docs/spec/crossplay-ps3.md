@@ -179,7 +179,7 @@ accepts in Invites. PC log: `online: invite from <ps3>: party room <id>`, `onlin
 Both list each other for 2 minutes; no `Couldn't talk to the party host`. Also note `online: world list of server ...`
 and any `online: message from <ps3> (type T, N bytes: ...)`.
 
-## 9. Game link to a PS3: packet form and topology (PLAN layers 3 and 4)
+## 9. Game link to a PS3: packet form and topology
 
 Every PS3 member of our party or match room gets a game connection record of its own on this PC (host, plain member,
 member of a PS3-led party alike), and that record speaks the PS3 packet form. PC <-> PC is unchanged: PC records keep
@@ -254,7 +254,7 @@ which has no game record here ...`, `ps3 link: peer N: record key K is taken by 
 
 ### 9.3 What is left to the next layers
 
-- **Identity (PLAN layer 6): done in section 10.2.** The record key is now 0x1000 + the session's number for the PS3
+- **Identity: done in section 10.2.** The record key is now 0x1000 + the session's number for the PS3
   member, and its tracker carries the same key and the room member id as net id.
 - Session messages as type 46 (layer 5) and the custom game join handshake: done in section 10. Event layouts
   (layer 8): section 12. Match start, maps and content (layer 7): section 11.
@@ -272,7 +272,7 @@ refusal line for the PS3 except at most one "dropped" right after a (re)join. On
 no `[udpp2p] : recv from` line for the PC's address, and the PS3 stays in the party past 20 s. Note the sizes the trace
 shows for the PS3's kind-0 packets (Q2: they should not be multiples of 4 in general).
 
-## 10. Session messages, identity and handshake (PLAN layers 5 and 6)
+## 10. Session messages, identity and handshake
 
 A PC/PS3 custom game now goes from "in one party" to "LoadLevel received, ReadyToStart sent by everyone". PC <-> PC is
 unchanged: every step below needs a PS3 member. Without one, the session's numbers stay the game's net ids and keys,
@@ -494,7 +494,7 @@ Refusals and give-ups:
 - Receive: a type 46 the PS3 sends in that window is filed under the placeholder key; it is taken and handled under
   the member's key once known (10.1). Before the fix it stayed in the mailbox for the game's own readers.
 
-## 11. Match start, maps and content (PLAN layer 7)
+## 11. Match start, maps and content
 
 What a custom game with a PS3 player starts with: which game an index names, who may start which game, what a PC
 publishes about its content, and what a PC does with a PS3 host's game it lacks. PC <-> PC is unchanged: every rule
@@ -604,7 +604,7 @@ with today's data). Matchmaking with a PS3 is not carried (section 10.7).
 - Without a PS3 the PC does not check the record's content bits (as before): a PC host can still start a co-op arena
   game with a PC member that lacks the content those bits name.
 
-## 12. Events and animation (PLAN layer 8)
+## 12. Events and animation
 
 The event layer is `crossplay-ps3-events.md`: the net event types whose PS3 form differs (2, 7, 8, 9, 12, 16, 17, 18,
 24, 25, 43, 45, 64), the animation groups and the CharacterMove animation blob, with its own log lines. How it fits
