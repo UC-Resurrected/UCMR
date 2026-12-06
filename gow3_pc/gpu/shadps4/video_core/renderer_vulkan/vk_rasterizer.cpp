@@ -1295,36 +1295,6 @@ bool IsKnownFormat(AmdGpu::DataFormat data_fmt, AmdGpu::NumberFormat num_fmt) {
     const u32 d = static_cast<u32>(data_fmt), n = static_cast<u32>(num_fmt);
     return d < 256 && n < 256 && tables.first[d] && tables.second[n];
 }
-
-/// DisplaySpaceBlend (vk_pipeline_cache.cpp): the UNORM format that holds the same bytes as an
-/// sRGB one, so a view in it reads the stored values without the sRGB decoding; other formats
-/// are returned as they are.
-vk::Format UndecodedFormat(vk::Format format) {
-    switch (format) {
-    case vk::Format::eR8G8B8A8Srgb:
-        return vk::Format::eR8G8B8A8Unorm;
-    case vk::Format::eB8G8R8A8Srgb:
-        return vk::Format::eB8G8R8A8Unorm;
-    case vk::Format::eA8B8G8R8SrgbPack32:
-        return vk::Format::eA8B8G8R8UnormPack32;
-    case vk::Format::eR8Srgb:
-        return vk::Format::eR8Unorm;
-    case vk::Format::eR8G8Srgb:
-        return vk::Format::eR8G8Unorm;
-    case vk::Format::eBc1RgbSrgbBlock:
-        return vk::Format::eBc1RgbUnormBlock;
-    case vk::Format::eBc1RgbaSrgbBlock:
-        return vk::Format::eBc1RgbaUnormBlock;
-    case vk::Format::eBc2SrgbBlock:
-        return vk::Format::eBc2UnormBlock;
-    case vk::Format::eBc3SrgbBlock:
-        return vk::Format::eBc3UnormBlock;
-    case vk::Format::eBc7SrgbBlock:
-        return vk::Format::eBc7UnormBlock;
-    default:
-        return format;
-    }
-}
 } // namespace
 
 bool Rasterizer::FilterDraw() {
@@ -1454,9 +1424,9 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
         }
         const auto& hint = CbExtent(cb);
         const u32 tag = 1;
-        // gow3 6 Dec 2026 (DisplaySpaceBlend, vk_pipeline_cache.cpp): the key names another
-        // number format than the registers for a net-game HUD draw; the target is viewed in
-        // that format (the image itself is found as the registers describe it).
+        // gow3: the pipeline key may name another number format than the registers (the
+        // net-game HUD writes the sRGB display buffer through its UNORM format:
+        // DisplaySpaceBlend in vk_pipeline_cache.cpp). The view follows the key.
         const AmdGpu::NumberFormat number_format = key.color_buffers[cb].num_format;
         const auto found = FindTargetMemoized(
             desc, last_targets[cb],
@@ -4594,16 +4564,6 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
             std::printf("Upscaler: scene texture LOD bias %.2f\n", sampler_lod_bias);
         }
     }
-    // gow3 6 Dec 2026 (DisplaySpaceBlend, vk_pipeline_cache.cpp): the pipeline's key writes the
-    // sRGB display buffer through its UNORM format; this draw's sRGB textures are read undecoded.
-    display_space_draw = false;
-    if (!pipeline->IsCompute()) {
-        const auto& draw_key = static_cast<const GraphicsPipeline*>(pipeline)->GetGraphicsKey();
-        const auto& display = Regs().color_buffers[0];
-        display_space_draw = (draw_key.mrt_mask & 1) && display &&
-                             display.GetNumberFmt() == AmdGpu::NumberFormat::Srgb &&
-                             draw_key.color_buffers[0].num_format == AmdGpu::NumberFormat::Unorm;
-    }
 
     bool uses_dma = false;
     const Shader::Info* dma_stage = nullptr;
@@ -6448,34 +6408,8 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             bound_images.emplace_back(image_id);
 
             auto& image = texture_cache.GetImage(image_id);
-            // gow3 6 Dec 2026 (DisplaySpaceBlend): an sRGB texture of a net-game HUD draw is read
-            // through the UNORM format of the same bytes, so its values reach the blend as stored.
-            std::optional<VideoCore::TextureCache::ImageDesc> undecoded;
-            if (display_space_draw && !is_storage) {
-                const vk::Format plain = UndecodedFormat(desc.view_info.format);
-                if (plain != desc.view_info.format) {
-                    undecoded.emplace(desc).view_info.format = plain;
-                    memo_entry = nullptr; // the memo holds the decoded view
-                } else if (True(image.flags & VideoCore::ImageFlagBits::GpuModified) &&
-                           !image.info.props.is_block && !image.info.props.is_depth) {
-                    // A linear picture the GPU made, blended into the display buffer as it is:
-                    // named once per shader, it would show darker than on PS4.
-                    static std::mutex mutex;
-                    static std::vector<u64> named;
-                    std::scoped_lock lock{mutex};
-                    if (named.size() < 8 &&
-                        std::find(named.begin(), named.end(), stage.pgm_hash) == named.end()) {
-                        named.push_back(stage.pgm_hash);
-                        std::printf("Display-space HUD: shader %016llx reads a linear %s the GPU made\n",
-                                    static_cast<unsigned long long>(stage.pgm_hash),
-                                    vk::to_string(image.info.pixel_format).c_str());
-                        std::fflush(stdout);
-                    }
-                }
-            }
             auto& image_view = texture_cache.FindTexture(
-                image_id, undecoded ? *undecoded : desc,
-                memo_entry ? &memo_entry->view_memo : nullptr, !on_helper);
+                image_id, desc, memo_entry ? &memo_entry->view_memo : nullptr, !on_helper);
             const auto binding = image.binding;
             // gow3 25 Nov 2026 (GOW3_TRACE_PS, The Temple's water): the image each binding of a
             // traced shader resolved to. No GpuModified flag: the GPU never wrote this image since
@@ -6502,7 +6436,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             // gow3: a proxied scene image sampled with normalized coordinates reads the proxy:
             // no resample to the native size (the native image is not touched).
             if (binding_proxy_ok[binding_index] && !is_storage && !binding.force_general &&
-                !binding.is_target && !undecoded &&
+                !binding.is_target &&
                 !(upscaler->Enabled() && upscaler->RedirectsSampled(image_id))) {
                 if (const auto proxy = scene_targets->SampleProxy(image, desc.view_info)) {
                     image.usage.texture = 1u;
@@ -6686,9 +6620,6 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
     }
     u64 key = XXH3_64bits_withSeed(prepared->image_hashes, count * sizeof(u64),
                                    reinterpret_cast<u64>(&stage));
-    if (display_space_draw) {
-        key = ~key; // DisplaySpaceBlend: the same textures resolve to their undecoded views
-    }
     key |= 1; // 0 marks an empty slot
     auto& set = texture_sets[key % texture_sets.size()];
     slot = &set;
