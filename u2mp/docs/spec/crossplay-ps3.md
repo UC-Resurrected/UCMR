@@ -42,8 +42,8 @@ other without the link to play in them, and some of them change how PCs find eac
 | R4 | 0x50 region, 0x51 tier | region (country << 16) \| language, EQ in the criteria rows that ask; tier 1..4 (`0x4c54b0`), searched GE tier - pass and LE tier | region 0x4E; tier = our rank | PS3 formulas. A PC rank above 4 in 0x51 hides every PC matchmaking room from PS3 searches: a blocker for matchmaking once the link exists |
 | R5 | Party room flags | hidden and closed from NetInit (`0x448ed4`) | open and listed | PS3 form, with R2. Note: the presence block +0x07 is this hidden flag; if PS3 parties are always hidden, PS3 never offers Join Party from presence, only through 0x10b / 0x10c (open question Q5) |
 | R6 | Member data 0x59 (48 bytes, `0x4af240`) | +0 u64 party room **big-endian**, +8 rank, +9 team, +10..17 clan tag, +19 map packs, +20..35 skill words, +36..43 address words | +0 little-endian, the rest 0 | PS3 byte order and fields; old PCs read +0 little-endian, so switch together with the link work (a mixed PC party would lose its follow data) |
-| R7 | Join handshake | link to the owner first, NetEventMessage 0x100 reserve, wait up to 10 s for 0x101, then JoinRoom (`PORT-MATCHMAKING.md` 3.2) | JoinRoom first, then our hello / Info / kReserve | needs the PS3 peer link (L1) and the type 46 codes (L4) |
-| R8 | Party follow | NetEventMessage mailboxes over the game link: 0x102 / 0x113 {owner id, count, u64 room}, 0x10d {u8}, 0x10e {u8}, 0x107 / 0x114, 0x103 {u64}; member data +0 | session messages kOpFollowRoom {u64 LE, kind}, kOpPartyIn, kOpJoinResult | type 46 codes in PS3 form (L4) |
+| R7 | Join handshake | link to the owner first, NetEventMessage 0x100 reserve, wait up to 10 s for 0x101, then JoinRoom (`PORT-MATCHMAKING.md` 3.2) | JoinRoom first, then our hello / Info / kReserve | **Partly (section 10):** a PC host answers a PS3's 0x100 with 0x101. A PC joining a PS3-hosted game from the list / an invite (0x100 from the PC) is still refused. |
+| R8 | Party follow | NetEventMessage mailboxes over the game link: 0x102 / 0x113 {owner id, count, u64 room}, 0x10d {u8}, 0x10e {u8}, 0x107 / 0x114, 0x103 {u64}; member data +0 | session messages kOpFollowRoom {u64 LE, kind}, kOpPartyIn, kOpJoinResult | **Custom games done (section 10):** 0x102, 0x10d, 0x10e, 0x114, 0x103 both ways. Matchmaking follow (0x113 / 0x107) not carried. |
 | R9 | Signaling | rooms with signaling NONE, own NP signaling by NpId | Matching2 mesh signaling | check in a capture whether the online program's signaling reaches RPCS3 (T3) |
 | R10 | Playlist index (0x4C bits 20..) | position in the PS3 playlist table (`0x491a04`) | PS3 order 0..8 since PR #58 (Gold Rush 9, Survival 10 PC only) | only Deathmatch (key 0x19004e) checked live; check the others in T6 |
 
@@ -51,16 +51,16 @@ Equal already: custom game key (0x0009004e), slot counts (party 10, custom 10 or
 playlist's), 0x53 state, 0x55 (8 bytes), 0x58 name ("%s.%lld"), owner succession, no room password, no room
 messages. 0x52 (kind) is PC only and harmless.
 
-## 3. Game link: gaps (L1, L2, L3, L5 applied in section 9)
+## 3. Game link: gaps (L1, L2, L3, L5 applied in section 9; L4, L6 in section 10)
 
 | # | Item | PS3 | PC | Fix |
 |---|---|---|---|---|
 | L1 | Datagram | the bit stream itself on vport 1: u8 kind (0 data, 2/3 clock request / answer, 4/5 ping / pong), kind 0: has-messages bit, seq 11, ack 10, ack bits 32, messages with relay blocks (`TRANSPORT-INTERFACE.md` 2) | `net.h` transport: 15-byte little-endian header, message frames {channel, reliable id, len}, the game packet inside channel tag 0 | a per-peer "PS3 form" in `net.cpp` / `gamenet.cpp`: send the bare bit stream, no U2MP header or frames; answer kinds 2..5 |
 | L2 | Word order | big-endian 32-bit words, ceil(bits / 8) bytes (Q2, settled: section 9) | native little-endian words, whole words only, other sizes dropped (`gamenet.cpp` 177 / 188) | reverse every word for PS3 peers, pad received datagrams to whole words (U3: B1) |
 | L3 | Topology | mesh: every member sends to every member it can reach, else through the owner with a relay list | star: clients talk only to the host (`net.cpp` accepts only the host's address) | accept PS3 packets from non-host peers, or confirm a PS3 relays through the host |
-| L4 | Session messages | NetEventMessage (type 46) codes 0x100 reserve, 0x101 reserved, 0x103, 0x105 host leaving, 0x10d, 0x10e, 0x110 mode, 0x117, 0x118..0x11a party up | our own session messages; the PC only injects mailbox entries locally | send and accept the type 46 codes for PS3 peers |
+| L4 | Session messages | NetEventMessage (type 46) codes 0x100 reserve, 0x101 reserved, 0x103, 0x105 host leaving, 0x10d, 0x10e, 0x110 mode, 0x117, 0x118..0x11a party up | our own session messages; the PC only injects mailbox entries locally | **Done for custom games (section 10):** sent on the PS3's record, taken from the mailbox by its key. Not carried: 0x107, 0x108, 0x113, 0x118..0x11a (matchmaking, party merge). |
 | L5 | Clock | packet kinds 2 / 3 | session kClock / kClockSync | kinds 2 / 3 for PS3 peers |
-| L6 | Net ids, trackers | net ids from the room (12-bit in events) | host slot + 1; trackers get the fake NpId "lan-player-%u" and preset ready flags (`session.cpp` 321..331) | PS3 ids and real NpIds; wait for the PS3's real ConnectionDone / ReadyToStart |
+| L6 | Net ids, trackers | net ids from the room (12-bit in events) | host slot + 1; trackers get the fake NpId "lan-player-%u" and preset ready flags (`session.cpp` 321..331) | **Done (section 10.2):** with a PS3 in the custom game room, room member ids and real NpIds; PS3 trackers start not connected and the host waits for ConnectionDone and PlayerInfo. |
 
 ## 4. Events and gameplay: gaps, not checked
 
@@ -82,7 +82,8 @@ messages. 0x52 (kind) is PC only and harmless.
 ## 5. Open questions (need an RPCS3 capture or more EBOOT reading)
 
 Q1 the world a PS3 uses under RPCN; Q2 (length settled: ceil(bits / 8), section 9) the RPCS3 6-byte header byte order;
-Q3 the payloads of 0x100 / 0x101 and the other type 46 codes; Q4 the NP message main type and body of 0x10b / 0x10c;
+Q3 (settled by the maintainer spec SPEC-session; implemented in section 10) the payloads of 0x100 / 0x101 and the
+other type 46 codes; Q4 the NP message main type and body of 0x10b / 0x10c;
 Q5 whether PS3 party rooms are always hidden (then presence Join Party never shows on PS3); Q6 the tier source
 (NetPlayerData +224 on PS3) and the region value under RPCS3; Q7 every event layout in section 4; Q8 the
 `*net-games*` order of PS3 net-patch9 vs PS4.
@@ -148,8 +149,9 @@ party menu).
   come up within 20 s; an owner taken for a PS3 by silence alone must also send a PS3 packet by then (else it was a PC
   that turned us away: the join ends as before). Owner leaves: the next owner is followed (a PS3 again, or the PC
   path); this PC as the new owner hosts the party. Owner link down 5 s: "Couldn't talk to the party host", as for PCs.
-- Custom game or matchmaking room of a PS3: refused at once ("Games hosted by PS3 players cannot be joined yet.");
-  the 0x100 / 0x101 join handshake needs the game link (L1..L4).
+- Custom game or matchmaking room of a PS3 joined from the list, an invite or a friend: refused at once, logged as
+  `ps3 session: refused: ...`. Since section 10 a PS3-hosted custom game IS reached by following the PS3 party leader
+  (shape b); the refusal text says so.
 - R2: an invite with the PS3 party key (version | 0x100000) is accepted. Not applied to PC rooms: that key equals the
   matchmaking key of playlist index 1 (Deathmatch, 0x0019004e), so a PS3 party room must be hidden (R5), and a hidden
   PC party would drop out of the PC join list (PC <-> PC change; owner decision).
@@ -240,11 +242,10 @@ which has no game record here ...`, `ps3 link: peer N: record key K is taken by 
 
 ### 9.3 What is left to the next layers
 
-- **Identity (PLAN layer 6).** The record key is the net id the session gives the member today (host: its held slot;
-  member: the host's kIds; PS3-led party: the room order). The PS3 uses its own net ids (room member ids, Q11) in
-  relay lists and events; `gamenet::set_ps3_key(peer, key)` is the hook to key the record to the tracker that belongs
-  to the PS3's net id. The relay of R14 works once trackers carry the PS3's net ids and their keys match.
-- Session messages as type 46 (layer 5), the join handshake, event layouts (layer 8).
+- **Identity (PLAN layer 6): done in section 10.2.** The record key is now 0x1000 + the session's number for the PS3
+  member, and its tracker carries the same key and the room member id as net id.
+- Session messages as type 46 (layer 5) and the custom game join handshake: done in section 10. Event layouts
+  (layer 8): not here.
 - Not done (no PS4 offset known): writing the latency into the PS4 record (PS3 +0x170), clearing the trackers' word
   after a clock sync (PS3 tracker +0x22c), and a PC host setting its net clock to 0 at the match setup (PS3 F7: the host
   does; a PC host keeps its clock, as between PCs).
@@ -257,3 +258,184 @@ packet from the PS3 accepted, a first pong with a latency in the tens of ms, and
 refusal line for the PS3 except at most one "dropped" right after a (re)join. On RPCS3 (log level `sys_net` Notice):
 no `[udpp2p] : recv from` line for the PC's address, and the PS3 stays in the party past 20 s. Note the sizes the trace
 shows for the PS3's kind-0 packets (Q2: they should not be multiples of 4 in general).
+
+## 10. Session messages, identity and handshake (PLAN layers 5 and 6)
+
+A PC/PS3 custom game now goes from "in one party" to "LoadLevel received, ReadyToStart sent by everyone". PC <-> PC is
+unchanged: every step below needs a PS3 member. Without one, the session's numbers stay the game's net ids and keys,
+nothing is sent as type 46, no mailbox entry is taken, and EstablishConnection is never held.
+Code:
+- `ps3_session.h`: the game-free rules (payload encoders and decoders, options, net game index, identity, the 0x10d
+  tally, the host handshake, the R10 / R11 tables). Tests: `tests/test_u2mp_ps3_session.cpp`, 124 checks against the
+  spec vectors.
+- `gamenet.cpp`: `send_ps3_message`, and connection +0x160 = record key on PS3 records.
+- `online.cpp`: `match_room_view`, `send_ps3`, `join_ps3_match`, `drop_ps3_peer`, the 0x10d wait in `room_state`.
+- `session.cpp`: identity, the mailbox reader, the messages, the EstablishConnection hold.
+
+### 10.1 Messages (R1, R10, R11)
+
+- **Send.** A message to a PS3 is the game's own NetEventMessage (type 46: code, size, payload bytes), queued reliable
+  on that PS3's record only, with no relay list. The payload is big-endian, built field by field by `ps3_session.h`,
+  at most 0x1fb bytes. It is allocated on the Network heap, so the event's own destructor frees it.
+- **Receive.** The game unpacks a PS3's type 46 as usual. Its Apply files it in the mailbox under the record's
+  connection +0x160, which is the record key (0x1000 + the session's number). Every frame, `ps3_mailbox_frame` takes
+  each entry with a key between 0x1001 and 0x1fff (`0x660e70`) and acts on it:
+
+| code | PC action |
+|---|---|
+| 0x100 reserve | host: the slot manager reserves the NpIds for its room (`reserve_party`), answers 0x101 {granted, room} |
+| 0x102 follow | member of a PS3-led party, from the leader only: answers 0x10d {link to the room owner up}; on 1 sets up the match session as `on_follow` does, JOINING, NET_SM 12 |
+| 0x10e party in | that member: {1} JoinRoom into the room of the 0x102, then mailbox 0x10e {1} for JOINING; {0} back (as `online_party_in(false)`) |
+| 0x10d link result | leader: its tally (F23); one 0 takes the party back (`abort_custom_lobby`) |
+| 0x103 / 0x117 | member, room equal to ours: posted again with netInfo +0x60 (0x117 also sets "leave with the leader") |
+| 0x104 lobby | member, from the leader only: mode (posted as 0x110 if it differs); net game mapped (identity for 0..283; no PC record: logged, nothing applied) and SetNetGame with the options converted field by field |
+| 0x105 results done | host, room equal: logged |
+| 0x106 PlayerInfo request | our PlayerInfo (`0x6144b0`) at once, if a match session exists |
+| 0x110 mode | member, from the leader: posted little-endian for PAGE_LOBBY |
+| 0x114 starting | member, from the leader: the "Starting in" popup (`frontend6::member_starting`) |
+| 0x101, 0x107, 0x108, 0x113, 0x118..0x11a, others | logged and dropped (not carried) |
+
+- **Sent by a PC.**
+  - Host:
+    - 0x110 mode to each PS3 member, on a change and once to a newcomer.
+    - 0x104 lobby state in mode 2 at NET_SM 16 / 18, on a change. Fields: mode, net game, profile word 0, the page on
+      top, NET_SM, and the options from ngm +0x21b4.
+    - 0x114 together with kStartingMessage.
+    - 0x102 {our NpId, room} at "Start Match goes on" (mode 2).
+    - 0x10e together with kOpPartyIn.
+    - 0x106 and StartConnection in the handshake (10.3).
+    - 0x117 {room} when the leader leaves its custom game voluntarily.
+    - 0x101 in answer to 0x100.
+  - Member: 0x10d to a PS3 leader's 0x102. With a PS3 host, 0x105 {our net id, 0, room} at Leave::Enter.
+
+### 10.2 Identity (R6)
+
+- While a PS3 other than us is in our custom game room, the game's net ids are the room's member ids (12 bits) for
+  everyone, ourselves included. That covers trackers (+0x120), the match session's member records (+0x10) and own /
+  host ids (+0xb00 / +0xb04), and so every event. Every PC computes the same ids from the room, so no message is
+  needed (open point O1: assumed equal on PS3 and PC).
+- Keys stay the session's numbers. A PS3 member's key is 0x1000 + its number: on its tracker (+0x23c), its record
+  (+0 and +0x34) and the match session record (+0x18). The game's relay through the host therefore finds the PS3's
+  record, and a PS3's mailbox sender is never taken for a PC's.
+- Trackers then carry the real NpIds. A PS3 tracker starts not connected (+0x275 = 0), without PlayerInfo (+0x148 = 0)
+  and unable to talk to all (+0x27c = 0).
+- A player the room does not list gets no tracker. A PS3 that is not in our custom game room gets none either.
+- When to rewrite:
+  - When the room or its PS3 set changes and no match runs (NET_SM up to 18), trackers and the match session are
+    rewritten (found by key or local pointer, then by id). Trackers of nobody in the room are cleared.
+  - During a match, ids never move: newcomers are added, leavers keep theirs.
+  - The match session's ids are written again whenever other code put the session's numbers back.
+- The party UI and kick, mute and promote use the same game ids. A PS3 member's kick drops its record and party row
+  (there is no room kick for us; `drop_ps3_peer`, logged).
+
+### 10.3 Handshake (R7, R8)
+
+- Host, EstablishConnection with PS3 members in the room: the state's update is held (LoadLevel waits) while
+  `HostHandshake` runs:
+  - On entry, 0x106 goes to each PS3 member, again every 10 s while its PlayerInfo is missing.
+  - An empty StartConnection (type 0) goes to one PS3 at a time whose record is up, through SendNetEvent with that
+    tracker's bit. It is repeated every 10 s until its ConnectionDone (gameplay2.cpp) sets +0x275.
+  - Done when every PS3 that counts is connected and its PlayerInfo set +0x148. The state then goes on.
+  - Give-up: a PS3 not done 30 s after it appeared, or never in the room 25 s after the start, is dropped (record,
+    party row, `player_left`) and logged, so the PCs' match can start.
+- Member of a PS3 host: StartConnection is answered by gameplay2.cpp (ConnectionDone to the host's net id, which is now
+  its room member id), and 0x106 at once.
+
+### 10.4 The three shapes
+
+- **(a) PC leads and hosts, PS3 members.**
+  1. The PS3s get 0x110 {2}, then 0x114, then 0x102.
+  2. They join the room and answer 0x10d {1}.
+  3. `room_state` waits for every PC in the room and every 0x10d. Then 0x53 = 1, kOpPartyIn and 0x10e {1}.
+  4. Lobby: 0x104 on changes.
+  5. Start in the lobby: the handshake (10.3), then LoadLevel and ReadyToStart with room ids.
+- **(b) PS3 leads and hosts, PC members (transport closed, section 8).**
+  1. 0x110 and 0x104 set our lobby, and 0x114 shows the popup.
+  2. 0x102: we answer 0x10d {1}, JOINING. Then 0x10e {1}: JoinRoom.
+  3. Once in the room, mailbox 0x10e {1}: JOINING 12 -> 14 -> 17, the wait page.
+  4. The PS3 host's StartConnection and 0x106 are answered; its LoadLevel loads the map.
+  5. PC <-> PC traffic has no record and goes through the PS3 host's relay.
+- **(c) Mixed, more PCs.** As (a) for the PS3s. The PCs follow over kFollow / kOpPartyIn as before. Every PC uses the
+  room ids once a PS3 is in the room.
+- **Leaving and match end (R12).**
+  - The PC leader leaving its custom game sends 0x117 to the PS3s (kLeaderLeave to the PCs).
+  - A PC client of a PS3 host sends 0x105 at Leave::Enter.
+  - A PS3's 0x117 / 0x103 for our room make us leave as a PC's do.
+  - Shape b: if the PS3 host disappears from the room during the match: `ps3 session: HOST <ps3> LEFT`,
+    `player_left`, netInfo +0x1c = 1 (the game's error path).
+
+### 10.5 Log lines (boot.log), in order
+
+(a), on the PC host:
+1. `ps3 session: 0x110 sent to <ps3> (4 bytes)`.
+2. `ps3 session: 0x114 sent to <ps3> (0 bytes)`, if the popup is on.
+3. `online: Start Match goes on (match room R)`, then `ps3 session: Start Match: N PS3 member(s) follow into room R
+   (0x102)` and `ps3 session: 0x102 sent to <ps3> (48 bytes)`. The first send also logs
+   `ps3 session: first message 0x... to peer P queued on record K (... event references 1 -> 2)`.
+4. `ps3 session: a PS3 is in the custom game room R: the game's net ids are the room's member ids (R6)`,
+   `ps3 session: match session: our net id A, host net id A`, then
+   `player <name>: net id I (room member id), key K, slot S ... (PS3: not connected yet)`.
+5. `ps3 session: 0x10d {1} from <ps3>: it reached the room`.
+6. `online: custom game room R: the whole party is in`, then `ps3 session: 0x10e sent to <ps3> (1 bytes)`.
+7. `ps3 session: 0x104 sent to <ps3> (40 bytes)` (on lobby changes).
+8. `ps3 session: EstablishConnection: handshake with N PS3 member(s); LoadLevel waits for it (R8)`, then
+   `ps3 session: 0x106 sent to <ps3> (16 bytes)` and `ps3 session: StartConnection to <ps3> (net id I, tracker T)`.
+9. `************** Connection established for <name> (net id I) ...`, then
+   `ps3 session: handshake done: every PS3 member is connected and sent its PlayerInfo; LoadLevel goes on`.
+
+(b), on the PC member:
+1. `ps3 session: 0x110 {2} from the PS3 leader: posted for the lobby`, `ps3 session: 0x104: the leader's net game G
+   applied (...)` (or `... has no PC record (map not on PC): not applied`), `ps3 session: 0x114 from the PS3 leader:
+   the starting popup`.
+2. `ps3 session: 0x102 from the PS3 leader <ps3>: room R, owner <ps3>: answering 0x10d {1}`, then
+   `ps3 session: 0x10d sent to <ps3> (1 bytes)` and `ps3 session: JOINING (NET_SM 12): waiting for the PS3 leader's
+   0x10e`.
+3. `ps3 session: 0x10e {1} from the PS3 leader: joining its room R`, then `ps3 session: joining the PS3 leader's match
+   room R (0x10e {1}): request Q`.
+4. `ps3 session: in the PS3 leader's room R: JOINING goes on (0x10e {1})`, then `party: JOINING gets 0x10e {1}`.
+5. `ps3 session: a PS3 is in the custom game room R: ...`, then `ps3 session: match session: our net id A, host net id
+   H`.
+6. `************** Asked to start Connection`, then `************** Connections done sending to host H`.
+7. `ps3 session: 0x106 from <ps3>: our PlayerInfo sent`.
+
+Refusals and give-ups:
+- `ps3 session: 0x... from ... ignored: <why>`.
+- `ps3 session: refused: the custom room ... is hosted by a PS3 ...` (list / invite join).
+- `ps3 session: <ps3> did not finish the handshake in time ...: dropped`, then
+  `ps3 session: dropping PS3 peer <ps3> (...): game record and party row removed, no room kick`.
+- `ps3 session: no 0x10e from the PS3 leader in 25 s: JOINING gives up`.
+
+### 10.6 What the owner checks
+
+1. T7 / T8 still pass, and a PC-only custom game shows none of the lines above.
+2. Shape a (PC host, RPCS3 member, custom game):
+   - The PS3 follows into the lobby.
+   - The PC log has lines 1-9 of (a) in that order.
+   - The map loads on both. On RPCS3 the PC appears in the lobby and the match.
+3. Shape b (RPCS3 leads, PC member):
+   - The PC shows JOINING, then the wait page, then the PS3's map.
+   - The PC log has lines 1-7 of (b).
+   - Compare the room member ids the PC logs with the ids RPCS3 uses (open point O1).
+4. Shape c (two PCs, one RPCS3):
+   - Both PCs log the same `net id I (room member id)` for every player.
+5. Note any `ignored` line and any refusal.
+
+### 10.7 Not done, assumptions
+
+- Not carried:
+  - Matchmaking with a PS3 (0x113, 0x107, 0x108, the 0x100 a PC would send to a PS3 host).
+  - Party merge (0x118..0x11a).
+  - Joining a PS3-hosted game from the list, an invite or a friend: refused, with its own log line.
+- The host does not wait for 0x105 (PS3 tracker +0x235 has no known PS4 offset); it logs it, and its results timer
+  ends the results as before.
+- SPEC-link F7 (a host sets its net clock to 0 at the match setup) stays not done. With PCs and PS3s in one match the
+  PC clients already follow our clock, and a jump at the match setup on the host alone would move every PC client's
+  correction. A PS3 client samples our clock (kind 2) anyway.
+- Voice: speaker keys stay the session's numbers. With a PS3 in the room, the mute list and the talking icons may not
+  match the game ids (no PS3 voice is carried yet).
+- Assumptions:
+  - Connection +0x160 is the mailbox sender field for type 46 (SESSION-INTERFACE 1.5); the Apply gets M
+    (gameplay2.cpp).
+  - SetNetGame's third argument is the 20-byte override block (ngm +0x21b4 layout).
+  - `0x6144b0` may be called without arguments (the wait page does).
+  - The profile word is sent as 0. NpId bytes after the 16-character online id are zeros.

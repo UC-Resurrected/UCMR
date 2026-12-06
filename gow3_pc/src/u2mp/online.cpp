@@ -370,6 +370,7 @@ bool start_hidden = false;      // the leader pressed Start Match: the party roo
 // A party room whose owner is a PS3 (crossplay-ps3.md, stretch 1b): no transport to it, the party is listed from the
 // room. The owner's NpId while we are in such a party ("" otherwise).
 std::string ps3_owner;
+uint64_t ps3_follow_room = 0;   // shape b: the PS3 leader's match room we are joining after its 0x10e {1}
 double ps3_owner_since = 0;     // when we entered it: the owner's link has kJoinTimeout to come up
 bool ps3_owner_up = false;      // the owner's link was up since then
 uint64_t ps3_roster_sig = 0;    // the member set last given to session::ps3_party_roster
@@ -1660,13 +1661,18 @@ void enter_ps3_party(const Room &r, const char *why) {
     ps3_party_list();
 }
 
-// A custom game or matchmaking room of a PS3: its join handshake (0x100 / 0x101 over the game link) does not exist on
-// the PC yet, so the join ends at once instead of waiting for a Welcome that never comes.
+// A custom game or matchmaking room of a PS3 joined from the list, an invite or a friend: that join's handshake (the
+// 0x100 reservation and the PS3 room join as a guest) is not carried on the PC, so the join ends at once instead of
+// waiting for a Welcome that never comes. A PS3-hosted custom game IS reached by following the PS3 party leader
+// (crossplay-ps3.md section 10, shape b: 0x102 / 0x10e).
 void refuse_ps3_room(const Room &r, uint32_t kind) {
     const Member *o = r.member(r.owner_id);
-    log("online: the %s room %llx is hosted by a PS3 (%s): joining it is not possible yet", kind_name(kind),
-        (unsigned long long)r.id, o ? o->npid.c_str() : "?");
-    notice("Games hosted by PS3 players cannot be joined yet.");
+    log("ps3 session: refused: the %s room %llx is hosted by a PS3 (%s): joining it from the list, an invite or a friend "
+        "is not carried; only following a PS3 party leader into its custom game works",
+        kind_name(kind), (unsigned long long)r.id, o ? o->npid.c_str() : "?");
+    notice(kind == kKindCustom ? "This custom game is hosted by a PS3 player. Join that player's party and let the "
+                                 "party leader start the game."
+                               : "Matchmaking games hosted by PS3 players cannot be joined yet.");
     waiting_room = r.id;
     owner_not_reached("the room owner is a PS3");
 }
@@ -1779,8 +1785,10 @@ void ps3_records_tick() {
             }
             continue;
         }
+        // The key of its tracker (crossplay-ps3.md 10.2): 0x1000 + the session's number for it.
         const uint32_t net_id = session::net_id_of(p.npid);
-        const uint32_t key = net_id ? net_id : kPs3Unkeyed + handle;
+        const uint32_t session_key = session::ps3_key_of(p.npid);
+        const uint32_t key = session_key ? session_key : kPs3Unkeyed + handle;
         if (!gamenet::ps3_attached(handle)) {
             if (gamenet::attach_ps3(handle, key) >= 0)
                 log("online: PS3 peer %s is gamenet peer %u (net id %u%s)", p.npid.c_str(), handle, net_id,
@@ -1802,6 +1810,7 @@ bool party_in_match_room() {
 
 void send_party_in(bool ok) {
     session::send_message(-1, {session::kOnlineMessage, kOpPartyIn, uint8_t(ok ? 1 : 0)});
+    session::ps3_send_party_in(ok);   // the PS3 members: 0x10e (nothing without one)
 }
 
 void abort_custom_lobby(const char *why) {
@@ -2092,6 +2101,9 @@ void on_event(const U2oEvent &e) {
                 leave_room(match_room_, "could not follow the leader");
                 own_party("could not follow the leader");
                 back_to_multiplayer_page();
+            } else if (p.kind == Req::JoinMatchMember && ps3_follow_room && p.room == ps3_follow_room) {
+                ps3_follow_room = 0;
+                session::ps3_match_joined(false);
             } else if (p.kind == Req::JoinMatchMember) {
                 // PS3 0x10d {0}: "I did not reach the game host"; the leader takes the whole party back (abort)
                 log("online: could not join the leader's custom game room: telling the leader");
@@ -2106,7 +2118,12 @@ void on_event(const U2oEvent &e) {
             for (uint32_t i = 0; i < e.room->member_count && i < U2O_MAX_MEMBERS; ++i)
                 connect_member(e.room->members[i], e.room->my_id, match_room_.id);
             publish_blob(match_room_, true);
-            session::online_match_member_joined();
+            if (ps3_follow_room && ps3_follow_room == match_room_.id) {
+                ps3_follow_room = 0;
+                session::ps3_match_joined(true);
+            } else {
+                session::online_match_member_joined();
+            }
             break;
         }
         // RPCN does not refuse a CLOSED room (it checks only FULL): an invite or a stale list can lead into a
@@ -2505,7 +2522,14 @@ void room_state() {
             // PS3 0x465da0 state 16: a custom game room says "lobby" (0x53 = 1) only once every party member is in
             // it (states 3 / 10, 0x4c3b58); a member that cannot join takes the whole party back.
             const bool custom = match_room_.kind == kKindCustom;
-            if (custom && !party_in_match_room()) {
+            // The PS3 members answer the follow (0x102) with 0x10d (F23); one 0 takes the party back.
+            bool ps3_failed = false;
+            const bool ps3_done = !custom || session::ps3_links_done(ps3_failed);
+            if (custom && ps3_failed) {
+                abort_custom_lobby("a PS3 party member did not reach the room (0x10d {0})");
+                return;
+            }
+            if (custom && (!party_in_match_room() || !ps3_done)) {
                 const double t = now();
                 if (!party_wait_since) {
                     party_wait_since = t;
@@ -2830,7 +2854,7 @@ void on_message(uint8_t from, const uint8_t *data, size_t size) {
             abort_custom_lobby("a member's join was refused");
     } else if (data[0] == kOpTalkAll && size >= 2 && session::is_host()) {
         net::Address a;
-        const std::string npid = session::member_address(uint32_t(from) + 1, a) ? npid_at(a) : std::string();
+        const std::string npid = session::member_address(uint32_t(from) + 1, a, true) ? npid_at(a) : std::string();
         if (!npid.empty()) talk_all[npid] = data[1] != 0;
     } else if (data[0] == kOpOrder && size >= 2 && from == 0 && !session::is_host()) {
         match_order.assign(data + 2, data + std::min<size_t>(size, size_t(2) + data[1]));
@@ -3438,6 +3462,63 @@ std::string room_member_name(uint32_t net_id) {
 std::string npid_at(const net::Address &a) {
     const Peer *p = peer_at(a);
     return p ? p->npid : std::string();
+}
+
+// ---- PS3 session messages (crossplay-ps3.md section 10) ---------------------------------------------------------
+bool peer_is_ps3(const std::string &npid) {
+    const int i = npid.empty() || npid == my_npid ? -1 : peer_index(npid, false);
+    return i >= 0 && peers[size_t(i)].kind.ps3;
+}
+
+bool ps3_linked(const std::string &npid) {
+    const int i = npid.empty() ? -1 : peer_index(npid, false);
+    return i >= 0 && peers[size_t(i)].kind.ps3 && gamenet::ps3_attached(uint32_t(i + 1));
+}
+
+bool send_ps3(const std::string &npid, uint32_t code, const std::vector<uint8_t> &payload) {
+    const int i = npid.empty() ? -1 : peer_index(npid, false);
+    if (i < 0 || !peers[size_t(i)].kind.ps3) return false;
+    return gamenet::send_ps3_message(uint32_t(i + 1), code, payload.data(), payload.size());
+}
+
+MatchRoomView match_room_view() {
+    MatchRoomView v;
+    if (!started || !match_room_.id || match_room_.kind != kKindCustom) return v;
+    v.id = match_room_.id;
+    v.owned = match_room_.owned();
+    if (const Member *o = match_room_.member(match_room_.owner_id)) v.owner = o->npid;
+    for (const Member &m : match_room_.members) {
+        const bool ps3 = m.npid != my_npid && peer_is_ps3(m.npid);
+        v.members.push_back({m.id, m.npid, ps3});
+    }
+    return v;
+}
+
+bool join_ps3_match(uint64_t room) {
+    if (!started || !room) return false;
+    if (match_room_.id == room) {
+        log("ps3 session: the PS3 leader's match room %llx: already a member", (unsigned long long)room);
+        session::ps3_match_joined(true);
+        return true;
+    }
+    const auto blob = member_blob();
+    const uint64_t id = api.join_room(room, blob.data(), uint32_t(blob.size()), 0);
+    log("ps3 session: joining the PS3 leader's match room %llx (0x10e {1}): request %llu", (unsigned long long)room,
+        (unsigned long long)id);
+    if (!id) return false;
+    ps3_follow_room = room;
+    request(id, Pending{Req::JoinMatchMember, room, kKindCustom, false, "join (PS3 leader follow)"});
+    return true;
+}
+
+void drop_ps3_peer(const std::string &npid, const char *why) {
+    const int i = npid.empty() ? -1 : peer_index(npid, false);
+    if (i < 0) return;
+    // No room kick for us (I1's open item 3): its record and its party list row go; the room service keeps it.
+    log("ps3 session: dropping PS3 peer %s (%s): game record and party row removed, no room kick", npid.c_str(), why);
+    peers[size_t(i)].ps3_timed_out = true;   // no new record while it stays in our rooms with its link up
+    gamenet::detach_ps3(uint32_t(i + 1));
+    session::ps3_member_remove(npid, why);
 }
 
 // A datagram without the PC transport's magic (crossplay-ps3.md L1): logged per packet kind (the first ones with a

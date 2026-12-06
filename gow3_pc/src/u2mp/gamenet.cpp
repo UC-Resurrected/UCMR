@@ -35,6 +35,9 @@ constexpr uint64_t M_NEXT_SEQ = 0x08, M_RECV_SEQ = 0x0c, M_RECV_BITS = 0x14, M_A
 constexpr uint64_t M_LAST_SEND = 0xa4, M_LAST_RECV = 0xa8;
 constexpr uint64_t M_INFLIGHT_HEAD = 0x100, M_INFLIGHT_TAIL = 0x108;
 constexpr uint64_t M_RELIABLE_HEAD = 0x110, M_UNRELIABLE_HEAD = 0x120, M_HOOK = 0x150;
+// The sender id the message Apply (0x62dc50) files a type 46 under: "connection +0x160" (SESSION-INTERFACE 1.5); the
+// connection an Apply gets is M (gameplay2.cpp). Ours on PS3 records only: the record key.
+constexpr uint64_t M_SENDER = 0x160;
 // Packet record (ours, 0x18 bytes as the game's AllocPacketRecord): +0 seq, +8 next, +0x10 messages
 constexpr uint64_t R_SEQ = 0x00, R_NEXT = 0x08, R_MESSAGES = 0x10;
 
@@ -444,6 +447,8 @@ void ps3_receive_data(Ps3Peer &p, const uint8_t *data, size_t size, double link_
         p.unpacked = true;
         log("ps3 link: first message packet from peer %u unpacked, seq %u, %zu bytes", p.handle, t.seq, size);
     }
+    // A type 46 in this packet goes to the mailbox under the record key (crossplay-ps3.md 10.2).
+    field<uint32_t>(M, M_SENDER) = field<uint32_t>(record_address(p.peer.record), 0x00);
     ps3_form::Scope scope(true);
     fn.read(reinterpret_cast<void *>(M), &bs);
 }
@@ -558,6 +563,7 @@ int attach_ps3(uint32_t peer, uint32_t key) {
     slot->handle = peer;
     slot->peer = Peer{true, r, true, {}, false};
     slot->last_data = link_time();
+    field<uint32_t>(layer_of(r), M_SENDER) = key;
     log("ps3 link: peer %u: game record %d attached, key %u, direct (PS3 packet form)", peer, r, key);
     if (peer == ps3_host) {
         ps3_clock.restart();
@@ -581,12 +587,14 @@ void set_ps3_key(uint32_t peer, uint32_t key) {
     log("ps3 link: peer %u: record %d key %u -> %u", peer, p->peer.record, field<uint32_t>(rec, 0x00), key);
     field<uint32_t>(rec, 0x00) = key;
     field<int32_t>(rec, 0x34) = int32_t(key);
+    field<uint32_t>(layer_of(p->peer.record), M_SENDER) = key;
 }
 
 void detach_ps3(uint32_t peer) {
     Ps3Peer *p = ps3_find(peer);
     if (!p) return;
     log("ps3 link: peer %u: game record %d removed", peer, p->peer.record);
+    field<uint32_t>(layer_of(p->peer.record), M_SENDER) = 0;
     release_record(p->peer.record);
     *p = Ps3Peer{};
 }
@@ -666,6 +674,53 @@ void restart_ps3_clock_sync(const char *why) {
 int ps3_latency_ms(uint32_t peer) {
     const Ps3Peer *p = ps3_find(peer);
     return p ? int(p->latency) : -1;
+}
+
+// SPEC-session F3: one reliable NetEventMessage to one record, no relay list. The event is the game's (factory
+// 0x6180f0, type 46: +0xc code, +0x10 payload, +0x18 size); its payload comes from the Network heap, as the message
+// Read takes it (events.cpp message_buffer), so the event's own destructor frees it when the record let go of it.
+// QueueEvent 0x609fc0 (TRANSPORT-INTERFACE 1.2) takes its own reference in the queue node.
+bool send_ps3_message(uint32_t peer, uint32_t code, const uint8_t *data, size_t size) {
+    constexpr uint64_t kCreateEvent = 0x6180f0, kQueueEvent = 0x609fc0, kNetworkAlloc = 0xb332a0;
+    constexpr size_t kMaxPayload = 0x1fb;   // a PS3 mailbox refuses size + 4 >= 0x200
+    Ps3Peer *p = ps3_find(peer);
+    if (!p || !fn.write || size > kMaxPayload || (size && !data)) return false;
+    using CreateFn = uint64_t(U2MP_GUEST *)(int32_t);
+    using AllocFn = uint64_t(U2MP_GUEST *)(uint64_t, const uint32_t *, uint64_t);
+    using QueueFn = void(U2MP_GUEST *)(void *, void *, uint32_t, uint16_t *, bool);
+    using DtorFn = void(U2MP_GUEST *)(void *);
+    const uint64_t base = uint64_t(uintptr_t(image.base));
+    const uint64_t ev = reinterpret_cast<CreateFn>(base + kCreateEvent)(46);
+    if (!ev) return false;
+    auto release = [&] {
+        if (--field<uint8_t>(ev, 0x0a) == 0) reinterpret_cast<DtorFn>(field<uint64_t>(field<uint64_t>(ev, 0), 0x08))(
+            reinterpret_cast<void *>(ev));
+    };
+    uint64_t buffer = 0;
+    if (size) {
+        static const uint32_t context[4] = {0x14};
+        buffer = reinterpret_cast<AllocFn>(base + kNetworkAlloc)(size, context, 0x10);
+        if (!buffer) {
+            release();
+            log("ps3 session: peer %u: no Network heap for a %zu-byte message 0x%x: not sent", peer, size, code);
+            return false;
+        }
+        std::memcpy(reinterpret_cast<void *>(buffer), data, size);
+    }
+    field<uint32_t>(ev, 0x0c) = code;
+    field<uint64_t>(ev, 0x10) = buffer;
+    field<uint32_t>(ev, 0x18) = uint32_t(size);
+    const uint8_t before = field<uint8_t>(ev, 0x0a);
+    reinterpret_cast<QueueFn>(base + kQueueEvent)(reinterpret_cast<void *>(layer_of(p->peer.record)),
+                                                  reinterpret_cast<void *>(ev), 0, nullptr, false);
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        log("ps3 session: first message 0x%x to peer %u queued on record %d (%zu bytes, event references %u -> %u)",
+            code, peer, p->peer.record, size, unsigned(before), unsigned(field<uint8_t>(ev, 0x0a)));
+    }
+    release();
+    return true;
 }
 
 uint64_t message_layer(uint8_t slot) {

@@ -66,8 +66,9 @@ struct Ps3Io {
     void (*silent)(uint32_t peer) = nullptr;
 };
 void set_ps3_io(const Ps3Io &io);
-// A record for PS3 peer `peer`, keyed `key` (non-zero; the tracker key, today the net id the session gives the
-// member). Returns the record index or -1 (logged once per peer). Attaching an attached peer only sets its key.
+// A record for PS3 peer `peer`, keyed `key` (non-zero; the tracker key: 0x1000 + the session's number for the member,
+// crossplay-ps3.md 10.2). The record's connection +0x160 gets the key too, so the PS3's type 46 messages land in the
+// mailbox under it. Returns the record index or -1 (logged once per peer). Attaching an attached peer only sets its key.
 int attach_ps3(uint32_t peer, uint32_t key);
 // Hook for the identity work (crossplay-ps3.md 9.3): the key the peer's record answers to. The game finds a record by
 // the tracker key (+0x23c) for direct sends and for the host's relay of a PS3's relay list, so the key must be the key
@@ -87,5 +88,10 @@ void set_ps3_context(uint32_t host_peer, bool matchmaking, bool hosting);
 void restart_ps3_clock_sync(const char *why);
 // The last pong's latency (ms, half the round trip) of a PS3 peer, -1 none yet.
 int ps3_latency_ms(uint32_t peer);
+// Session message (type 46 NetEventMessage, crossplay-ps3.md section 10, SPEC-session F3) to one PS3 peer: queued
+// reliable on its record only (no relay list), as a PS3's send helper does; the PS3 form writes code, size and the
+// payload bytes as given (big-endian, built by ps3_session.h). False when the peer has no record or the payload is
+// too big for a PS3 mailbox (> 0x1fb bytes). The payload stays ours until the record let go of the event.
+bool send_ps3_message(uint32_t peer, uint32_t code, const uint8_t *data, size_t size);
 
 }  // namespace u2mp::gamenet
