@@ -32,6 +32,9 @@ nothing. This module supplies working Read/Write bodies for the PS4 payload layo
 for NetEventNpcSpawn. It hooks in by overwriting the vtable slot (an 8-byte absolute pointer)
 with the address of the new host function. The `ret` stub code itself is left as it is.
 
+For a PS3 peer (`u2mp::ps3_form::active`), the Read / Write of types 8 and 9 take the PS3 1.10 field order instead
+of appending the PC words; see `crossplay-ps3-events.md` section 2. With the flag clear they behave as described here.
+
 ### 1.2 gameplay2 (connection handshake Applies)
 
 Two Apply slots of the connection handshake events are bare `ret` on PS4:

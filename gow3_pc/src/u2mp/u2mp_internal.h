@@ -2,6 +2,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 // Guest code is x86-64 System V; the runtime is Windows x64. Every function the guest calls, and
 // every guest function we call, uses this convention.
@@ -75,6 +76,15 @@ void install_menudraw(int &installed);  // menudraw.cpp: 2D command arena 192 Ki
 void install_frontend2(int &installed); // frontend2.cpp: partial menu functions vs PS3 (PORT-FRONTEND2.md)
 void install_frontend6(int &installed); // frontend6.cpp: "Starting in" popup, vote level preload (PORT-FRONTEND6.md)
 void install_netanim(int &installed);   // netanim.cpp: snapshot clip phases + NetAnimCmdGenerator slot 4, PS3 0x453c10 (PORT-NETANIM.md)
+bool netanim_phases_installed();        // netanim.cpp: every snapshot leaf carries the 10-bit phase (the PC form)
+// netanim.cpp: an art group's anim index table (the one a net anim index points into): per index the entry's name id
+// and its clip's frame count (0: no clip); false when not readable. The count alone: -1 when not readable.
+bool netanim_group_table(const void *group, std::vector<uint32_t> &ids, std::vector<uint16_t> &frames);
+int32_t netanim_group_count(const void *group);
+void install_ps3_events(int &installed); // ps3_convert.cpp: events and anim data in the PS3 form for PS3 peers
+// ps3_convert.cpp: a PS3 host's LoadLevel named a net game this PC lacks and was not applied (SPEC-match-start R2):
+// true once per refusal, with the PS3's index. The session code leaves the match with "map not on PC".
+bool ps3_load_level_refused(int32_t &index);
 void install_frontend3(int &installed); // frontend3.cpp: matchmaking, vote, leader back-out (PORT-FRONTEND3.md)
 void install_spawn(int &installed); // spawn.cpp: spawner lookup at match start (PORT-SPAWN.md)
 //void scan_type_vtables();        // spawn.cpp: find the per-type update pointers in the image (off: see session.cpp frame_work)

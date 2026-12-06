@@ -1393,6 +1393,39 @@ const char *unlocks_text(uint32_t id) {
 }
 
 uint32_t unlocks_skin_fingerprint() { return g_fingerprint.load(); }
+
+bool unlocks_index_tables(IndexTableIds &out) {
+    out = IndexTableIds{};
+    std::lock_guard<std::mutex> lock(g_mutex);
+    // A table's records: count at +0, records at +8; ids at `id`, a skin's side at +4.
+    auto take = [](const uint8_t *table, uint64_t stride, size_t id, int32_t max, bool ours, std::vector<uint32_t> &ids,
+                   std::vector<uint8_t> *side) {
+        if (!table || (ours && !in_copy(table, 16)) || (!ours && !host_readable(table, 16))) return;
+        const int32_t n = rds32(table);
+        const uint8_t *recs = rdptr(table, 8);
+        if (n <= 0 || n > max || !recs) return;
+        if (ours ? !in_copy(recs, stride * uint64_t(n)) : !host_readable(recs, size_t(stride * uint64_t(n)))) return;
+        for (int32_t i = 0; i < n; ++i) {
+            const uint8_t *rec = recs + stride * uint64_t(i);
+            ids.push_back(rd32(rec, id));
+            if (side) side->push_back(uint8_t(rd32(rec, 4) & 1));
+        }
+    };
+    // The tables the game indexes now (the merged skin table once bound, else the PS4 stub; likewise boosters).
+    take(dc_find(kSkinSym), 0x30, 0x10, 512, false, out.skin_pc, &out.side_pc);
+    take(dc_find(kBoosterSym), 0x20, 0xc, 63, false, out.booster_pc, nullptr);
+    // net-patch9's own tables: the PS3's record order (SPEC-match-start F13).
+    if (g_patch) {
+        if (const uint8_t *np9 = patch_symbol(kSkinSym)) {
+            const int32_t n = rds32(np9);
+            const uint8_t *recs = rdptr(np9, 8);
+            const uint64_t stride = skin_records_ok(recs, n, 0x30, true, true) ? 0x30 : 0x28;
+            take(np9, stride, 0x10, 512, true, out.skin_ps3, &out.side_ps3);
+        }
+        take(patch_symbol(kBoosterSym), 0x20, 0xc, 63, true, out.booster_ps3, nullptr);
+    }
+    return !out.skin_pc.empty() || !out.booster_pc.empty();
+}
 const char *unlocks_local_skin() { return g_local_skin.empty() ? nullptr : g_local_skin.c_str(); }
 const char *unlocks_local_villain() { return g_local_villain.empty() ? nullptr : g_local_villain.c_str(); }
 

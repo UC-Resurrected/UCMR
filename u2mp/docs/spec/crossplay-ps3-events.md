@@ -1,0 +1,99 @@
+# Crossplay with a PS3: net events and the animation stream
+
+What the PC runtime does with the net events whose PS3 (Uncharted 2 GOTY 1.10 on RPCS3) form differs from the PC
+form. Code: `gow3_pc/src/u2mp/ps3_events.h`, `ps3_anim.h`, `ps3_anim_groups.h` (game-free rules), `ps3_convert.cpp`
+(hooks), the type 8 / 9 branches in `events.cpp`. Tests: `gow3_pc/tests/test_u2mp_ps3_events.cpp`.
+Research behind it (maintainer side): SPEC-events R1..R16, SPEC-anim R1..R11, SPEC-anim-tables R1..R8,
+SPEC-match-start R2 / R6 / R7. The link, session and handshake side is `crossplay-ps3.md`.
+
+## 1. The rule
+
+- `u2mp::ps3_form::active` (`ps3_form.h`) is true only while the game packs or unpacks a record for a PS3 peer. Every
+  wrapper below calls the game's own Read / Write / Apply and, only with the flag set, moves, inserts or translates
+  bits around it. With the flag clear nothing else runs: PC <-> PC bytes and game state are as before.
+- One change for every peer: type 43's Read takes its 32-bit word again (below), which is what every Write sends.
+- Writes are post-processed in the stream after the game's Write; Reads are pre-processed in place before the game's
+  Read (same length, bits only rotated) or post-processed in the event after it.
+- A record that does not fit (stream too short or too full) is left as it is, with one log line per type.
+
+## 2. Per event type
+
+| type | name | toward a PS3 (Write) | from a PS3 (Read / Apply) |
+|---|---|---|---|
+| 2 | LoadLevel | unchanged: net game i is the same game on both for i < 284 | index without a PC record: not applied, one line, `ps3_load_level_refused` tells the session code |
+| 7 | EmitProjectileBullet | anim (slot, index) unchanged when the slot's group is proven (section 3), else sent without an anim | (slot, index) bounds-checked against the PC's table; out of range: applied without an anim |
+| 8 | EmitGrenade | settings id moved in front of the 6-bit weapon number (no appended PC word) | weapon number moved back in front of the settings id (the word the PC appends); weapon > 45 reads as 0 |
+| 9 | GrenadeExplode | attack word and settings id right after the opening id (no appended PC words) | both words moved behind the 11-bit time, where the PC reads them; the PC-only raw time word is absent; weapon clamped |
+| 12 | CharacterMove | animation blob transcoded to the PS3 form (section 4) | PS3 blob transcoded to the PC form in the event |
+| 16, 17 | KillInfoClient, KillInfo | trailing 32-bit word added when flag bit 1 of the 7-bit flags is 0 | that word read and stored in the event |
+| 18 | AssignTeam | both booster bytes of every 472-bit entry mapped PC -> PS3 by id | mapped PS3 -> PC |
+| 24, 25 | AddDroppedPickup(Client) | spawner name id inserted in front of the last 1-bit flag | flag moved in front of the id; the id is read after the PC payload and stored |
+| 43 | NpcChangeOwnership | unchanged | all peers: the u32 is read again before the game's Read (its Write always sent it) |
+| 45 | PlayerInfo | hero, villain skin and both boosters mapped by id | mapped back |
+| 62, >= 80 | | never sent to a PS3 (`ps3_events::may_send`, applied by the packet packer) | |
+| 64 | PlayerDeath | as type 7 | as type 7 |
+| 69 | kick | the host's kick is `remaining.cpp` B7 (unchanged) | |
+
+Skins: the PC's merged skin table and the PS3 order from net-patch9 are matched by name id at each use; a skin the
+other side lacks becomes that side's default for the field's side (hero `b095d270`, villain `d563941a`). Boosters:
+matched by id; an unknown one becomes -1 (none). Both tables are read at run time (`unlocks_index_tables`), nothing
+ships.
+
+## 3. Animation groups (types 7, 12, 64)
+
+The PS3 1.10 and PC net anim group rows, slot order and all 13 groups those rows name are equal: same count, same
+name id at every index, same frame count. So a (slot, index) means the same animation on both, and nothing ships.
+What runs is a guard per group:
+
+- When a slot of the player row (row 0) is first used, or its group or count changes, the PC's own table is read
+  (name id and clip frame count per index) and its count and FNV-1 fingerprint are compared with the PS3's values
+  (`kPs3Groups`). Equal: the group is proven. Not equal (a mod, another build): its entries go to a PS3 as the bind
+  pose, and entries a PS3 sends for it cannot be read (bind pose on the PC).
+- Phase widths come from the PC's frame count: 1..8 frames 4 bits, 9..64 8 bits, more 16 bits.
+- Received (slot, index): no group, a group not proven, or index >= count: no table read, the bind pose (type 12) or
+  no animation (types 7, 64).
+- npc-normal-base: only indices 0..2 go to a PS3; null-base (3) goes as the bind pose until the table building rule is
+  confirmed on both sides.
+- Only the player form is resolved. An object character's blob (a co-op enemy) needs that character's row, which the
+  conversion does not know; its entries go as the bind pose (or, without a bind pose, header only).
+
+## 4. CharacterMove animation blob (type 12)
+
+The PC keeps its own form between PCs: 10-bit phases, blob bits in the order of little-endian memory words, the count
+padded to 32. The PS3 form has logical bit order, phases of 4 / 8 / 16 bits by frame count, the exact count.
+
+- Write to a PS3: the game writes the PC form; the blob is parsed (root locator, player extras, list, codes, nodes),
+  every leaf's phase requantised to the PS3 width (`q * K + 511) / 1023`, K = 15 / 255 / 65535), the count rewritten.
+- Read from a PS3: the game reads the PS3 bytes into the event; when the count and bytes in the event are as on the
+  wire, the blob is rewritten there in the PC form (`(q * 1023 + K / 2) / K`).
+- Phases: 4- and 8-bit PS3 phases survive PS3 -> PC -> PS3 exactly; a PC phase survives the round trip only through
+  16 bits.
+- Fallbacks: an entry not proven becomes the bind-pose entry with phase 0; no bind pose at all: header only (no list,
+  no leaf). A PC tree that cannot be parsed goes as header + one bind-pose leaf. A PS3 tree that cannot be parsed, or
+  names an entry of unknown frame count, becomes header + one leaf with index 0x7ff (the PC shows the bind pose).
+
+## 5. Log lines (boot.log), in the order a test sees them
+
+At start:
+1. `ps3 events: N of 11 event types wrapped for PS3 peers` (expect 11).
+2. `ps3 events: NpcChangeOwnership Read takes its u32 again (all peers)`.
+3. `ps3 anim: player anims cross as the same (slot, index) where the group matches the PS3's tables; PC anim form
+   10-bit phases`.
+
+In a match with a PS3 (each once):
+4. `ps3 events: skin map A PC / B PS3 records (C PC-only, sent as the side's default); boosters ...`.
+5. `ps3 events: PlayerInfo to a PS3: ...` / `from a PS3: ...` (at most 20 lines): skin and booster positions before
+   and after.
+6. `ps3 events: LoadLevel from a PS3 host: net game I (same on the PC, R records)`, or `LoadLevel index I -> none (map
+   not on PC)`.
+7. `ps3 anim: run-time table counts: proto P, npc-normal-base Q (PS3 data: 1548 / 4 animations; -1 = not resident)`.
+   P = 1548 and Q = 4 (or -1) confirm the table rule; anything else: report it.
+8. `ps3 anim: group <name> (slot S): N anims, fingerprint F, same as the PS3` per used slot; a `not proven` line
+   instead means that group's animations show the bind pose on the PS3.
+9. `ps3 anim: first CharacterMove to a PS3 with same tree (blob X -> Y bits)` and `... from a PS3 ...`; then every
+   512 events `ps3 anim: 512 CharacterMove ...: same tree a, bind-pose leaves b, bind pose only c, no leaves d`.
+   Mostly "same tree" is the good case.
+10. `ps3 events: type T written in the PS3 form` / `read in the PS3 form` the first time each type crosses.
+
+Lines that point at a problem: `payload does not fit the stream`, `CharacterMove event memory not as expected`,
+`CharacterMove from a PS3 shorter than its blob`, `not proven`, `type T anim (slot S, index I) not proven on the PS3`.
