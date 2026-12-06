@@ -121,6 +121,15 @@ Bytes import_stub(const void *to) {
     return b;
 }
 
+// the prompt function's own snprintf call, 0x34 bytes before the format run: mov rdi,r12; call target
+constexpr uint64_t kOwnSnprintf = kFormat - 0x34;
+Bytes own_snprintf_call(uint64_t target) {
+    Bytes b = {0x4c, 0x89, 0xe7, 0xe8, 0, 0, 0, 0};
+    const int32_t rel = static_cast<int32_t>(static_cast<int64_t>(target) - static_cast<int64_t>(kOwnSnprintf + 8));
+    std::memcpy(b.data() + 4, &rel, 4);
+    return b;
+}
+
 bool g_sprintf_called = false, g_strncpy_called = false;
 __attribute__((sysv_abi)) int fake_sprintf(char *, const char *, const char *) {
     g_sprintf_called = true;
@@ -149,6 +158,7 @@ std::vector<Run> runs_of(const std::string &fix) {
     if (fix == "ik") return {{kIk, kIkSite, true}, {kIkExit, kIkExitBytes, false}};
     if (fix == "spawn")
         return {{kFormat, kFormatSite, true},
+                {kOwnSnprintf, own_snprintf_call(kSnprintf), false},
                 {kCopy, kCopySite, true},
                 {kSprintf, import_stub(reinterpret_cast<const void *>(&fake_sprintf)), false},
                 {kStrncpy, import_stub(reinterpret_cast<const void *>(&fake_strncpy)), false},
@@ -292,15 +302,25 @@ void probe_guard_runs() {
     const uint64_t vtable = reinterpret_cast<uint64_t>(g_img + 0x123450), marker = 0x1234;
     std::memcpy(object, &vtable, 8);
     std::memcpy(part, &marker, 8);
-    fn<Probe>(kCode)(object);   // no part: through the exit, nothing loaded
+    const uint64_t skips = u3fix::probe_skips();
+    fn<Probe>(kCode)(object);   // no part: through the exit, nothing loaded, counted
     uint64_t seen;
     std::memcpy(&seen, object + 0x10, 8);
-    assert(seen == 0);
+    assert(seen == 0 && u3fix::probe_skips() == skips + 1);
+    // 65 more classes without a part: the class list holds 64 (the ones past it are not printed, which this test
+    // cannot see), but every skip is counted
+    for (uint64_t i = 1; i <= 65; i++) {
+        const uint64_t other = vtable + 0x100 * i;
+        std::memcpy(object, &other, 8);
+        fn<Probe>(kCode)(object);
+    }
+    assert(u3fix::probe_skips() == skips + 66);
+    std::memcpy(object, &vtable, 8);
     const unsigned char *p = part;
     std::memcpy(object + 0x148, &p, 8);
-    fn<Probe>(kCode)(object);   // a part: rax = its first word, as before
+    fn<Probe>(kCode)(object);   // a part: rax = its first word, as before, not counted
     std::memcpy(&seen, object + 0x10, 8);
-    assert(seen == marker);
+    assert(seen == marker && u3fix::probe_skips() == skips + 66);
     std::puts("probe guard: ok");
 }
 
@@ -364,8 +384,10 @@ void weapon_ik_runs() {
     a.put({0x48, 0x89, 0x45, 0xd0, 0xe9});
     a.rel32(kIk + 2);
     using Solve = void(__attribute__((sysv_abi)) *)();
+    const uint64_t skips = u3fix::weapon_ik_skips();
     fn<Solve>(kCode)();
     fn<Solve>(kCode)();
+    assert(u3fix::weapon_ik_skips() == skips + 2);
     std::puts("weapon IK guard: ok");
 }
 
@@ -382,6 +404,17 @@ void spawn_text_runs() {
     assert(u3fix::utf8_prefix(four, 5, 4) == 1 && u3fix::utf8_prefix(four, 5, 2) == 1);
     assert(u3fix::utf8_prefix(three, 5, 5) == 5);   // shorter than the limit: unchanged
     assert(u3fix::utf8_prefix("\xe3\x81", 2, 10) == 0);   // ends inside a character (an earlier cut)
+
+    // the function's own snprintf call reaching another import stub (one that is there): nothing is patched
+    build(runs_of("spawn"));
+    put(kSnprintf - 0x10, import_stub(reinterpret_cast<const void *>(&fake_snprintf)));
+    put(kOwnSnprintf, own_snprintf_call(kSnprintf - 0x10));
+    g_before.assign(g_img, g_img + kSize);
+    assert(!u3fix::install_spawn_text(g_img, kSize) && changed().empty());
+    build(runs_of("spawn"));
+    g_img[kOwnSnprintf + 3] = 0xe9;   // not a call
+    g_before.assign(g_img, g_img + kSize);
+    assert(!u3fix::install_spawn_text(g_img, kSize) && changed().empty());
 
     build(runs_of("spawn"));
     assert(u3fix::install_spawn_text(g_img, kSize));
@@ -595,6 +628,19 @@ void recoil_runs() {
     a.put({0x48, 0x89, 0xf8, 0xc5, 0xf8, 0x28, 0xd8, 0xe8});
     a.rel32(kReturn1 + 6);
     a.put({0xc5, 0xf8, 0x28, 0xc3, 0xc3});
+    // the two hooks that write xmm2, each with xmm2 = the float argument before the call and returned after it:
+    // follow B: push r14; mov r14,rdi; vmovaps xmm2,xmm0; call; pop r14; vmovaps xmm0,xmm2; ret
+    g_img[kFollowB + 22] = 0xc3;
+    g_img[kReturn2 + 11] = 0xc3;
+    const uint64_t follow_b = a.at;
+    a.put({0x41, 0x56, 0x49, 0x89, 0xfe, 0xc5, 0xf8, 0x28, 0xd0, 0xe8});
+    a.rel32(kFollowB + 16);
+    a.put({0x41, 0x5e, 0xc5, 0xf8, 0x28, 0xc2, 0xc3});
+    // return 2: mov rax,rdi (the clock); vmovaps xmm2,xmm0; call; vmovaps xmm0,xmm2; ret
+    const uint64_t ret2 = a.at;
+    a.put({0x48, 0x89, 0xf8, 0xc5, 0xf8, 0x28, 0xd0, 0xe8});
+    a.rel32(kReturn2 + 6);
+    a.put({0xc5, 0xf8, 0x28, 0xc2, 0xc3});
 
     using Follow = float(__attribute__((sysv_abi)) *)(const unsigned char *);
     using State = void(__attribute__((sysv_abi)) *)(unsigned char *, float);
@@ -606,6 +652,8 @@ void recoil_runs() {
     assert(std::fabs(fn<Follow>(kCode)(params) - k) < 1e-6f);   // the campaign at 60 FPS: unchanged
     set_dt(1.0f / 120);
     assert(std::fabs(fn<Follow>(kCode)(params) - (1.0f - std::sqrt(0.75f))) < 1e-6f);
+    using FollowB = float(__attribute__((sysv_abi)) *)(const unsigned char *, float);
+    assert(std::fabs(fn<FollowB>(follow_b)(params, 99.0f) - (1.0f - std::sqrt(0.75f))) < 1e-6f);   // into xmm2
     static volatile unsigned char net_game = 1;
     Gow3NetGame::Watch(&net_game);
     set_dt(1.0f / 60);
@@ -621,9 +669,9 @@ void recoil_runs() {
     assert(kick == 0.75f);
     for (int frame = 0; frame < 4; frame++) {
         fn<State>(no_shot)(state, 0.0f);
-        const float back = fn<Return>(ret1)(clock, 2.0f);
-        if (frame < 3) assert(back < 1e-6f);
-        else assert(std::fabs(back - 2.0f / 240) < 1e-6f);
+        const float back = fn<Return>(ret1)(clock, 2.0f), back2 = fn<Return>(ret2)(clock, 3.0f);
+        if (frame < 3) assert(back < 1e-6f && back2 < 1e-6f);
+        else assert(std::fabs(back - 2.0f / 240) < 1e-6f && std::fabs(back2 - 3.0f / 240) < 1e-6f);
     }
     std::puts("recoil stubs: ok");
 }

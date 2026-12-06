@@ -65,6 +65,8 @@ __attribute__((sysv_abi)) void probe_skipped(const unsigned char *object) {
 
 }  // namespace
 
+uint64_t probe_skips() { return g_skips.total.load(std::memory_order_relaxed); }
+
 bool install_probe_guard(unsigned char *image, uint64_t size) {
     const uint64_t at = find_unique(image, size, kSite, sizeof kSite);
     if (at == kNotFound) return false;

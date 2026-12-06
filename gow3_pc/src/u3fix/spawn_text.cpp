@@ -12,7 +12,8 @@
 //   the game's length) and forgets the address; any other source goes to the game's strncpy import as before.
 // So the HUD shows the whole prompt and the stack buffer never gets more than it holds. The first prompt longer than 63
 // bytes prints its length (not its text). Found by the bytes of both calls; their targets and the snprintf import must
-// be import stubs (jmp [rip+..]). Both or neither change. UNCHARTED_U3_SPAWN_TEXT=0 leaves them alone.
+// be import stubs (jmp [rip+..]), and the function's own snprintf call must reach that snprintf import. Both or neither
+// change. UNCHARTED_U3_SPAWN_TEXT=0 leaves them alone.
 #include "u3fix.h"
 #include "u3fix_hook.h"
 
@@ -34,6 +35,9 @@ constexpr unsigned char kCopy[] = {0x48, 0x8d, 0xbb, 0xf0, 0x25, 0x00, 0x00, 0x4
                                    0xba, 0x80, 0x00, 0x00, 0x00, 0xe8, 0x4f, 0xa1, 0xc9, 0x00};
 constexpr unsigned kCopyCall = 16;
 constexpr uint64_t kSnprintfBelowSprintf = 0x5e0;   // the snprintf import stub, this far before the sprintf one
+// the function calls snprintf itself this far before the format pattern: mov rdi,r12; call rel32
+constexpr unsigned char kOwnSnprintf[] = {0x4c, 0x89, 0xe7, 0xe8};
+constexpr uint64_t kOwnSnprintfBack = 0x34;
 
 constexpr size_t kSide = 128, kStack = 64;
 
@@ -104,7 +108,11 @@ bool install_spawn_text(unsigned char *image, uint64_t size) {
     const int64_t sprintf_at = format == kNotFound ? -1 : call_target(image, format_call);
     const int64_t strncpy_at = copy == kNotFound ? -1 : call_target(image, copy_call);
     const int64_t snprintf_at = sprintf_at - static_cast<int64_t>(kSnprintfBelowSprintf);
-    if (format == kNotFound || copy == kNotFound || !import_stub(image, size, sprintf_at) ||
+    // the same function's own snprintf call (mov rdi,r12; call) must reach that import
+    const bool own_call = format != kNotFound && format >= kOwnSnprintfBack &&
+                          std::memcmp(image + format - kOwnSnprintfBack, kOwnSnprintf, sizeof kOwnSnprintf) == 0 &&
+                          call_target(image, format - kOwnSnprintfBack + 3) == snprintf_at;
+    if (format == kNotFound || copy == kNotFound || !own_call || !import_stub(image, size, sprintf_at) ||
         !import_stub(image, size, strncpy_at) || !import_stub(image, size, snprintf_at)) {
         bytes_differ("teammate spawn prompt");
         return false;

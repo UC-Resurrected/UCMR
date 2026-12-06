@@ -61,12 +61,14 @@ bool install_tie_team(unsigned char *image, uint64_t size);
 bool install_netevent_align(unsigned char *image, uint64_t size);
 // the collision probe skips an object without a probe part (probe_guard.cpp)
 bool install_probe_guard(unsigned char *image, uint64_t size);
+uint64_t probe_skips();   // objects skipped so far
 // the net spider manager fills its flocking job data pairs like the base class (spider_pairs.cpp)
 bool install_spider_pairs(unsigned char *image, uint64_t size);
 // the pairs {group i, settings} at +0x340 + 0x10 i for the groups created (at most 2) of the manager at self
 void fill_spider_pairs(unsigned char *self, int32_t groups);
 // weapon IK is skipped for a frame whose final locator is not finite (weapon_ik_guard.cpp)
 bool install_weapon_ik_guard(unsigned char *image, uint64_t size);
+uint64_t weapon_ik_skips();   // frames skipped so far
 // the teammate spawn prompt is formatted without overrunning its 64-byte stack buffer (spawn_text.cpp)
 bool install_spawn_text(unsigned char *image, uint64_t size);
 // the length of the longest prefix of text (length bytes) that is at most max bytes and does not end inside a UTF-8

@@ -46,6 +46,8 @@ __attribute__((sysv_abi)) void ik_skipped() {
 
 }  // namespace
 
+uint64_t weapon_ik_skips() { return g_skips.total.load(std::memory_order_relaxed); }
+
 bool install_weapon_ik_guard(unsigned char *image, uint64_t size) {
     const uint64_t at = find_unique(image, size, kSite, sizeof kSite);
     if (at == kNotFound) return false;
