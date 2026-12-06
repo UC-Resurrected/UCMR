@@ -98,6 +98,7 @@ StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& sched
                 .tick = 0,
                 .last_used_frame = frame,
                 .held = false,
+                .permanent = true,
             });
             if (!entry.buffer->mapped_data.empty()) {
                 std::memset(entry.buffer->mapped_data.data(), 0, entry.buffer->mapped_data.size());
@@ -284,7 +285,8 @@ void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_fram
     bool any = false;
     for (const LargeBuffer& entry : cache) {
         // The GPU is only asked about buffers that could go (idle long enough, not held).
-        const bool gpu_done = !entry.held && frame - entry.last_used_frame >= idle_frames &&
+        const bool gpu_done = !entry.permanent && !entry.held &&
+                              frame - entry.last_used_frame >= idle_frames &&
                               scheduler.IsFree(entry.tick);
         any |= gpu_done;
         trim_entries.push_back({
@@ -292,6 +294,7 @@ void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_fram
             .last_used_frame = entry.last_used_frame,
             .held = entry.held,
             .gpu_done = gpu_done,
+            .permanent = entry.permanent,
         });
     }
     if (!any) {

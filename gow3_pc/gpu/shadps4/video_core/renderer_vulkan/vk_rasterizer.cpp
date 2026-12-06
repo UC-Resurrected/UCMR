@@ -3726,8 +3726,8 @@ void Rasterizer::SyncDmaMemory(std::span<const Shader::Info* const> stages) {
         static bool logged = false;
         if (!logged) {
             logged = true;
-            std::printf("GPU DMA sync: a draw reads guest memory in %u shader stages; windows of all "
-                        "of them are made resident (GOW3_DMA_EVERY_STAGE=0: last stage only)\n",
+            std::printf("GPU DMA sync: a draw reads guest memory in %u shader stages; all of them "
+                        "are synced (GOW3_DMA_EVERY_STAGE=0: last stage only)\n",
                         static_cast<unsigned>(stages.size()));
             std::fflush(stdout);
         }
@@ -5364,8 +5364,9 @@ bool Rasterizer::CopyStencilPlane(const AmdGpu::Buffer& src, const AmdGpu::Buffe
     VideoCore::Image& dst_depth = texture_cache.GetImage(dst_id);
     runtime.CopyStencil(&src_depth, &dst_depth);
     static std::set<std::pair<VAddr, VAddr>> logged;
-    if (logged.size() < 8 &&
-        logged.emplace(src_depth.info.guest_address, dst_depth.info.guest_address).second) {
+    const std::pair<VAddr, VAddr> pair{src_depth.info.guest_address, dst_depth.info.guest_address};
+    if (logged.size() < 8 && !logged.contains(pair)) {
+        logged.insert(pair);
         std::printf("GPU: compute copy of a stencil plane: stencil of depth %#llx copied to depth "
                     "%#llx (%ux%u; GOW3_STENCIL_PLANE_COPY=0 turns it off)\n",
                     static_cast<unsigned long long>(src_depth.info.guest_address),

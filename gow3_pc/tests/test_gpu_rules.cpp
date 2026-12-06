@@ -204,16 +204,24 @@ void TestStagingTrim() {
     list = entries();
     ChooseStagingToFree(list, frame, idle, 96 * MiB);
     assert(list[0].free && list[1].free && !list[2].free && !list[3].free && !list[4].free);
-    // the start pair alone (96 MiB, long idle) stays under the default limit
-    std::vector<StagingTrimEntry> pair = {{.size = 32 * MiB, .last_used_frame = 0, .gpu_done = true},
-                                          {.size = 64 * MiB, .last_used_frame = 0, .gpu_done = true}};
+    // the start pair alone (96 MiB, long idle) stays
+    std::vector<StagingTrimEntry> pair = {
+        {.size = 32 * MiB, .last_used_frame = 0, .gpu_done = true, .permanent = true},
+        {.size = 64 * MiB, .last_used_frame = 0, .gpu_done = true, .permanent = true}};
     ChooseStagingToFree(pair, frame, idle, 96 * MiB);
     assert(!pair[0].free && !pair[1].free);
-    // one more old idle buffer (128 MiB in all): the oldest goes first, the pair's 32 MiB (used at frame 0), and
-    // that is enough (96 MiB left), so the newer one stays
+    // one more old idle buffer (128 MiB in all): it goes, the pair stays although it is older
     pair.push_back({.size = 32 * MiB, .last_used_frame = 500, .gpu_done = true});
     ChooseStagingToFree(pair, frame, idle, 96 * MiB);
-    assert(pair[0].free && !pair[1].free && !pair[2].free);
+    assert(!pair[0].free && !pair[1].free && pair[2].free);
+    // a big one-off buffer in use (196 MiB in all): the idle pair is not pushed out
+    pair[2] = {.size = 100 * MiB, .last_used_frame = frame, .gpu_done = false};
+    ChooseStagingToFree(pair, frame, idle, 96 * MiB);
+    assert(!pair[0].free && !pair[1].free && !pair[2].free);
+    // and once that one is idle too, it is the one that goes
+    pair[2] = {.size = 100 * MiB, .last_used_frame = 6000, .gpu_done = true};
+    ChooseStagingToFree(pair, frame, idle, 96 * MiB);
+    assert(!pair[0].free && !pair[1].free && pair[2].free);
 }
 
 }  // namespace

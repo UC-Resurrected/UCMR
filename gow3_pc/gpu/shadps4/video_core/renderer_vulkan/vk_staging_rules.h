@@ -33,13 +33,15 @@ struct StagingTrimEntry {
     uint64_t last_used_frame = 0;
     bool held = false;     ///< taken by a deferred request that is not given back yet
     bool gpu_done = false; ///< the GPU finished its last use
+    bool permanent = false; ///< made at start: counted, never given back
     bool free = false;     ///< out: the buffer is given back
 };
 
 /// Chooses which large buffers of one memory type are given back at frame `frame`. Only idle
 /// ones can go (not held, GPU done, unused for `idle_frames` or more). With `keep_bytes` 0 all of
 /// them go. Otherwise they go oldest first only while the type's large buffers together are over
-/// `keep_bytes`: those that fit under it stay however long they have been idle.
+/// `keep_bytes`: those that fit under it stay however long they have been idle. A permanent one
+/// never goes, so a big one-off buffer cannot push the start buffers out.
 inline void ChooseStagingToFree(std::span<StagingTrimEntry> entries, uint64_t frame,
                                 uint64_t idle_frames, uint64_t keep_bytes) {
     uint64_t total = 0;
@@ -48,7 +50,8 @@ inline void ChooseStagingToFree(std::span<StagingTrimEntry> entries, uint64_t fr
         total += entry.size;
     }
     const auto idle = [&](const StagingTrimEntry& entry) {
-        return !entry.held && entry.gpu_done && frame - entry.last_used_frame >= idle_frames;
+        return !entry.permanent && !entry.held && entry.gpu_done &&
+               frame - entry.last_used_frame >= idle_frames;
     };
     if (keep_bytes == 0) {
         for (StagingTrimEntry& entry : entries) {
