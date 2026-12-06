@@ -4454,24 +4454,96 @@ bool not_found(uint32_t id);
 extern "C" uint8_t *u3x_art_tab(uint8_t *group);
 extern "C" int32_t u3x_tab_find(uint8_t *table, uint32_t id);
 
-// Resolve campaign clips in a shared group. The native multiplayer group's
-// live table also lacks the laugh, even when the PC has it in that group.
+// ===== v7.292: the multiplayer animation group as a PS3 1.19 numbers it =====
+// A state in the short form names an animation by its position in its art group's table (12 bits); the table is in
+// name id order. The PS3 1.19 update (archive dlc-patch18) took 17 celebration animations out of the group
+// "anim-proto-multiplayer" and gave each a package of its own: a PS3 holds 588 animations there, the PC 605 (the 588
+// are the same on both). So from the first of the 17 on, a position a PS3 sent named an animation up to 17 places too
+// early on the PC: the PS3 player showed another animation of that group, and when that one has another frame count
+// its phase was read in the wrong width and the rest of the state could not be read (boot.log: netanim decode errors
+// 11 / 2 / 1 in the middle of a state, 886 of 9698 frames in the match of 6 Dec 2026).
+// The 17 are looked up in this PC's own table, so a PC whose group does not hold them changes nothing. A player's
+// other groups ("proto", "anim-proto-shield") are the same on both.
+// Research: maintainer-tools/research/ps3net/SPEC-v7.292-anim-table-numbering.md.
+extern "C" int u3x_xp_ps3_present(void);
+namespace ps3anim {
+constexpr uint32_t GROUP = 0x67adb399;   // anim-proto-multiplayer
+constexpr uint32_t COUNT = 17;
+// name ids in rising order: multi-celebrate- flurry, pump-2-point, yessss, pump-t-1000, loser, kiss-ma-ass, uppercut,
+// heart-you--f, flex, ohsnap, liz-lemmon-dance, laugh, heart-you, footlong, kiss, loser--f, pump
+U3X_RO const uint32_t moved[COUNT] = {0x050b3387, 0x1067f10c, 0x1f920fc2, 0x29bc1add, 0x3bd4664a, 0x3bef4edc,
+                                     0x68627aa9, 0x69ac04ad, 0x7095af3c, 0x732698fb, 0x8a6cc09c, 0xc56be227,
+                                     0xc7cedadc, 0xde66a6a2, 0xf19110cb, 0xf830b80d, 0xf9b94866};
+}  // namespace ps3anim
+
+// 1 = a PS3 1.19 has no animation with this name id in the group with that name id
+extern "C" U3X_FN [[clang::minsize]] int u3x_ps3_anim_moved(uint32_t group_sid, uint32_t sid) {
+    if (group_sid != ps3anim::GROUP) return 0;
+    for (uint32_t i = 0; i < ps3anim::COUNT; i++)
+        if (ps3anim::moved[i] == sid) return 1;
+    return 0;
+}
+
+// the position in this PC's table of the animation a PS3 names by `index` in `group`
+extern "C" U3X_FN [[clang::minsize]] int32_t u3x_ps3_anim_index(uint8_t *group, uint32_t index) {
+    if (!group || rd<uint32_t>(group, 0x18) != ps3anim::GROUP) return static_cast<int32_t>(index);
+    uint8_t *table = u3x_art_tab(group);
+    if (!table) return static_cast<int32_t>(index);
+    // each of the 17 at or before the position moves it one on; they are tried in rising order, as the table is
+    for (uint32_t i = 0; i < ps3anim::COUNT; i++) {
+        const int32_t at = u3x_tab_find(table, ps3anim::moved[i]);
+        if (at >= 0 && static_cast<uint32_t>(at) <= index) index++;
+    }
+    return static_cast<int32_t>(index);
+}
+
+// v7.293: the name id of the package a PS3 1.19 holds one of the 17 in, 0 for any other animation. A package and its
+// art group carry the celebration's name ("multi-celebrate-<name>"), which is also the id a player equips; the two
+// female forms ("...--f") lie in the package of the plain name.
+extern "C" U3X_FN [[clang::minsize]] uint32_t u3x_ps3_taunt_group(uint32_t sid) {
+    if (sid == 0x69ac04ad) return 0xc7cedadc;   // heart-you--f
+    if (sid == 0xf830b80d) return 0x3bd4664a;   // loser--f
+    return u3x_ps3_anim_moved(ps3anim::GROUP, sid) ? sid : 0;
+}
+
+namespace svc { uint8_t *profile(uintptr_t base, uint32_t user); }
+
+// 1 = a local player has this celebration equipped (profile +0x784, the id the player info and the team assignment
+// carry to every other player)
+U3X_FN [[clang::minsize]] bool u3x_taunt_equipped(uintptr_t base, uint32_t taunt) {
+    for (uint32_t user = 0; user < 2; user++) {
+        const uint8_t *profile = svc::profile(base, user);
+        if (profile && rd<uint32_t>(profile, 0x784) == taunt) return true;
+    }
+    return false;
+}
+
+// Resolve campaign clips in a shared group. v7.292: a PS3 1.19 does not have the 17 celebration animations in the
+// multiplayer group (above; until v7.291 only the laugh was known) and stops when it is sent an animation it cannot
+// find: for each of them the neutral pose is sent, as it was for the laugh.
+// v7.293: the PC player stood still on a PS3 while celebrating. A PS3 loads the package of the celebration each
+// player has equipped when that player's info arrives, and names the animation by that package's art group. So the
+// equipped celebration is sent the same way: its own name id, in the group with the package's name id. Any other of
+// the 17 (not equipped: a PS3 has not loaded its package) is still sent as the neutral pose.
 template<class Notes>
-U3X_FN bool u3x_shared_animation_notes(Notes &notes, uint8_t **tabs, uint32_t neutral) {
+U3X_FN bool u3x_shared_animation_notes(uintptr_t base, Notes &notes, uint8_t **tabs, uint32_t neutral) {
     using r2_G39::g39p1::SP_PROTO_SID;
     using r2_S02::s02::SID_PROTO;
-    U3X_RO static const char laugh_name[] = "multi-celebrate-laugh";
-    const uint32_t laugh = u3h_crc_sid(laugh_name);
     for (uint32_t i = 0; i < notes.entries; ++i) {
         uint32_t wanted = notes.sid[i];
-        const bool missing_laugh = notes.gsid[i] == SID_PROTO && wanted == laugh;
-        if (notes.gsid[i] && notes.gsid[i] != SP_PROTO_SID && !missing_laugh) continue;
+        const bool moved = u3x_ps3_anim_moved(notes.gsid[i], wanted) != 0;
+        if (notes.gsid[i] && notes.gsid[i] != SP_PROTO_SID && !moved) continue;
+        const uint32_t package = u3x_ps3_taunt_group(wanted);
+        if (package && u3x_taunt_equipped(base, package)) {
+            notes.gsid[i] = package;
+            continue;
+        }
         int32_t index = -1;
         uint32_t slot = 0;
-        for (; !missing_laugh && slot < 8; ++slot) {
+        for (; !moved && slot < 8; ++slot) {
             const uint8_t *group = tabs[slot];
             const uint32_t name = group ? rd<uint32_t>(group, 0x18) : 0;
-            if (!name || name == SP_PROTO_SID || (name == SID_PROTO && wanted == laugh)) continue;
+            if (!name || name == SP_PROTO_SID || u3x_ps3_anim_moved(name, wanted)) continue;
             uint8_t *table = u3x_art_tab(tabs[slot]);
             if (table && (index = u3x_tab_find(table, wanted)) >= 0) break;
         }
@@ -4532,7 +4604,7 @@ U3X_FN uint32_t u3x_pack_network_pose(uintptr_t base, uint8_t *msg, uint8_t *bs,
         ec()[70] += 1;
         return 0;
     }
-    if (wide && !u3x_shared_animation_notes(notes, tabs, param5 ? ANIM_TENSE_IDLE : ANIM_BINDPOSE)) return 0;
+    if (wide && !u3x_shared_animation_notes(base, notes, tabs, param5 ? ANIM_TENSE_IDLE : ANIM_BINDPOSE)) return 0;
     write_table(bs, &notes);
     write_commands(base, bs, list, param6, &notes, tabs);
     return rd<uint32_t>(bs, 8);
@@ -13925,6 +13997,9 @@ extern "C" U3X_FN void u3x_decode_anim(void *visitor, uint8_t *bits, uint32_t nb
     Reader *r = &reader;
     u3x_bits_init(r, bits, nbytes);
     const bool wide = u3x_bits_read(r, 1) != 0;
+    // v7.292: with a PS3 player in the session every PC sends the wide form (v7.280), so a state in the short form is
+    // a PS3's, and its positions count the animations a PS3 1.19 holds (u3x_ps3_anim_index)
+    const bool ps3_positions = !wide && u3x_xp_ps3_present();
     v->attach_id = u3x_bits_read(r, 1) ? u3x_bits_read(r, 13) : 0;
     u3x_bits_frame(base, r, v->frame);
     if (flags & 1) {   // camera block: read and dropped
@@ -13965,6 +14040,7 @@ extern "C" U3X_FN void u3x_decode_anim(void *visitor, uint8_t *bits, uint32_t nb
             uint8_t *anim;
             if (id == DEFAULT_ANIM) anim = tabs[0] ? u3x_anim_by_index(tabs[0], a6) : nullptr;
             else if (wide) anim = u3x_anim_by_sid(group, id);
+            else if (ps3_positions) anim = u3x_anim_by_index(group, u3x_ps3_anim_index(group, id));
             else anim = u3x_anim_by_index(group, static_cast<int32_t>(id));
             if (!anim || !rd<uint8_t *>(anim, 0x28)) { u3x_v_error(v, 4); break; }
 
@@ -14533,6 +14609,33 @@ U3X_FN [[clang::minsize]] void note(uint32_t code, uint32_t used, uint32_t row, 
     st.v[BIT] = bit;
     st.pending = 1;
 }
+
+// v7.292 diagnostic: the first 3 states that fail to decode on their own are written to boot.log as their 32-bit
+// words, 9 per line (a line holds 190 characters), for the state decoder of the research tools. Nothing else changes.
+constexpr uint32_t DUMPS = 3, DUMP_WORDS = 64, DUMP_LINE = 9;
+struct Dump {
+    uint32_t w[DUMP_WORDS];
+    uint32_t bytes, flags, code;
+    uint8_t held, count;
+};
+U3X_BSS Dump dump;
+U3X_RO const char t_dump[] = "U3MP netanim: state dump, failed code ";
+U3X_RO const char t_dump_flags[] = " flags ";
+U3X_RO const char t_dump_bits[] = ", bits ";
+U3X_RO const char t_dump_space[] = " ";
+
+U3X_FN [[clang::minsize]] void keep(const uint8_t *snap, uint32_t code) {
+    if (dump.held || dump.count >= DUMPS) return;
+    const uint8_t *bits = rd<const uint8_t *>(snap, 8);
+    const uint32_t bytes = snap[0];
+    if (!ptr_ok(bits) || !bytes) return;
+    for (uint32_t i = 0; i < DUMP_WORDS; i++) dump.w[i] = i * 4 < bytes ? rd<uint32_t>(bits, i * 4) : 0;
+    dump.bytes = bytes;
+    dump.flags = rd<uint32_t>(snap, 0x308);
+    dump.code = code;
+    dump.held = 1;
+    dump.count++;
+}
 }  // namespace netanim_safe
 
 // Diagnostic for a second possible cause: the generator's two ice copies are sized at its creation (PS4 0x682f0b..
@@ -14630,7 +14733,9 @@ extern "C" U3X_FN [[clang::minsize]] int u3x_anim_commands_safe(uintptr_t base, 
         } else {
             r2_G51::g51::pose_commands(base, visitor, generator, first);
         }
-        if (!r2_G51::g51::error_of(visitor)) break;
+        const int32_t error = r2_G51::g51::error_of(visitor);
+        if (!error) break;
+        if (t < 3) keep(t == 1 ? s0 + SNAPSHOT : s0, static_cast<uint32_t>(error));
         field<uint32_t>(commands, 0x0c) = pos;
         field<uint32_t>(commands, 0x10) = top;
         for (int i = 0; i < 8; i++) field<uint64_t>(generator, 8 + static_cast<uintptr_t>(i) * 8) = ice[i];
@@ -14668,6 +14773,16 @@ extern "C" U3X_FN [[clang::minsize]] uint32_t u3x_anim_pack_checked(uintptr_t ba
 extern "C" U3X_FN [[clang::minsize]] void u3x_netanim_report(uintptr_t base, Log log) {
     using namespace netanim_safe;
     if (!log) return;
+    if (dump.held) {
+        dump.held = 0;
+        const uint32_t words = (dump.bytes + 3) / 4;
+        for (uint32_t w = 0; w < words;) {
+            Line l;
+            l.s(t_dump).d(dump.code).s(t_dump_flags).d(dump.flags).s(t_dump_bits).d(dump.bytes * 8);
+            for (uint32_t k = 0; k < DUMP_LINE && w < words; k++, w++) l.s(t_dump_space).x(dump.w[w], 8);
+            log(base, l.z());
+        }
+    }
     if (st.pending) {
         st.pending = 0;
         st.seen |= 1u << st.v[CODE];
@@ -48738,7 +48853,7 @@ XP_FN void turn_words(uint8_t *p, uint32_t words) {
 // v7.291 diagnostic (open report: on a PS3 the PC player's body breaks while the PS3 player's shots hit it; the other
 // way round looks right). After a hit event (type 17) from a PS3 player the next 3 states this PC sends to a PS3 are
 // written to boot.log, and after a hit event of this PC to a PS3 player the next 3 states a PS3 sends: the stream's
-// 32-bit words in PC order, 12 per line, 60 lines per direction at most. Nothing else changes.
+// 32-bit words in PC order, 11 per line, 60 lines per direction at most. Nothing else changes.
 namespace xp {
 struct HitDump { uint8_t out_left, in_left, out_lines, in_lines; };
 U3X_BSS HitDump hit;
@@ -48755,7 +48870,8 @@ XP_FN void hit_dump(uintptr_t base, const uint8_t *stream, uint32_t bits, bool o
     for (uint32_t w = 0; w < words && lines < HIT_LINES; lines++) {
         Line l;
         l.s(xt_xp).s(out ? xt_hit_out : xt_hit_in).d(bits);
-        for (uint32_t k = 0; k < 12 && w < words; k++, w++) l.s(xt_hit_sp).x(rd<uint32_t>(stream, w * 4), 8);
+        // v7.292: 11 words (the 12th was cut by the line's 190 characters)
+        for (uint32_t k = 0; k < 11 && w < words; k++, w++) l.s(xt_hit_sp).x(rd<uint32_t>(stream, w * 4), 8);
         st.log(base, l.z());
     }
 }
