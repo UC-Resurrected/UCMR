@@ -5,6 +5,7 @@
 #include <vector>
 #include "video_core/renderer_vulkan/vk_dma_windows.h"
 #include "video_core/renderer_vulkan/vk_low_vram.h"
+#include "video_core/renderer_vulkan/vk_memory_rules.h"
 #include "video_core/renderer_vulkan/vk_staging_rules.h"
 #include "video_core/texture_cache/depth_plane_rules.h"
 
@@ -224,6 +225,62 @@ void TestStagingTrim() {
     assert(!pair[0].free && !pair[1].free && pair[2].free);
 }
 
+void TestSpareBlockBudget() {
+    using Vulkan::MemoryPressureMark;
+    using Vulkan::SpareBlockAllowed;
+    const uint64_t budget = 3962 * MiB; // the 4 GB card of the report
+    assert(MemoryPressureMark(budget) == budget / 100 * 85);
+    assert(SpareBlockAllowed(2606 * MiB, budget));                     // the match's start
+    assert(SpareBlockAllowed(MemoryPressureMark(budget) - 1, budget)); // just under the mark
+    assert(!SpareBlockAllowed(MemoryPressureMark(budget), budget));    // at the mark
+    assert(!SpareBlockAllowed(4095 * MiB, budget));                    // past the card's size
+    assert(SpareBlockAllowed(4095 * MiB, 0));                          // no budget reading
+}
+
+void TestArenaGiveBack() {
+    using Vulkan::ArenaMemoryEntry;
+    using Vulkan::ChooseArenaMemoryToFree;
+    // 64 KiB blocks: 1024 per 64 MiB chunk
+    const uint64_t chunk = 1024;
+    const auto entries = [&] {
+        return std::vector<ArenaMemoryEntry>{
+            {.free_blocks = chunk},                                // all free
+            {.bound_blocks = 10, .free_blocks = chunk - 10},       // partly in use
+            {.free_blocks = 4 * chunk},                            // all free, bigger
+            {.quarantined_blocks = 5, .free_blocks = chunk - 5},   // unbind not submitted
+            {.free_blocks = 200, .handing_out = true},             // the reserve's current chunk
+        };
+    };
+    const uint64_t total = chunk + (chunk - 10) + 4 * chunk + (chunk - 5) + 200;
+    // keep 64 MiB: the biggest free one goes first, then the other, until under the mark
+    auto list = entries();
+    ChooseArenaMemoryToFree(list, total, chunk);
+    assert(list[0].free && !list[1].free && list[2].free && !list[3].free && !list[4].free);
+    // keep enough for all but the big one: only the big one goes
+    list = entries();
+    ChooseArenaMemoryToFree(list, total, total - 4 * chunk);
+    assert(!list[0].free && !list[1].free && list[2].free && !list[3].free && !list[4].free);
+    // keep 0: every allocation with nothing bound or quarantined goes
+    list = entries();
+    ChooseArenaMemoryToFree(list, total, 0);
+    assert(list[0].free && !list[1].free && list[2].free && !list[3].free && !list[4].free);
+    // free runs within the mark ("off" is a mark over everything): nothing goes
+    list = entries();
+    ChooseArenaMemoryToFree(list, total, total);
+    for (const auto& entry : list) assert(!entry.free);
+    list = entries();
+    ChooseArenaMemoryToFree(list, total, ~uint64_t{0} >> 16);
+    for (const auto& entry : list) assert(!entry.free);
+    // only allocations still partly in use: nothing goes however much is free
+    std::vector<ArenaMemoryEntry> busy = {{.bound_blocks = 1, .free_blocks = 8 * chunk}};
+    ChooseArenaMemoryToFree(busy, 8 * chunk, 0);
+    assert(!busy[0].free);
+    // an earlier answer is cleared
+    busy[0].free = true;
+    ChooseArenaMemoryToFree(busy, 8 * chunk, 0);
+    assert(!busy[0].free);
+}
+
 }  // namespace
 
 int main() {
@@ -233,6 +290,8 @@ int main() {
     TestLowVideoMemory();
     TestStagingFit();
     TestStagingTrim();
+    TestSpareBlockBudget();
+    TestArenaGiveBack();
     std::puts("gpu-rules-test: all passed");
     return 0;
 }

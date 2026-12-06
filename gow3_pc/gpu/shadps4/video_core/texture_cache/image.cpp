@@ -7,6 +7,7 @@
 #include "common/thread.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_memory_rules.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/blit_helper.h"
@@ -295,10 +296,55 @@ public:
         }
     }
 
+    /// gow3 6 Dec 2026: the instance whose usage and budget readers the keeper checks.
+    static void UseBudgetOf(const Vulkan::Instance& instance) {
+        budget_instance.store(&instance, std::memory_order_relaxed);
+    }
+
 private:
+    static inline std::atomic<const Vulkan::Instance*> budget_instance{nullptr};
+
+    /// gow3 6 Dec 2026: a new block is only opened below the texture cache's pressure mark (85%
+    /// of the driver's current budget): on a 4 GB card the driver's usage rose ~250 MiB after
+    /// each spare block, past the card's size. GOW3_SPARE_BLOCK_BUDGET_CHECK=0: off.
+    static bool BudgetCheck() {
+        static const bool check = [] {
+            const char* env = std::getenv("GOW3_SPARE_BLOCK_BUDGET_CHECK");
+            const bool on = !(env && env[0] == '0');
+            std::printf("GPU: spare image memory blocks %s (GOW3_SPARE_BLOCK_BUDGET_CHECK=0: off)\n",
+                        on ? "only below 85% of the driver's memory budget"
+                           : "without the budget check");
+            std::fflush(stdout);
+            return on;
+        }();
+        return check;
+    }
+    static bool BudgetAllows() {
+        const Vulkan::Instance* instance = budget_instance.load(std::memory_order_relaxed);
+        if (!BudgetCheck() || !instance || !instance->CanReportMemoryUsage()) {
+            return true;
+        }
+        const u64 usage = instance->GetDeviceMemoryUsage();
+        const u64 budget = instance->GetDeviceMemoryBudgetNow();
+        if (Vulkan::SpareBlockAllowed(usage, budget)) {
+            return true;
+        }
+        static u32 skipped = 0;
+        if (++skipped <= 16) {
+            std::printf("GPU: spare image memory block not made: %llu of %llu MiB in use (pressure "
+                        "mark %llu MiB; GOW3_SPARE_BLOCK_BUDGET_CHECK)\n",
+                        static_cast<unsigned long long>(usage >> 20),
+                        static_cast<unsigned long long>(budget >> 20),
+                        static_cast<unsigned long long>(Vulkan::MemoryPressureMark(budget) >> 20));
+            std::fflush(stdout);
+        }
+        return false;
+    }
+
     static constexpr VkDeviceSize Spare = VkDeviceSize{64} << 20;
 
     explicit SpareBlockKeeper(VmaAllocator allocator_) : allocator{allocator_} {
+        BudgetCheck(); // its log line
         std::thread{[this] { Run(); }}.detach();
     }
 
@@ -333,6 +379,9 @@ private:
             for (u32 type = 0; type < VK_MAX_MEMORY_TYPES; ++type) {
                 if (!(wanted >> type & 1) || stats.memoryType[type].unusedRangeSizeMax >= Spare) {
                     continue;
+                }
+                if (!BudgetAllows()) {
+                    break;
                 }
                 const VkMemoryRequirements requirements = {
                     .size = Spare, .alignment = 64 * 1024, .memoryTypeBits = 1u << type};
@@ -570,6 +619,7 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
     backing = &backing_images.emplace_back();
     backing->num_samples = info.num_samples;
     backing->image = UniqueImage{instance.GetDevice(), instance.GetAllocator()};
+    SpareBlockKeeper::UseBudgetOf(instance);
     backing->image.Create(image_ci);
     NoteGpuAllocation(u64(VkImage(backing->image.image)), info.guest_address, info.guest_size);
 
