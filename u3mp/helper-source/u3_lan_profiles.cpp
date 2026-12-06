@@ -5401,7 +5401,7 @@ typedef struct {
  volatile uint32_t so_c[24];char so_last[2][128];                         /* counters (SC_*), the last boot.log lines */
  char lg[16][200];volatile uint32_t lg_h,lg_t,lg_lock;char lg_last[8][200];uint32_t fr_ph[RC_MAXF];   /* v7.61 so02: boot.log lines (any thread -> so_log) */
  volatile uint32_t up_ext;   /* v7.287: the external UDP port the UPnP mapping got (pl_lport, or 3659 when the router refused 3658) */
- uint32_t pmp_st,pmp_ext,pmp_code,pmp_tries,pmp_hops,pmp_hinted;int32_t pmp_at;uint64_t pmp_sock;   /* v7.297: the gateway's port mapping (NAT-PMP), game thread only */
+ uint32_t pmp_st,pmp_ext,pmp_code,pmp_tries,pmp_strict,pmp_hinted;int32_t pmp_at;uint64_t pmp_sock;   /* v7.297: the gateway's port mapping (NAT-PMP), game thread only */
 } RcMem;
 static void so_fr_store(RcMem *m,int i,const char *name,int on,const uint8_t *com,const char *ti,const char *st,const uint8_t *data,uint32_t dl);
 static int so_tx_drain(RcMem *m);static void so_notify(RcMem *m,uint32_t type,uint32_t sz);static void so_reply(RcMem *m,uint32_t c,uint32_t sz);
@@ -5903,6 +5903,7 @@ PLA static void pl_report(RcMem *m){
  if(u==5)pl_dec(m,m->up_ext);if(u>=16){pl_cat(m," http ");pl_dec(m,m->up_http);pl_cat(m," error ");pl_dec(m,m->up_err);}
  {uint32_t g=m->pmp_st;pl_cat(m,"\nnat-pmp: ");pl_cat(m,g==PMP_ASK?"asking":g==PMP_MAPPED?"mapped UDP ":g==PMP_SILENT?"no gateway answered":g==PMP_REFUSED?"refused, code ":"not asked");   /* v7.297 */
   if(g==PMP_MAPPED){pl_dec(m,m->pmp_ext);pl_cat(m," for local ");pl_dec(m,m->pl_lport);}else if(g==PMP_REFUSED)pl_dec(m,m->pmp_code);}
+ if(m->pmp_strict)pl_cat(m,"\nnat: strict (another public port per destination)");   /* v7.298 */
  pl_cat(m,"\ncounters: sig in ");pl_dec(m,m->pl_sig_in);pl_cat(m," bad ");pl_dec(m,m->pl_sig_bad);pl_cat(m," game in ");pl_dec(m,m->pl_rxc);pl_cat(m," out ");pl_dec(m,m->pl_txc);
  pl_cat(m," dropped ");pl_dec(m,m->pl_drop);pl_cat(m," lookups ");pl_dec(m,m->pl_lookups);pl_cat(m,"/");pl_dec(m,m->pl_lookups_ok);
  pl_cat(m,"\npeers:\n");
@@ -6375,23 +6376,25 @@ PLX static void pl_say(uintptr_t base,RcMem *m,PlPeer *p,int kind){
  * What: at pl_open the gateway is asked for UDP <link port>: the address this PC uses towards the internet with its last
  * number set to 1, UDP 5351; 4 requests 250 ms apart, lifetime 120 s. The RPCN probe waits for the answer, because a mapping
  * does not change a flow the gateway already knows. Mapped: asked again at half the lifetime the gateway gave (it ends by
- * itself after the game closed). RPCN still seeing another port than the mapped one means an older flow of this local
- * port is alive in the gateway: the link then moves to a fresh local port (3660; only while no player is
- * linked) and asks again; no better there: back to 3658 for good. No answer or a refusal: everything as before. cfg upnp=0 turns this off too. Game thread only;
+ * itself after the game closed). v7.298: RPCN still seeing another port than the mapped one (and than the local one) means
+ * the gateway gives every destination its own outgoing port (strict NAT, measured on a VPN with port forwarding): the
+ * mapping then opens the way in only, no player is told that port, and nothing here can change it. That is said once in
+ * the log and in the report; the link stays on its port (v7.297 moved it to 3660 and back, which changed nothing).
+ * No answer or a refusal: everything as before. cfg upnp=0 turns this off too. Game thread only;
  * never logs an address. */
 PLA static void pl_pmp_line(RcMem *m,int kind,uint32_t a,uint32_t b){
  char l[200];int n=0;so_c_(l,&n,so_pfx);
  if(kind==0){so_c_(l,&n,"peer link: port mapping from the gateway (NAT-PMP) made, public UDP ");so_cd(l,&n,a);so_c_(l,&n," for local UDP ");so_cd(l,&n,b);}
  else if(kind==1){so_c_(l,&n,"peer link: the gateway refused a port mapping (NAT-PMP), code ");so_cd(l,&n,a);}
- else if(kind==2){so_c_(l,&n,"peer link: RPCN sees another public port than the mapped one for local UDP ");so_cd(l,&n,a);so_c_(l,&n,": the link moves to local UDP ");so_cd(l,&n,b);}
- else so_c_(l,&n,"peer link: nothing came back; this PC is behind a VPN or strict NAT (public port differs from the local one): use the VPN's port forwarding or keep the game out of the VPN");
+ else if(kind==2)so_c_(l,&n,"peer link: strict NAT: every destination sees another public port of this PC: players cannot reach it. VPN: set NAT type to moderate (port forwarding off) or keep the game out of it");
+ else so_c_(l,&n,"peer link: nothing came back; maybe a VPN or strict NAT here (public port differs from the local one). VPN: set NAT type to moderate (port forwarding off) or keep the game out of it");
  so_lput(m,-1,l,n);}
 PLA static void pl_pmp_send(RcMem *m){   /* map UDP <link port>, the public port wanted: the one we have, else the same number */
  uint32_t in=m->pl_lport,ex=m->pmp_ext?m->pmp_ext:in;
  uint8_t q[12]={0,1,0,0,(uint8_t)(in>>8),(uint8_t)in,(uint8_t)(ex>>8),(uint8_t)ex,0,0,0,120};
  plat_sock_send(m->pmp_sock,q,12,0);}
 PLA static void pl_pmp_open(RcMem *m){
- m->pmp_st=PMP_OFF;m->pmp_ext=0;m->pmp_code=0;m->pmp_tries=0;m->pmp_at=0;m->pmp_hinted=0;m->pmp_hops=0;
+ m->pmp_st=PMP_OFF;m->pmp_ext=0;m->pmp_code=0;m->pmp_tries=0;m->pmp_at=0;m->pmp_hinted=0;m->pmp_strict=0;
  if(m->pl_lport!=3658u||!plat_sock_ready()||X.ec[97]==2u)return;   /* not in the same-PC test mode, not when 3658 was taken */
  plat_sock r=plat_sock_open(2,2,17);if(r==PLAT_BADSOCK)return;
  uint32_t src=0;if(plat_sock_connect(r,m->rpcn_ip?m->rpcn_ip:0x01010101u,be16(9))>=0)src=plat_sock_local(r);   /* a UDP connect sends nothing */
@@ -6403,7 +6406,7 @@ PLA static void pl_pmp_open(RcMem *m){
  plat_sock_nonblock(s,1);m->pmp_sock=s;m->pmp_st=PMP_ASK;}
 PLA static void pl_pmp_close(RcMem *m){if(m->pmp_st==PMP_ASK||m->pmp_st==PMP_MAPPED)plat_sock_close(m->pmp_sock);m->pmp_st=PMP_OFF;m->pmp_ext=0;}
 PLA static void pl_pmp_hint(RcMem *m){   /* a link died without one packet back: say once why that is likely here */
- if(m->pmp_hinted||!m->pub_ok||m->pub_port==m->pl_lport||(m->pmp_st==PMP_MAPPED&&m->pub_port==m->pmp_ext))return;
+ if(m->pmp_hinted||m->pmp_strict||!m->pub_ok||m->pub_port==m->pl_lport||(m->pmp_st==PMP_MAPPED&&m->pub_port==m->pmp_ext))return;
  m->pmp_hinted=1;pl_pmp_line(m,3,0,0);}
 PLA static void pl_pmp_tick(RcMem *m,int32_t now){
  uint32_t st=m->pmp_st;if(st!=PMP_ASK&&st!=PMP_MAPPED)return;
@@ -6417,14 +6420,8 @@ PLA static void pl_pmp_tick(RcMem *m,int32_t now){
   uint32_t half=life/2;if(half>300u)half=300u;if(!half)half=1;
   m->pmp_at=now+(int32_t)(half*OL_TICKS_S);if(!m->pmp_at)m->pmp_at=1;
   if(st!=PMP_MAPPED||ext!=m->pmp_ext){m->pmp_ext=ext;m->pmp_st=st=PMP_MAPPED;pl_pmp_line(m,0,ext,m->pl_lport);m->pl_dirty=1;}}
- if(st==PMP_MAPPED&&m->pub_ok&&m->pub_port!=m->pmp_ext&&m->pmp_hops<2u){   /* an older flow of this local port: a fresh port; no better there: back, as before */
-  int used=0;for(int i=0;i<PL_MAX;i++)if(m->pl[i].st!=PL_FREE)used=1;
-  if(!used){uint32_t old=m->pl_lport,np=m->pmp_hops?3658u:3660u;
-   gt_close1(&pl_sock);
-   if(u3x_pl2_open(&pl_sock,np)<0){gt_close1(&pl_sock);np=old;m->pmp_hops=2;
-    if(u3x_pl2_open(&pl_sock,old)<0){gt_close1(&pl_sock);pl_on=0;pl_pmp_close(m);m->pl_dirty=1;m->pl_rep_dirty=1;return;}}
-   else{m->pmp_hops++;pl_pmp_line(m,2,old,np);}
-   m->pl_lport=np;m->pub_ok=0;m->probe_at=0;m->pmp_ext=0;m->pmp_tries=0;m->pmp_at=0;m->pmp_st=st=PMP_ASK;m->pl_dirty=1;}}
+ if(st==PMP_MAPPED&&m->pub_ok&&m->pub_port!=m->pmp_ext&&m->pub_port!=m->pl_lport&&!m->pmp_strict){   /* v7.298: another outgoing port per destination */
+  m->pmp_strict=1;pl_pmp_line(m,2,0,0);m->pl_dirty=1;}
  if(m->pmp_at&&now-m->pmp_at<0)return;
  if(st==PMP_ASK&&m->pmp_tries>=4u){m->pmp_st=PMP_SILENT;plat_sock_close(m->pmp_sock);m->pl_dirty=1;return;}
  m->pmp_tries++;pl_pmp_send(m);
