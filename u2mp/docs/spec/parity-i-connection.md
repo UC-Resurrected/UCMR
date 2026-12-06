@@ -107,8 +107,11 @@ inactive / pending / active / dead, RTT) and by `gamenet.cpp attach/detach` fill
   connections print `CONNECTION NOT FOUND` and end that connection.
 - Status (`0x4e8f1c`): the signaling state of the record's connection: **0 inactive, 1 pending, 2 active**, -1 when
   the record is missing, not in use, has no signaling connection or the query fails.
-- Quality (`0x4e8e90`): 1..5 bars from the record's round-trip time in ms (the 10 s ping of `parity-e-flow2.md` 2.3):
-  up to 49 -> 5, up to 79 -> 4, up to 119 -> 3, up to 199 -> 2, above -> 1; 0 for a negative or unknown id.
+- Quality (`0x4e8e90`): 1..5 bars from the record's latency word (the 10 s ping of `parity-e-flow2.md` 2.3). The pong
+  handler stores (now - echoed time) x 500, i.e. **half** the round trip in ms (correction 2026-12-06, maintainer
+  SPEC-link F9): up to 49 -> 5, up to 79 -> 4, up to 119 -> 3, up to 199 -> 2, above -> 1, all on that half value;
+  0 for a negative or unknown id. (`session.cpp` `bars_of` feeds the online library's round trip, not its half: an
+  open difference, not changed here.)
 
 #### 1.4.1 The unreachable list (`0x4e8978`)
 

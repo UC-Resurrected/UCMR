@@ -51,12 +51,12 @@ Equal already: custom game key (0x0009004e), slot counts (party 10, custom 10 or
 playlist's), 0x53 state, 0x55 (8 bytes), 0x58 name ("%s.%lld"), owner succession, no room password, no room
 messages. 0x52 (kind) is PC only and harmless.
 
-## 3. Game link: gaps, not applied
+## 3. Game link: gaps (L1, L2, L3, L5 applied in section 9)
 
 | # | Item | PS3 | PC | Fix |
 |---|---|---|---|---|
 | L1 | Datagram | the bit stream itself on vport 1: u8 kind (0 data, 2/3 clock request / answer, 4/5 ping / pong), kind 0: has-messages bit, seq 11, ack 10, ack bits 32, messages with relay blocks (`TRANSPORT-INTERFACE.md` 2) | `net.h` transport: 15-byte little-endian header, message frames {channel, reliable id, len}, the game packet inside channel tag 0 | a per-peer "PS3 form" in `net.cpp` / `gamenet.cpp`: send the bare bit stream, no U2MP header or frames; answer kinds 2..5 |
-| L2 | Word order | big-endian 32-bit words, PS3 length rounding unknown | native little-endian words, whole words only, other sizes dropped (`gamenet.cpp` 177 / 188) | reverse every word for PS3 peers, pad received datagrams to whole words (U3: B1) |
+| L2 | Word order | big-endian 32-bit words, ceil(bits / 8) bytes (Q2, settled: section 9) | native little-endian words, whole words only, other sizes dropped (`gamenet.cpp` 177 / 188) | reverse every word for PS3 peers, pad received datagrams to whole words (U3: B1) |
 | L3 | Topology | mesh: every member sends to every member it can reach, else through the owner with a relay list | star: clients talk only to the host (`net.cpp` accepts only the host's address) | accept PS3 packets from non-host peers, or confirm a PS3 relays through the host |
 | L4 | Session messages | NetEventMessage (type 46) codes 0x100 reserve, 0x101 reserved, 0x103, 0x105 host leaving, 0x10d, 0x10e, 0x110 mode, 0x117, 0x118..0x11a party up | our own session messages; the PC only injects mailbox entries locally | send and accept the type 46 codes for PS3 peers |
 | L5 | Clock | packet kinds 2 / 3 | session kClock / kClockSync | kinds 2 / 3 for PS3 peers |
@@ -81,7 +81,7 @@ messages. 0x52 (kind) is PC only and harmless.
 
 ## 5. Open questions (need an RPCS3 capture or more EBOOT reading)
 
-Q1 the world a PS3 uses under RPCN; Q2 the PS3 datagram length rounding and the RPCS3 6-byte header byte order;
+Q1 the world a PS3 uses under RPCN; Q2 (length settled: ceil(bits / 8), section 9) the RPCS3 6-byte header byte order;
 Q3 the payloads of 0x100 / 0x101 and the other type 46 codes; Q4 the NP message main type and body of 0x10b / 0x10c;
 Q5 whether PS3 party rooms are always hidden (then presence Join Party never shows on PS3); Q6 the tier source
 (NetPlayerData +224 on PS3) and the region value under RPCS3; Q7 every event layout in section 4; Q8 the
@@ -121,7 +121,7 @@ logs what the PS3 sends. No match yet.
   migration); a later U2MP datagram makes it a PC again.
 - L1 receive side: the transport hands every non-U2MP datagram to `on_foreign` (`net.h`); the PC logs them per kind
   (the first 8 with a hex dump, 40 with `UNCHARTED_U2MP_PS3TRACE=1`, then a summary every 10 s) and answers a PS3
-  ping (kind 4) with a pong (kind 5, the f32 echoed). Kinds 0 and 2 are not answered yet.
+  ping (kind 4) with a pong (kind 5, the f32 echoed). Kinds 0 and 2: section 9.
 - The party leader lists a PS3 member with an active link (`session.cpp ps3_member_add`): a held transport slot, the
   net id of that slot, in the roster and the NpId list, so every PC's party list shows it; removed when it leaves the
   room or its link goes down. No game link (gamenet record) to it yet.
@@ -166,3 +166,94 @@ accepts in Invites. PC log: `online: invite from <ps3>: party room <id>`, `onlin
 `party: the PS3-led party lists N member(s) from the room (owner <ps3>), our net id M`, then `ps3 link: ...` lines.
 Both list each other for 2 minutes; no `Couldn't talk to the party host`. Also note `online: world list of server ...`
 and any `online: message from <ps3> (type T, N bytes: ...)`.
+
+## 9. Game link to a PS3: packet form and topology (PLAN layers 3 and 4)
+
+Every PS3 member of our party or match room gets a game connection record of its own on this PC (host, plain member,
+member of a PS3-led party alike), and that record speaks the PS3 packet form. PC <-> PC is unchanged: PC records keep
+the U2MP transport, the tag byte and little-endian words; nothing below runs without a PS3 in our rooms.
+Code: `gamenet.cpp` (records, send / receive), `ps3_link.h` (the game-free rules, `tests/test_u2mp_ps3_link.cpp`),
+`online.cpp` (`ps3_records_tick`, `on_foreign`), `session.cpp` (`step_net_clock`, match setup restart, teardown).
+
+### 9.1 Behaviour
+
+- **Records (topology, L3).** `online.cpp ps3_records_tick` runs every frame: a peer that is a PS3, whose link is
+  active and that is in our party room or match room gets a record (`gamenet::attach_ps3`), direct (+6 = 0); it is
+  removed when the member leaves our rooms, its link goes down, online play stops or Multiplayer is left. A PS3 resets
+  its own record at the same moments, so both sides restart their sequences together. Its handle is its peer index + 1
+  (the number its link address carries). Kind-0 datagrams of **any** room member are taken, routed by where they came
+  from to that member's record; a data packet from a PS3 without a record is dropped (logged once), a ping is still
+  answered.
+- **Packet form (L1, L2).** A kind-0 packet is the bare bit stream: kind 0, has messages, sequence 11, ack 10, ack bits
+  32, the game's pack (unchanged), then one voice bit 0; each 32-bit word big-endian, ceil(bits / 8) bytes; no tag,
+  no U2MP header. An empty first packet is `00 80 10 00 00 00 00 00 00` (9 bytes), an ack-only one 8 bytes.
+- **Receive.** Any length a PS3 kind allows (kind 0 >= 8 bytes, 2 / 4 / 5 >= 5, 3 >= 9, at most 8191); kind 1 and
+  6..255 are dropped. Kind 0 by the PS3 rules: last receive first; the 11-bit sequence extends upward only (older or
+  more than 31 ahead: dropped); the ack extends upward from the highest acknowledged and above our last sequence the
+  packet is ignored ("Ignoring Packet"); fresh bits; our in-flight packets up to the ack delivered / lost; the game's
+  unpack only for a fresh packet with messages. Bits after the reliable section's end bit (the voice block) are never
+  read.
+- **Cadence (U1).** Per PS3 record from the moment it exists: a ping (kind 4, f32 link time) at once and every 10 s;
+  a data packet on the 50 ms tick when something is pending, else every 2 s, in party, lobby and match alike. The
+  timers run on gamenet's link clock (monotonic seconds), which no clock sync moves.
+- **Pings.** A ping is answered at once with kind 5 and its f32 bit for bit; a pong gives the latency (now - echo) x 500
+  (half the round trip, ms), kept per record (`gamenet::ps3_latency_ms`; the bars still use the online library's
+  round trip).
+- **Clock (L5).** A clock request (kind 2) is answered at once with kind 3 {its value, our net clock} (the clock object
+  +0xc, `session::net_ticks`), host and member alike. When the host of our game session is a PS3 (the owner of the
+  match room, else of the party room), this PC asks it (kind 2 {our net clock}) every 0.02 + 0.1 x random s until 8
+  answers came, keeps the 4 with the smallest half round trip and moves its net clock by their mean offset
+  (`session::step_net_clock`: the game clock word and the clock object). Sampling starts again for a new host, a new
+  host record and when this PC (a member) enters the match setup.
+- **Silence rule.** Only in a matchmaking room: a PS3 record with no kind-0 packet for more than 20 s is marked relayed
+  (+6 = 1) on a member PC; a host PC drops it from the party list (the room service gives us no kick) and gives it no
+  record until its link goes down or it leaves the room. Never in parties or custom games.
+- **Relays.** A PS3's relay lists are re-queued by the game's own relay in the unpack; this needs the record keys to be
+  the trackers' keys for the PS3's net ids (9.3). Relay lists toward a PS3 go out in its packet form like any message.
+- **Event layouts.** The game's pack / unpack run unchanged; while they run for a PS3 record `ps3_form::active` is set
+  (`ps3_form.h`) so the event code can pick PS3 layouts (section 4; not done here).
+
+### 9.2 Log lines (boot.log), in order
+
+A PS3 joins this PC's party (T7), or this PC joins a PS3's party (T8):
+
+1. `online: peer <ps3> is a PS3 (...)` (and in T8 `online: party: the owner <ps3> of room ... is a PS3`).
+2. `ps3 link: kind 4 (ping) from <ps3>, 5 bytes: 04 ...` (the trace of section 7).
+3. `ps3 link: peer N: game record R attached, key K, direct (PS3 packet form)`, then
+   `online: PS3 peer <ps3> is gamenet peer N (net id K)` (or `(net id 0: not known yet, placeholder key)`, followed by
+   `ps3 link: peer N: record R key 32768+N -> K` once the session knows the net id).
+4. T8 only: `ps3 link: the game session's host is PS3 peer N: net clock sampling starts`, then
+   `ps3 link: net clock: asking the PS3 host (peer N) for its clock`.
+5. `ps3 link: first data packet to peer N (record R): 9 bytes, 65 bits: 00 80 10 00 00 00 00 00 00`.
+6. `ps3 link: first data packet from peer N accepted (record R): seq S, ack A, messages 1, B bytes`.
+7. `ps3 link: peer N: first pong, latency L ms (half the round trip)`.
+8. T8: `ps3 link: net clock: 8 samples from the PS3 host: clock moved by +D ticks (a -> b)`; T7 (a PS3 member asks
+   us): `ps3 link: net clock: answered the first clock request of peer N (our clock C)` (only if the PS3 asks a party
+   host; it asks the host of its game session).
+9. `ps3 link: first message packet from peer N unpacked, seq S, B bytes` once the PS3 sends events.
+
+Refusals (each once): `ps3 link: peer N: a packet with sequence ... dropped`, `ps3 link: peer N Ignoring Packet: ack
+... > ...`, `ps3 link: peer N: a datagram of kind K, B bytes, is no PS3 packet: dropped`, `ps3 link: data from <ps3>,
+which has no game record here ...`, `ps3 link: peer N: record key K is taken by another record ...`,
+`ps3 link: peer N: ... no free connection record ...`. Removal: `online: PS3 peer <ps3>: no game record any more
+(<why>)`, `ps3 link: peer N: game record R removed`. Silence rule: `*************** PS3 peer N has left : timed out ...`.
+
+### 9.3 What is left to the next layers
+
+- **Identity (PLAN layer 6).** The record key is the net id the session gives the member today (host: its held slot;
+  member: the host's kIds; PS3-led party: the room order). The PS3 uses its own net ids (room member ids, Q11) in
+  relay lists and events; `gamenet::set_ps3_key(peer, key)` is the hook to key the record to the tracker that belongs
+  to the PS3's net id. The relay of R14 works once trackers carry the PS3's net ids and their keys match.
+- Session messages as type 46 (layer 5), the join handshake, event layouts (layer 8).
+- Not done (no PS4 offset known): writing the latency into the PS4 record (PS3 +0x170), clearing the trackers' word
+  after a clock sync (PS3 tracker +0x22c), and a PC host setting its net clock to 0 at the match setup (PS3 F7: the host
+  does; a PC host keeps its clock, as between PCs).
+
+### 9.4 Owner's first live test (T7 / T8 again)
+
+Run T7 and T8 of sections 7 and 8; both must still pass (party lists, 2 minutes together). Then read boot.log for the
+lines of 9.2 in that order: the record attached, the first data packet out with 9 bytes `00 80 10 ...`, the first data
+packet from the PS3 accepted, a first pong with a latency in the tens of ms, and in T8 the 8-sample clock line. No
+refusal line for the PS3 except at most one "dropped" right after a (re)join. On RPCS3 (log level `sys_net` Notice):
+no `[udpp2p] : recv from` line for the PC's address, and the PS3 stays in the party past 20 s. Note the sizes the trace
+shows for the PS3's kind-0 packets (Q2: they should not be multiples of 4 in general).

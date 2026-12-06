@@ -1625,6 +1625,7 @@ void teardown(bool pop, bool leaving = true) {
     log("leaving multiplayer");
     unregister_handler();
     for (int s = 0; s < kSlots; ++s) gamenet::detach(uint8_t(s));
+    gamenet::detach_all_ps3();   // the online layer makes them again for the rooms it is still in
     voice::stop();
     close_transport();
     online::on_transport_closed("Multiplayer left");
@@ -2371,6 +2372,7 @@ uint64_t state_update(int index, void *state) {
     if (index == kEstablish) {
         if (changed) {
             clock_sync_reset("match setup");   // PS3: the sample counter restarts with every connection setup
+            if (!hosting) gamenet::restart_ps3_clock_sync("match setup");   // the same with a PS3 host (SPEC-link F7)
             party_up.presses.clear();
         }
         uint8_t over = *g(kMatchOver), companion = *g(kMatchOverCompanion);
@@ -3055,6 +3057,14 @@ void send_message(int slot, const std::vector<uint8_t> &body, int except) {
 uint32_t net_ticks() {
     if (uint8_t *object = ptr_at(g(kNetClockPtr))) return get<uint32_t>(object + 0xc);
     return own_ticks();
+}
+
+// The PS3 clock sync with a PS3 host (gamenet.cpp, SPEC-link F8) moves the net clock: the game clock word it mirrors
+// (update_net_clock) and the clock object's +0xc now, so the new value holds from this frame on.
+void step_net_clock(int32_t ticks) {
+    uint8_t *clock = g(kGameClock);
+    put<uint32_t>(clock, get<uint32_t>(clock) + uint32_t(ticks));
+    if (uint8_t *object = ptr_at(g(kNetClockPtr))) put<uint32_t>(object + 0xc, get<uint32_t>(object + 0xc) + uint32_t(ticks));
 }
 
 void create_match() {
