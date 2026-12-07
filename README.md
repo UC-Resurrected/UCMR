@@ -90,7 +90,7 @@ Press **IMPORT** and follow the progress log.  Conversion takes approximately 12
 
 ## Contributing
 
-A small number of regular contributors are welcome through fork-based pull requests.
+A small number of regular contributors are welcome through fork-based pull requests. Only the maintainer builds UCMR: the build scripts and the CI need the maintainer key, so a pull request is built and tested by the maintainer after review.
 
 **In scope:** Game-breaking glitches (crashes, freezes, soft-locks, broken audio or controls) and visual issues (colours, textures, geometry, effects or HUD).
 

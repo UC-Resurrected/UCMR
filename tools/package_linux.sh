@@ -18,6 +18,7 @@
 #   QT_DIR     the Qt 6 (6.5 or newer) to build against and ship, e.g. ~/Qt/6.8.3/gcc_64; default: qtpaths6 on PATH
 # The runtime needs a C++23 compiler and its libraries (gow3_pc/build.sh); "package_linux.sh runtime" stages only it.
 set -euo pipefail
+source "$(dirname -- "$0")/maintainer_key.sh"   # built by the maintainer only
 cd -- "$(dirname -- "$0")/.."
 
 # ---------------------------------------------------------------------------------------------------------- setup

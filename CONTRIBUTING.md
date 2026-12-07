@@ -68,8 +68,9 @@ or other contributed material.
 steps in the [README](README.md#contributing), keep each PR focused on one change, and rebase your branch
 on the latest `main` before submitting.
 
-Describe the problem, how to reproduce it, what you changed and how you tested it. Contributions must be
-reviewed and tested by the maintainer before they are merged.
+Describe the problem, how to reproduce it, what you changed and how to test it. Only the maintainer builds UCMR:
+the build scripts and the CI need the maintainer key (`tools/maintainer_key.sh`), so the maintainer builds, reviews
+and tests every contribution before it is merged.
 
 ## 🔄 5. Develop against current supported versions
 

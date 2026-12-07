@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname -- "$0")/../tools/maintainer_key.sh"   # built by the maintainer only
 cd -- "$(dirname -- "$0")"
 mkdir -p out
 # One CMake build on both systems (gpu/CMakeLists.txt): the GPU library (static) and gow3-probe with every C++

@@ -21,6 +21,7 @@
 #   DEPS_PREFIX the folder with the runtime's libraries (the CI's ~/deps: the Vulkan loader, MoltenVK, licenses)
 # "package_macos.sh runtime" stages only the game runtime (dist/runtime).
 set -euo pipefail
+source "$(dirname -- "$0")/maintainer_key.sh"   # built by the maintainer only
 cd -- "$(dirname -- "$0")/.."
 
 ffmpeg=downloads/ffmpeg-8.1.1-min-macos   # tools/build_ffmpeg.sh

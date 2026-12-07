@@ -19,6 +19,7 @@
 #   X64_PACKAGE             arm64 package only: the unpacked x64 package of the same commit (the game runtime's source)
 #   NVIDIA_DLSS_LICENSE     the DLSS SDK's license file, when the DLSS files were fetched (tools/fetch_aa_files.sh)
 set -euo pipefail
+source "$(dirname -- "$0")/maintainer_key.sh"   # built by the maintainer only
 cd -- "$(dirname -- "$0")/.."
 
 # ---------------------------------------------------------------------------------------------------------- setup
