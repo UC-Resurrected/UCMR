@@ -32,25 +32,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # UCMR is built by its maintainer only (tools/maintainer_key.sh): without the secret UCMR_MAINTAINER_KEY (a pull request
-  # from a fork) the build jobs below are skipped; the maintainer builds such a change after review.
-  maintainer:
-    runs-on: ubuntu-latest
-    outputs:
-      ok: ${{ steps.key.outputs.ok }}
-    steps:
-      - id: key
-        env:
-          MAINTAINER_KEY: ${{ secrets.UCMR_MAINTAINER_KEY }}
-        run: |
-          if [[ -n $MAINTAINER_KEY ]]; then echo "ok=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo "::notice::UCMR is built by its maintainer only: no maintainer key here, the builds are skipped"
-          echo "ok=false" >> "$GITHUB_OUTPUT"
-
   # The launcher core (launcher-qt/native/build.sh): libuncharted_native.dylib, game_starter and apply_update.
   launcher-core:
-    needs: maintainer
-    if: needs.maintainer.outputs.ok == 'true'
     name: Launcher core (libuncharted_native.dylib)
     runs-on: macos-15-intel
     timeout-minutes: 30
@@ -132,8 +115,6 @@ jobs:
 
   # The importers (u2import, u3import, u3fix) and the package's build tools, as on Linux.
   importers:
-    needs: maintainer
-    if: needs.maintainer.outputs.ok == 'true'
     name: Importer core and build tools
     runs-on: macos-15-intel
     timeout-minutes: 45
@@ -185,8 +166,6 @@ jobs:
   # the package runs on (Homebrew's are built for the runner's own macOS), into ~/deps: as on Linux, plus the Vulkan
   # loader (the package ships it with MoltenVK, Vulkan on Metal), SDL3, Opus and xxHash.
   runtime:
-    needs: maintainer
-    if: needs.maintainer.outputs.ok == 'true'
     name: Game runtime and unit tests
     runs-on: macos-15-intel
     timeout-minutes: 150

@@ -19,24 +19,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # UCMR is built by its maintainer only (tools/maintainer_key.sh): without the secret UCMR_MAINTAINER_KEY (a pull request
-  # from a fork) the build jobs below are skipped; the maintainer builds such a change after review.
-  maintainer:
-    runs-on: ubuntu-latest
-    outputs:
-      ok: ${{ steps.key.outputs.ok }}
-    steps:
-      - id: key
-        env:
-          MAINTAINER_KEY: ${{ secrets.UCMR_MAINTAINER_KEY }}
-        run: |
-          if [[ -n $MAINTAINER_KEY ]]; then echo "ok=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo "::notice::UCMR is built by its maintainer only: no maintainer key here, the builds are skipped"
-          echo "ok=false" >> "$GITHUB_OUTPUT"
-
   windows:
-    needs: maintainer
-    if: needs.maintainer.outputs.ok == 'true'
     runs-on: windows-latest
     timeout-minutes: 150
     defaults:
