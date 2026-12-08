@@ -1362,13 +1362,10 @@ void gate() {
 
 std::string u3_block_reason() {
     const Value s = u3_state();
-    if (server_check_only(g.u3, u3_data(), server_id(u3_dns()))) return "";
     if (u3_running()) return s.get("image") && s.get("image")->truthy() ? "running" : "";
     const std::string status = text(s, "status");
     if ((status == "imported" || status == "partial") && !u3_pending(s).empty()) return "pending";
-    // the DNS names a server whose set is not in place yet: servers_watch starts the server phase within a second
-    if ((status == "imported" || status == "partial") && g_u3srv.done != server_id(u3_dns()) && !server_in_place(u3_data(), server_id(u3_dns())))
-        return "server";
+    // a server whose set is not in place yet: the game puts it in place itself at Play Online (UNCHARTED_U3MP_SYNC)
     return "";
 }
 
@@ -1468,6 +1465,34 @@ std::vector<std::string> u3_import_folders(const std::vector<std::string> &roots
     return goty ? keep : roots;
 }
 
+// u3import's arguments for a game folder, the player's PS3 folders and the data folder (the import, and the server phase
+// Uncharted 3 runs itself)
+std::vector<std::string> u3_import_args(const std::string &game, const std::vector<std::string> &folders, const std::string &data) {
+    std::vector<std::string> cmd = {u3import_exe(), "--ps4", game, "--data", data, "--port", g.root};
+    const std::string update = update_dir();
+    if (!update.empty()) { cmd.push_back("--ps4-update"); cmd.push_back(update); }
+    for (auto &f : u3_import_folders(folders)) { cmd.push_back("--ps3-u3"); cmd.push_back(f); }   // GOTY disc first
+    if (!text(g.config, "u3mp_ps3_u2").empty()) { cmd.push_back("--ps3-u2"); cmd.push_back(text(g.config, "u3mp_ps3_u2")); }
+    if (!text(g.config, "u3mp_ps3_elf").empty()) { cmd.push_back("--ps3-elf"); cmd.push_back(text(g.config, "u3mp_ps3_elf")); }
+    if (!u3_dns().empty()) { cmd.push_back("--dns"); cmd.push_back(u3_dns()); }
+    return cmd;
+}
+
+// The server phase (u3import --server-only) as Uncharted 3 runs it itself when the player picks Play Online
+// (UNCHARTED_U3MP_SYNC, gow3_pc runtime_level_sync.cpp): the server's game data checked and downloaded, then converted
+// while the Connecting page says "Syncing Level Data...", as PS3 downloads its live data there. Empty without a game
+// folder.
+std::vector<std::string> u3_server_command() {
+    const std::string game = game_dir();
+    if (!is_game_dir(game)) return {};
+    std::vector<std::string> folders;
+    if (const Value *f = g.config.get("u3mp_ps3_u3"))
+        for (auto &x : f->items) if (x.kind == Value::String && is_dir(x.s)) folders.push_back(x.s);
+    std::vector<std::string> cmd = u3_import_args(game, folders, u3_data());
+    cmd.push_back("--server-only");
+    return cmd;
+}
+
 void u3_import(bool silent, bool image_only, const std::string &reason, const std::string &keep, bool server) {
     if (u3_running()) {
         if (!silent) tell("info", "The import is already running.");
@@ -1510,13 +1535,7 @@ void u3_import(bool silent, bool image_only, const std::string &reason, const st
     }
 #endif
     auto start = [silent, image_only, reason, keep, server, game, folders, data]() {
-        std::vector<std::string> cmd = {u3import_exe(), "--ps4", game, "--data", data, "--port", g.root};
-        const std::string update = update_dir();
-        if (!update.empty()) { cmd.push_back("--ps4-update"); cmd.push_back(update); }
-        for (auto &f : u3_import_folders(folders)) { cmd.push_back("--ps3-u3"); cmd.push_back(f); }   // GOTY disc first
-        if (!text(g.config, "u3mp_ps3_u2").empty()) { cmd.push_back("--ps3-u2"); cmd.push_back(text(g.config, "u3mp_ps3_u2")); }
-        if (!text(g.config, "u3mp_ps3_elf").empty()) { cmd.push_back("--ps3-elf"); cmd.push_back(text(g.config, "u3mp_ps3_elf")); }
-        if (!u3_dns().empty()) { cmd.push_back("--dns"); cmd.push_back(u3_dns()); }
+        std::vector<std::string> cmd = u3_import_args(game, folders, data);
         if (image_only) cmd.push_back("--image-only");
         if (!keep.empty()) cmd.push_back("--keep-ps3-" + keep);
         else if (truthy(g.config.get("u3mp_keep_ps3")) && !server) cmd.push_back("--keep-ps3");
@@ -2050,16 +2069,10 @@ void u2_poll() {
 
 // Every second: when the DNS names a server whose set this launcher has not put in place yet (its start, a changed
 // DNS), the importer's server phase runs, never while a game runs or an update of the import is due or running (the
-// update keeps the set of its own server).
+// update keeps the set of its own server). Uncharted 2 only: Uncharted 3 runs its server phase itself when the player
+// picks Play Online (u3_env, UNCHARTED_U3MP_SYNC), as PS3 syncs its live data there.
 void servers_watch() {
     if (g.playing || g.closing || g.hold_imports) return;
-    if (u3_on() && !u3_running() && u3_pending(u3_state()).empty()) {
-        const std::string id = server_id(u3_dns());
-        if (g_u3srv.done != id) {
-            g_u3srv.done = id;
-            u3_import(true, false, "server data", "", true);
-        }
-    }
     const Value s2 = u2_state();
     const std::string st2 = text(s2, "status");
     if ((st2 == "imported" || st2 == "partial") && !u2_running() && !u2_pending(s2)) {
@@ -2075,15 +2088,7 @@ void servers_watch() {
 bool u3_confirm_play() {
     if (game_key() == "u2") return u2_confirm_play();
     if (game_key() != "u3") return true;
-    if (server_check_only(g.u3, u3_data(), server_id(u3_dns())) && stop_server_check(g.u3, g_u3srv, u3_data(), server_id(u3_dns())))
-        return true;
     if (u3_block_reason().empty()) return true;
-    if (u3_block_reason() == "server" || g.u3.automatic == "server data") {
-        gate();
-        tell("info", "Uncharted 3 is putting the game data of the community server your DNS names in place.\n\nIt can be "
-                     "played in a few seconds (progress on the Multiplayer tab).");
-        return false;
-    }
     const std::string pending = u3_pending(u3_state());
     if (!pending.empty() && !u3_running())
         u3_import(true, pending == "image",
@@ -2471,7 +2476,8 @@ void u3_ps3_values() {
 
 // the game's environment beyond the launcher's settings: Uncharted 3's multiplayer image and overlays
 void u3_env(std::vector<std::pair<std::string, Value>> &env) {
-    for (const char *k : {"UNCHARTED_U3MP_IMAGE", "UNCHARTED_U3MP_IMAGE_SHA256", "UNCHARTED_U3MP_OVERLAYS", "UNCHARTED_U3MP_VERSION"})
+    for (const char *k : {"UNCHARTED_U3MP_IMAGE", "UNCHARTED_U3MP_IMAGE_SHA256", "UNCHARTED_U3MP_OVERLAYS", "UNCHARTED_U3MP_VERSION",
+                          "UNCHARTED_U3MP_SYNC", "UNCHARTED_U3MP_SYNC_DIR", "UNCHARTED_U3MP_SYNC_LOG"})
         env.push_back({k, Value::null()});
     if (!u3_on()) return;
     u3_session_value();
@@ -2490,6 +2496,17 @@ void u3_env(std::vector<std::pair<std::string, Value>> &env) {
         for (auto &p : o->items)
             if (p.kind == Value::String && is_dir(p.s)) overlays += (overlays.empty() ? "" : ";") + p.s;
     env.push_back({"UNCHARTED_U3MP_OVERLAYS", Value::text(overlays)});
+    // Play Online: the game checks the server's game data, downloads it and converts it itself ("Syncing Level
+    // Data..."), with the server phase's command (its arguments one per line); not while an import runs here
+    if (!u3_running()) {
+        std::string sync;
+        for (const std::string &a : u3_server_command()) sync += (sync.empty() ? "" : "\n") + a;
+        if (!sync.empty()) {
+            env.push_back({"UNCHARTED_U3MP_SYNC", Value::text(sync)});
+            env.push_back({"UNCHARTED_U3MP_SYNC_DIR", Value::text(join(u3_data(), "recipe"))});
+            env.push_back({"UNCHARTED_U3MP_SYNC_LOG", Value::text(join(u3_data(), "import.log"))});
+        }
+    }
     online_env(env, "u3");
 }
 
