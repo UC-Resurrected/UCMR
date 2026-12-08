@@ -977,6 +977,8 @@ struct FpEnv {
 // plan.tsv row takes a level from them, except the 'labsrc' rows (recipe 1.35.0): the Lab level paks, from the DATA2
 // files dctools/slicepak.cpp indexes (lab_paks: the two optional Lab packs and actor-parts-7.psarc, which holds most of
 // them). netgame-order-119 follows the same files: a Lab level the level step leaves out keeps its map off.
+// registry-final takes the Lab level blocks of overlay-r3's registry from lab-trench-v1-7.psarc (its only DATA2 pieces,
+// pak23-registry/recipes): with that pack present or not, or another one, its registry differs.
 const std::vector<std::string> NET18_READS = {"net18.bin", "net18-remap.json"};
 const std::vector<std::string> LAB_SOURCES = {"build/main/actor-parts-7.psarc", "build/main/lab-multi-01-7.psarc",
                                               "build/main/lab-trench-v1-7.psarc"};
@@ -991,6 +993,7 @@ const std::map<std::string, std::vector<std::string>> DATA2_READS = {
     {"elim-pic", NET18_READS},
     {"maps-batch-dc", NET18_READS},
     {"eula-pages", {"http-cache/*"}},
+    {"registry-final", {"build/main/lab-trench-v1-7.psarc"}},
     {"netgame-order-119", {NET18_READS[0], NET18_READS[1], LAB_SOURCES[0], LAB_SOURCES[1], LAB_SOURCES[2]}},
     {"booster-table", NET18_READS},
     {"ps3-values", NET18_READS},

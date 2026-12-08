@@ -950,8 +950,10 @@ std::string recipe_fingerprint() {
 // The import's server part (recipe.cpp server_part: the files that depend on the community server's game data, with
 // their step records) is kept per server in <data>/servers/<id> (servers.hpp). A full import keeps the set of the
 // server it was made for; --server-only puts another server's set in place, or builds it first: that server's game
-// data, then the recipe on the import itself, where only the steps whose inputs differ run again (seconds; never the
-// level steps, which read no server file), then its set.
+// data, then the recipe on the import itself, where only the steps whose inputs differ run again, then its set. The
+// level and actor steps read only the server's Lab packs and actor-parts-7.psarc (recipe.cpp DATA2_READS): they run
+// again only when those packs change (the first server with them: the Lab levels and art groups are built then; the files they make are new, the
+// game adds them to its index), otherwise this takes seconds.
 
 // the game data (USRDIR) the recipe reads among these folders ("" none)
 fs::path data2_in_use(const std::vector<std::string> &folders) {

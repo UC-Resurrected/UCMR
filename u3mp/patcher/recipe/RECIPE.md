@@ -185,6 +185,12 @@ converted pak run once the conversion exists.
    Lab packs (`build/main/lab-multi-01-7.psarc`, `lab-trench-v1-7.psarc`, optional: without them the rows they feed
    are left out and those maps stay off), `actor-parts-7.psarc` and dlc-patch13; the server download fetches the Lab
    packs again, and each server set keeps the Lab files (importer `recipe.cpp` DATA2_READS / server_part).
+   In the game's own sync (Play Online, `u3import --server-only`) the steps that read a Lab pack run again only when
+   those packs change: `convert-levels-r3` (the 55 'labsrc' / 'copy' Lab level paks), `convert-actors-r3` (the 48 Lab
+   art groups), `copy-ps3-vtex1` (the Lab map pictures), `registry-final` (overlay-r3's Lab registry blocks, from
+   `lab-trench-v1-7.psarc`) and `netgame-order-119` (the maps kept off). The Lab paks and pictures are new files (the
+   game adds them to its index); the registry overlay-r3 `pak23_ps4.txt` (and net.bin / modules.bin when the maps kept
+   off change) are files the game read at start, so the first sync that brings the Lab packs asks for a restart.
    Since 2026-11-12 these three steps are C++: `u3fix.exe <step>` (sources `tools/fixes/dctools/u3fix.cpp`, `dc.cpp`
    and the `.cpp` in each step's job folder), built into `u3mp/bin` by `tools/package_windows.sh`; the importer puts
    `u3mp/bin` on PATH. Their output is byte-identical to the Python versions they replaced (recipe version unchanged: no player needs a rerun).
