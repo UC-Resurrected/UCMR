@@ -54441,8 +54441,8 @@ JP_FN void u3x_jip2_room_lost(uintptr_t base, const uint8_t *ss, uint64_t room, 
 // logged with its PS3 name) and writes the PS4 net state only where PS4 handlers are known to behave: 0x14 while it
 // decides, picks and joins, 6 while a search is out, 0x12 in a room (owner and guest: PS4's 0x11 does not wait), 0x11
 // for the owner's start (PS4's 0x11 -> 0x2c, the Custom Game path of SPEC-custom-start).
-//  * Owner exception (issue #104, memory note mm-min-players-rule): the minimum stays the helper's (2; 3 for Three Team
-//    Duel, 1 for a co-op playlist of at most 3); waits, rows and give-up are PS3's.
+//  * Owner exception (memory note mm-min-players-rule): the minimum is the owner's per mode (v7.307: 6 team modes and
+//    Three Team Duel, 4 Free-for-All and Hunter, 2 other co-op); waits, rows and give-up are PS3's.
 //  * Release gate: member data +0x2b = "capability byte 2" (top nibble 0xa = mark, bit 0 = matchmaking v2; written in
 //    every 314 by u3x_xp_md_out while +0x19 is 0). A room owner with an old PC member (no bit, not a PS3) hands the
 //    room to today's stand-in at the countdown (u3x_onm_ready). ec[2] bit 0x400 = this driver off (today's driver).
@@ -54898,12 +54898,23 @@ MM_FN const uint32_t *ng_list(const uint8_t *pl, uint32_t *n) {
     if (*n > 64) *n = 64;
     return items;
 }
-// the helper's minimum (#104, kept by the owner): 3 for Three Team Duel, 1 for a co-op playlist of at most 3, else 2
-MM_FN uint32_t minimum(uintptr_t, void *s, const uint8_t *pl, uint32_t max) {
-    uint32_t n = 0;
+// v7.307: the owner's matchmaking minimums per mode (2026-12-08): 6 for team modes (Team Deathmatch, Plunder, Team
+// Objective, Classic, Elimination, Lab) and Three Team Duel, 4 for Free-for-All, 2 for co-op (Survival, Adventure,
+// Shade Survival), 4 for Hunter (the co-op playlist of 4). A playlist of several net games takes the largest of their
+// minimums, so whichever game the vote picks can start; never above the playlist maximum. Everyone who joined plays,
+// an uneven count included (no balance kick). Custom games never check a minimum.
+MM_FN uint32_t minimum(uintptr_t base, void *s, const uint8_t *pl, uint32_t max) {
+    uint32_t n = 0, v = 0;
     const uint32_t *items = ng_list(pl, &n);
-    const uint8_t *e = n ? ng_entry(s, ng_index(s, items[0])) : nullptr;
-    uint32_t v = e && rd<uint32_t>(e, 0xc) == 1 ? 3 : max <= 3 ? 1 : 2;
+    for (uint32_t k = 0; items && k < n; k++) {
+        const uint8_t *e = ng_entry(s, ng_index(s, items[2 * k]));
+        if (!e) continue;
+        const uint32_t type = rd<uint32_t>(e, 0xc);
+        const uint32_t m = u3x_type_is_coop(base, static_cast<int32_t>(type)) == 1 ? (max >= 4 ? 4 : 2)
+                           : type == 0xe ? 4 : 6;
+        if (m > v) v = m;
+    }
+    if (!v) v = 2;   // no net game known: the smallest minimum
     return v > max ? max : v;
 }
 // N of 5.3 over the playlist's net games
