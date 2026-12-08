@@ -1572,7 +1572,9 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
 
         // WallEmblemDraw: what is drawn (the wall) times the shader's factor (3), or the colour
         // over it by the emblem's alpha (1); the target's alpha kept. Targets it cannot blend
-        // into keep the wall's values.
+        // into keep the wall's values. The factor can exceed 1 (a bright emblem on a dark wall):
+        // the decal's colour pass draws into U3's RGBA16F scene colour (16_16_16_16 Float,
+        // export ABGR_FP16, alpha a per-vertex value, not an RGBM scale), so nothing clamps it.
         if (key.wall_emblem == 1 || key.wall_emblem == 3) {
             if (key.color_buffers[cb].alpha_from_image != 0) {
                 using Factor = AmdGpu::BlendControl::BlendFactor;
