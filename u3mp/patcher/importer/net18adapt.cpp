@@ -10,11 +10,14 @@
 // and strings are found by their bytes. Those runs (known version -> new) are chained with the known version's own
 // remap (reference -> known version). Words the rebuild must keep as they were (the module header, array counts the
 // new version changed, words other files' recipes read) keep the known version's value in the reference layout.
-// The result is used only when every byte the recipes read from this file is accounted for (the safety check);
-// otherwise the import stops as before and asks for the version to be reported. It is written next to the new
-// net18.bin as net18-remap.json, where the import's input check and the dc-recipes step read it.
+// Every version is accepted (2026-12-09: every server must work): of the known versions on the PC, the one that leaves
+// the fewest bytes the recipes read without a place (and not 0 in that version) is used; a byte without a place reads
+// 0, as an entry the server removed does. The PS3 1.19 update's own net.bin is one of the known versions, so a PC
+// always has one. The result is written next to the new net18.bin as net18-remap.json, where the import's input check
+// and the dc-recipes step read it.
 #include "importer.hpp"
 #include "inflate.h"   // launcher-qt/native/inflate.h
+#include "psarc.hpp"   // dctools: Psarc (the PS3 update's own net.bin)
 #include "recipe.hpp"
 
 #include <algorithm>
@@ -340,6 +343,12 @@ std::string adapt_net18(const fs::path &new_usrdir, const std::vector<fs::path> 
     std::vector<Read> reads = recipe_reads();
     if (reads.empty()) return "the DC recipes could not be read";
     std::string why = "no known net18.bin version on this PC to adapt from";
+    struct Candidate {
+        Remap remap;
+        std::string from;
+        uint64_t total, missing, differ;
+    };
+    std::optional<Candidate> best;
     for (const fs::path &base : bases) {
         if (!is_file(base)) continue;
         const Bytes kb = u3::read_file(base);
@@ -397,31 +406,40 @@ std::string adapt_net18(const fs::path &new_usrdir, const std::vector<fs::path> 
                         }
             for (const auto &[o, w] : lit)
                 if (o + 4 <= covered.size()) std::fill(covered.begin() + long(o), covered.begin() + long(o + 4), 1);
-            // the safety check: every byte the recipes read from this file is placed by a run or kept as a word
-            uint64_t missing = 0, total = 0;
+            // every byte the recipes read from this file (each byte once, however many recipes read it): placed by a run
+            // or kept as a word, else it has no place in the new file and reads 0 (an entry the server removed, as with
+            // the hand-made remaps of 2026-11-20 and 2026-11-23, which leave 17 bytes unplaced). Every version is
+            // accepted (owner, 2026-12-09: every server must work); the base that leaves the fewest bytes different
+            // from the known version is used.
+            std::vector<uint8_t> read(RB.size() + 1, 0);
+            uint64_t total = 0, missing = 0, differ = 0;
             for (const Read &r : reads)
                 for (uint64_t x = r.off; x < r.off + r.len; x++) {
+                    const uint64_t at = std::min<uint64_t>(x, RB.size());
+                    if (read[at]) continue;
+                    read[at] = 1;
                     total++;
-                    if (x >= covered.size() || !covered[x]) { if (missing < 40 && std::getenv("U3_NET18_DEBUG")) log("unplaced " + std::to_string(x) + (r.net ? " net" : " other")); missing++; }
+                    if (x < covered.size() && covered[x]) continue;
+                    missing++;
+                    if (x >= RK.size() || RK[x] != 0) differ++;   // a known 0 stays 0: nothing lost
+                    if (std::getenv("U3_NET18_DEBUG"))
+                        log("unplaced " + std::to_string(x) + (x < RK.size() ? " known " + std::to_string(RK[x]) : ""));
                 }
-            // a few bytes may have no place: entries the server removed (they read 0, as with the hand-made remaps of
-            // 2026-11-20 and 2026-11-23, which leave the same 17 bytes unplaced); more than that is not adapted
-            if (missing > 64) {
-                why = "adapting from " + ksha.substr(0, 12) + " left " + std::to_string(missing) + " of " + std::to_string(total) +
-                      " bytes the recipes read without a place in the new file";
-                continue;
-            }
             for (const auto &[o, w] : lit) out.words.push_back({o, w});
-            write_text(new_usrdir / "net18-remap.json", json_remap(nsha, ksha, out));
-            log("game data: the server's net18.bin " + nsha.substr(0, 12) + " has a layout this release does not know; adapted on this PC from " +
-                ksha.substr(0, 12) + " (" + std::to_string(out.runs.size()) + " runs, " + std::to_string(out.words.size()) +
-                " kept words; " + std::to_string(total - missing) + " of " + std::to_string(total) + " bytes the recipes read placed)");
-            return "";
+            if (!best || differ < best->differ) best = Candidate{std::move(out), ksha, total, missing, differ};
+            if (differ == 0) break;
         } catch (const std::exception &e) {
             why = "adapting from " + ksha.substr(0, 12) + " failed: " + e.what();
         }
     }
-    return why;
+    if (!best) return why;
+    write_text(new_usrdir / "net18-remap.json", json_remap(nsha, best->from, best->remap));
+    log("game data: the server's net18.bin " + nsha.substr(0, 12) + " has a layout this release does not know; adapted on this PC from " +
+        best->from.substr(0, 12) + " (" + std::to_string(best->remap.runs.size()) + " runs, " +
+        std::to_string(best->remap.words.size()) + " kept words; " + std::to_string(best->total - best->missing) + " of " +
+        std::to_string(best->total) + " bytes the recipes read placed, " + std::to_string(best->differ) +
+        " of the others not 0 in the known version)");
+    return "";
 }
 
 fs::path known_net18_store(const fs::path &data) { return data / "servers" / "known-net18"; }
@@ -442,7 +460,8 @@ std::vector<fs::path> remembered_net18(const fs::path &store) {
     return out;
 }
 
-std::vector<fs::path> known_net18_bases(const fs::path &data, const fs::path &own_usrdir, const fs::path &rpcs3_usrdir) {
+std::vector<fs::path> known_net18_bases(const fs::path &data, const fs::path &own_usrdir, const fs::path &rpcs3_usrdir,
+                                        const fs::path &update_usrdir) {
     std::vector<fs::path> v;
     auto add = [&](const fs::path &p) {
         if (is_file(p) && std::find(v.begin(), v.end(), p) == v.end()) v.push_back(p);
@@ -452,7 +471,34 @@ std::vector<fs::path> known_net18_bases(const fs::path &data, const fs::path &ow
     if (!rpcs3_usrdir.empty()) add(rpcs3_usrdir / "net18.bin");
     std::error_code ec;
     for (const auto &e : fs::directory_iterator(data / "servers", ec)) add(e.path() / "data2" / "BCES01670DATA2" / "USRDIR" / "net18.bin");
+    if (!update_usrdir.empty()) add(own_update_net18(data, update_usrdir));
     return v;
+}
+
+fs::path own_update_net18(const fs::path &data, const fs::path &update_usrdir) {
+    const fs::path arc = update_usrdir / "dlc-patch18.psarc", dir = data / "servers" / "update-net18", out = dir / "net18.bin";
+    try {
+        if (!is_file(arc)) return {};
+        std::error_code ec;
+        // copied out again only when the update archive is newer than the copy (a new update folder)
+        if (is_file(out) && fs::last_write_time(out, ec) >= fs::last_write_time(arc, ec)) return out;
+        u3::Psarc ps(arc);
+        for (size_t i = 0; i < ps.names.size(); i++) {
+            const std::string &n = ps.names[i];
+            if (n != "build/main/bin/dc1/net.bin" && n != "/build/main/bin/dc1/net.bin") continue;
+            const Bytes b = ps.read(i + 1);
+            fs::create_directories(dir);
+            const fs::path tmp = dir / "net18.bin.tmp";
+            write_bytes(tmp, b);
+            fs::rename(tmp, out);
+            log("game data: the PS3 update's own net.bin " + sha256_hex(b).substr(0, 12) +
+                " copied out as a version to adapt a server's net18.bin from");
+            return out;
+        }
+    } catch (const std::exception &e) {
+        log(std::string("game data: the PS3 update's own net.bin could not be copied out: ") + e.what());
+    }
+    return {};
 }
 
 void remember_net18(const fs::path &store, const fs::path &usrdir) {

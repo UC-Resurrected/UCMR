@@ -265,9 +265,15 @@ bool only_unknown_net18(const std::vector<std::string> &problems) {
 }
 
 // the known net18.bin versions on this PC a new layout can be adapted from (net18adapt.cpp known_net18_bases), with the
-// player's RPCS3 game data when the recipe can use it
+// player's RPCS3 game data when the recipe can use it, and the player's own PS3 1.19 update (its net.bin: a known version
+// every player has)
 std::vector<fs::path> adapt_bases(const fs::path &data, const fs::path &own_usrdir, const std::vector<std::string> &ps3_u3) {
-    return known_net18_bases(data, own_usrdir, usable_data2(ps3_u3));
+    Inputs inp;
+    std::vector<fs::path> f;
+    for (const auto &x : ps3_u3) f.push_back(P(x));
+    inp.add_ps3_u3(f);
+    const auto upd = inp.ps3.find("update");
+    return known_net18_bases(data, own_usrdir, usable_data2(ps3_u3), upd == inp.ps3.end() ? fs::path() : upd->second);
 }
 
 // The player's game data in `from` (a USRDIR, e.g. RPCS3's) with a net18.bin version this release does not know, adapted

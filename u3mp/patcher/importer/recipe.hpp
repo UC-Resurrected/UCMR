@@ -69,8 +69,14 @@ void remember_net18(const fs::path &store, const fs::path &usrdir);   // the net
 std::vector<fs::path> remembered_net18(const fs::path &store);       // their net18.bin files, newest first
 // The net18.bin files on this PC adapt_net18 may adapt a new layout from (it skips any that is not a known version):
 // this server's copy (own_usrdir), the remembered ones (newest first), the player's RPCS3 game data (rpcs3_usrdir, ""
-// none) and every other server's copy under <data>/servers.
-std::vector<fs::path> known_net18_bases(const fs::path &data, const fs::path &own_usrdir, const fs::path &rpcs3_usrdir);
+// none), every other server's copy under <data>/servers, and last the net.bin of the player's own PS3 1.19 update
+// (update_usrdir, "" none; see own_update_net18).
+std::vector<fs::path> known_net18_bases(const fs::path &data, const fs::path &own_usrdir, const fs::path &rpcs3_usrdir,
+                                        const fs::path &update_usrdir = {});
+// The PS3 1.19 update's own net.bin (dlc-patch18.psarc build/main/bin/dc1/net.bin, net18-versions.json "8e8fcf6f..."),
+// copied out once to <data>/servers/update-net18/net18.bin: every player has it, so a server's net18.bin of any layout
+// can be adapted on a PC that holds no other known version. "" when the update has none.
+fs::path own_update_net18(const fs::path &data, const fs::path &update_usrdir);
 std::vector<fs::path> scan_dirs(const std::vector<fs::path> &roots, int max_depth = 4);
 // u3import --ps3-values ... (recipe step ps3-values, ps3values.cpp): the helper's PS3-only values file
 int ps3values_main(const std::vector<std::string> &v);
