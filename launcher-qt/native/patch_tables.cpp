@@ -973,7 +973,8 @@ Patch scope_grenade_aim() {
 }
 
 // The patches for the Uncharted 3 multiplayer image (the import's linked image, copied over the game's image at every
-// start). The patches above are not applied to it: the multiplayer build carries its own fixes. Only the multiplayer
+// start). The patches above are not applied to it: the multiplayer build carries its own fixes (the sleeping job
+// workers of job_sleep() among them; job_sleep_wait() is added here). Otherwise only the multiplayer
 // menu patches are: the Custom Game SETTINGS / ADVANCED SETTINGS drop-down rows (kind 13 in the import's menu.bin).
 // Until 2026-11-29 they sat in the list above, which the multiplayer start skips, and never reached the game.
 Patches mp_image_patches(const std::string &exe) {
@@ -983,6 +984,8 @@ Patches mp_image_patches(const std::string &exe) {
     if (env("UNCHARTED_DROPDOWN_VALUE_COLUMN", "1") != "0") patches.push_back(dropdown_value_column());
     if (env("UNCHARTED_TAB_GRADIENT", "1") != "0") patches.push_back(tab_gradient_box());
     if (env("UNCHARTED_SCOPE_GRENADE_AIM", "1") != "0") patches.push_back(scope_grenade_aim());
+    // The multiplayer image has the sleeping job workers built in; the 1 ms limit of their wait goes on top.
+    for (Patch &p : job_sleep_wait()) patches.push_back(std::move(p));
     return patches;
 }
 
@@ -1065,7 +1068,13 @@ UN_API int un_apply_image_patches(const un_path_char *image, const char *executa
 
 // The same for the Uncharted 3 multiplayer image (mp_image_patches): 0 when applied or none apply to this executable.
 UN_API int un_apply_mp_image_patches(const un_path_char *image, const char *executable, char *out, int cap) {
-    const Patches patches = mp_image_patches(executable ? executable : "");
+    Patches patches;
+    try {
+        patches = mp_image_patches(executable ? executable : "");
+    } catch (const Failure &f) {
+        int status = give(f.message, out, cap);
+        return status < 0 ? status : 1;
+    }
     if (patches.empty()) return give("", out, cap);
     const std::string list = json::dump(spec(patches));
     return un_apply_patches(image, list.c_str(), out, cap);
