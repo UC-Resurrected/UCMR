@@ -756,7 +756,7 @@ void DumpDeviceFault(const Instance& instance) {
     // gow3 9 Dec 2026: the descriptions are fixed char arrays ending at their first zero; formatted
     // as they are, an empty one came out as 256 quoted '\x00' characters
     const auto text_of=[](const auto& chars) {
-        return std::string(chars.data(),std::find(chars.begin(),chars.end(),'\0'));
+        return std::string(chars.begin(),std::find(chars.begin(),chars.end(),'\0'));
     };
     std::string text=fmt::format("GPU fault ({}): {}\n",vk::to_string(result),text_of(info.description));
     for (const auto& vendor:vendors) {
