@@ -19,24 +19,42 @@ namespace VideoCore {
 /// meets in a set with unique keys, which is not the first one, so Subtract left bytes in the
 /// set and ForEachInRange skipped intervals. Every lookup here uses one address as the key.
 struct RangeSet {
+    /// Nodes are edited in place where they can be: only an interval that touches no other one
+    /// (Add) or a hole inside one (Subtract) takes a new node.
     void Add(VAddr base_address, size_t size) {
         if (size == 0) {
             return;
         }
-        VAddr start = base_address;
+        const VAddr start = base_address;
         VAddr end = base_address + size;
         auto it = m_ranges.upper_bound(start);
         if (it != m_ranges.begin()) {
             const auto prev = std::prev(it);
             if (prev->second >= start) {
-                start = prev->first;
-                end = std::max(end, prev->second);
-                it = m_ranges.erase(prev);
+                // joins the interval before it, which grows
+                if (prev->second >= end) {
+                    return;
+                }
+                while (it != m_ranges.end() && it->first <= end) {
+                    end = std::max(end, it->second);
+                    it = m_ranges.erase(it);
+                }
+                prev->second = end;
+                return;
             }
         }
-        while (it != m_ranges.end() && it->first <= end) {
-            end = std::max(end, it->second);
-            it = m_ranges.erase(it);
+        if (it != m_ranges.end() && it->first <= end) {
+            // joins the interval after it, whose node takes the new start
+            auto node = m_ranges.extract(it++);
+            end = std::max(end, node.mapped());
+            while (it != m_ranges.end() && it->first <= end) {
+                end = std::max(end, it->second);
+                it = m_ranges.erase(it);
+            }
+            node.key() = start;
+            node.mapped() = end;
+            m_ranges.insert(it, std::move(node));
+            return;
         }
         m_ranges.emplace_hint(it, start, end);
     }
@@ -52,22 +70,31 @@ struct RangeSet {
             const auto prev = std::prev(it);
             if (prev->second > start) {
                 const VAddr prev_end = prev->second;
+                if (prev_end > end) {
+                    // a hole inside one interval
+                    if (prev->first == start) {
+                        auto node = m_ranges.extract(prev);
+                        node.key() = end;
+                        m_ranges.insert(it, std::move(node));
+                    } else {
+                        prev->second = start;
+                        m_ranges.emplace_hint(it, end, prev_end);
+                    }
+                    return;
+                }
                 if (prev->first == start) {
                     m_ranges.erase(prev);
                 } else {
                     prev->second = start;
                 }
-                if (prev_end > end) {
-                    m_ranges.emplace_hint(it, end, prev_end);
-                    return;
-                }
             }
         }
         while (it != m_ranges.end() && it->first < end) {
             if (it->second > end) {
-                const VAddr it_end = it->second;
-                it = m_ranges.erase(it);
-                m_ranges.emplace_hint(it, end, it_end);
+                // the last interval loses its start: its node takes the new one
+                auto node = m_ranges.extract(it++);
+                node.key() = end;
+                m_ranges.insert(it, std::move(node));
                 return;
             }
             it = m_ranges.erase(it);
