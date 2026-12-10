@@ -14,5 +14,16 @@ int u3fix_install(unsigned char *image, uint64_t size);
 
 #ifdef __cplusplus
 }
+
+#include <string>
+namespace level_sync {
+struct RegistryChange;
+}
+namespace u3fix {
+/* the level sync's updater of the game's level table (runtime_level_sync.h, RegistryUpdater; level_defs.cpp) once
+ * u3fix_install found its bytes, else null */
+using LevelTableUpdater = bool (*)(int game, const level_sync::RegistryChange &change, std::string &why);
+LevelTableUpdater level_table_updater();
+}  // namespace u3fix
 #endif
 #endif
