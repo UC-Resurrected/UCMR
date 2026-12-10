@@ -730,6 +730,9 @@ private:
     void step_items();
     fs::path data2;   // <out>/servers/<id>/data2/NPUA80698DATA2 when it holds usable game data (downloaded): read first
     std::string data2_fail;   // why this run's game-data download gave nothing usable ("" when it did, or none ran)
+    // the server set this run reads and keeps: the DNS's in the server phase; the import (no server contact) the one in
+    // place, else "local"
+    std::string set_id() const { return a.server_only ? servers::id_of(a.dns) : servers::import_id(out); }
     std::string fetch_data2(const std::string &elf, const fs::path &target, const fs::path &same_as, bool &same);
     void ensure_data2(const std::string &elf);
     std::string data2_digest();
@@ -1138,7 +1141,7 @@ void Importer::put_server_records(const Value &r) {
     save();
 }
 bool Importer::server_set_fits(std::string &why) {
-    const std::optional<servers::Set> s = servers::load(out, servers::id_of(a.dns));
+    const std::optional<servers::Set> s = servers::load(out, set_id());
     if (!s) why = "no set yet";
     else if (s->recipe != shipped_id_text()) why = "made for another import version";
     else if (s->data != data2_digest()) why = "the server's game data changed";
@@ -1152,7 +1155,7 @@ bool Importer::server_set_fits(std::string &why) {
 }
 // at the end of a good run: the set of the server whose game data it read
 servers::Set Importer::keep_server_set() {
-    const std::string id = servers::id_of(a.dns), recipe = text_of(state.get("recipe_id")), digest = data2_digest();
+    const std::string id = set_id(), recipe = text_of(state.get("recipe_id")), digest = data2_digest();
     Part p = server_part();
     if (build) {
         for (const auto &k : part_before.keys)
@@ -1493,7 +1496,7 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
 // one's data. The one folder of earlier launchers, <out>/ps3-data2, becomes the folder of the DNS set now. --no-check:
 // checked since the launcher started (nothing asked); --server-data-from (tests): a local folder instead of the download.
 void Importer::ensure_data2(const std::string &elf) {
-    const std::string dns = strip(a.dns), id = servers::id_of(dns);
+    const std::string dns = strip(a.dns), id = set_id();
     const fs::path own = servers::folder(out, id) / "data2" / DATA2_ID, usrdir = own / "USRDIR";
     std::error_code ec;
     if (const fs::path old = out / "ps3-data2" / DATA2_ID; isdir(old) && !isdir(own)) {

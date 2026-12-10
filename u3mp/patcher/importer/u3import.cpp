@@ -261,7 +261,9 @@ std::string copy_data2(const fs::path &from, const fs::path &target, const fs::p
 
 std::string ensure_data2(Args &a, const fs::path &data, const std::string &ps3_elf) {
     const std::string dns = strip(a.dns);
-    const fs::path own = servers::folder(data, servers::id_of(dns)) / "data2", usrdir = own / DATA2_ID / "USRDIR";
+    // the import (no DNS): the copy of the set in place, downloaded earlier by the server phase
+    const std::string id = a.server_only ? servers::id_of(dns) : servers::import_id(data);
+    const fs::path own = servers::folder(data, id) / "data2", usrdir = own / DATA2_ID / "USRDIR";
     std::string failed;   // why the download gave no usable folder
     if (!dns.empty() && a.no_check && present(usrdir / "net18.bin") && data2_problems({S(own)}).empty()) {
         a.ps3_u3.insert(a.ps3_u3.begin(), S(own));
@@ -1087,7 +1089,7 @@ int import_main(Args a) {
     // whose game data it read is kept (servers.hpp)
     bool keep_set = false;
     std::string set_recipe;
-    const std::string server_id = servers::id_of(a.dns);
+    const std::string server_id = servers::import_id(data);   // no DNS here: the set in place, else "local"
     auto finish = [&](const std::string &status, std::initializer_list<std::pair<std::string, Value>> kw = {}) {
         if (a.keep_ps3 && (status == "imported" || status == "partial") && a.only.empty() && !a.image_only) {
             try {
