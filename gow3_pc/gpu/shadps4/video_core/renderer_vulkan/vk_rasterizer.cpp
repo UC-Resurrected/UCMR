@@ -2340,7 +2340,12 @@ void Rasterizer::PrintPipeStats() {
             std::atomic<bool>& flag;
             bool allowed;
         };
+        // The newest first: they get the first OFF windows of a run.
         static Item ab_items[] = {
+            {"descriptor block", Gow3Ab::descriptor_block, Gow3Ab::descriptor_block.load()},
+            {"copy handover", Gow3Ab::copy_handover, Gow3Ab::copy_handover.load()},
+            {"begin test in place", Gow3Ab::begin_test_in_place,
+             Gow3Ab::begin_test_in_place.load()},
             {"recorder notes fast", Gow3Ab::recorder_notes_fast, Gow3Ab::recorder_notes_fast.load()},
             {"sampler memo", Gow3Ab::sampler_memo, Gow3Ab::sampler_memo.load()},
             {"stream reads untracked", Gow3Ab::stream_reads_untracked,
@@ -2382,6 +2387,10 @@ void Rasterizer::PrintPipeStats() {
                     "stream reads left out of the tracker, %llu tracked\n",
                     take(Gow3Ab::sampler_memo_hits), take(Gow3Ab::sampler_memo_misses),
                     take(Gow3Ab::stream_reads_skipped), take(Gow3Ab::tracked_binds));
+        std::printf("    descriptor pushes copied as one block: %llu; batches handed over early for "
+                    "a guest copy: %llu; render state memo tests in place: %llu\n",
+                    take(Gow3Ab::descriptor_blocks), take(Gow3Ab::copy_handovers),
+                    take(Gow3Ab::begin_tests_in_place));
         last_frames = frames;
         // The next window: all on after an OFF window, else the next allowed item off.
         for (Item& item : ab_items) {
@@ -2977,7 +2986,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             });
         }
     }
-    pipeline->BindResources(set_writes, push_data);
+    const auto infos = BoundInfos();
+    pipeline->BindResources(set_writes, push_data, &infos);
     // gow3: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
     // full-screen quad leaves an edge column unwritten).
     draw_jitter = {};
@@ -3240,7 +3250,8 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     push_data.xoffset *= target_scale[0];
     push_data.yscale *= target_scale[1];
     push_data.yoffset *= target_scale[1];
-    pipeline->BindResources(set_writes, push_data);
+    const auto infos = BoundInfos();
+    pipeline->BindResources(set_writes, push_data, &infos);
     draw_jitter = {};
     if (upscaler->Enabled() && db_desc.first && db_desc.first == camera_motion->Depth()) {
         draw_jitter = upscaler->Jitter();
@@ -3735,7 +3746,8 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     }();
     const u64 serial_before_bind = scheduler.RecordSerial();
     const auto phase_t2 = g_dispatch_phases ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    pipeline->BindResources(set_writes, push_data);
+    const auto infos = BoundInfos();
+    pipeline->BindResources(set_writes, push_data, &infos);
     const u64 serial_after_bind = scheduler.RecordSerial();
     const auto phase_t3 = g_dispatch_phases ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
@@ -3853,7 +3865,8 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
     }
 
     scheduler.EndRendering();
-    pipeline->BindResources(set_writes, push_data);
+    const auto infos = BoundInfos();
+    pipeline->BindResources(set_writes, push_data, &infos);
     if (FrameCapture::Active()) {
         const u32* args = reinterpret_cast<const u32*>(address + offset);
         FrameCapture::Dispatch(pipeline->GetStage(Shader::SwStage::Compute).pgm_hash, args[0],
@@ -6962,6 +6975,44 @@ Rasterizer::BeginSignature Rasterizer::MakeBeginSignature(const GraphicsPipeline
     return sig;
 }
 
+// gow3 10 Dec 2026 (U1 ruins, draw recording thread): the render state memo's test field by
+// field in place, the cheap ones first. A view counts only where its target is bound: elsewhere
+// MakeBeginSignature leaves both views default. Gow3Ab::begin_test_in_place.
+bool Rasterizer::SameBeginSignature(const GraphicsPipeline* pipeline,
+                                    const BeginSignature& sig) const {
+    using Sig = BeginSignature;
+    const auto& key = pipeline->GetGraphicsKey();
+    const auto& regs = Regs();
+    u32 depth_control = 0;
+    std::memcpy(&depth_control, &regs.depth_control, sizeof(u32));
+    if (sig.mrt_mask != decltype(Sig::mrt_mask)(key.mrt_mask) ||
+        sig.num_samples != decltype(Sig::num_samples)(key.num_samples) ||
+        sig.motion != decltype(Sig::motion)(key.motion_vectors) ||
+        sig.scene_started != scene_started || sig.depth_control != depth_control ||
+        sig.ids[AmdGpu::NUM_COLOR_BUFFERS] != db_desc.first ||
+        sig.generation != texture_cache.RegistryGeneration() ||
+        sig.raster_scaling != upscaler->RasterScaling() ||
+        sig.upscaler_state != upscaler->RedirectState() ||
+        sig.depth_valid != bool(regs.depth_buffer.DepthValid()) ||
+        sig.stencil_valid != bool(regs.depth_buffer.StencilValid())) {
+        return false;
+    }
+    const u32 num_color = std::bit_width(key.mrt_mask);
+    for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        const bool used = cb < num_color;
+        const VideoCore::ImageId id = used ? cb_descs[cb].first : VideoCore::ImageId{};
+        const auto samples =
+            used ? decltype(Sig::color_samples)::value_type(key.color_samples[cb])
+                 : decltype(Sig::color_samples)::value_type{};
+        if (sig.ids[cb] != id || sig.color_samples[cb] != samples ||
+            (id && !(sig.views[cb] == cb_descs[cb].second.view_info))) {
+            return false;
+        }
+    }
+    return !db_desc.first ||
+           sig.views[AmdGpu::NUM_COLOR_BUFFERS] == db_desc.second.view_info;
+}
+
 bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedStage* prepared,
                                      u32 first_image_idx, bool& barrier, TextureSet*& slot) {
     const u32 count = static_cast<u32>(stage.images.size());
@@ -7074,15 +7125,31 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         texture_set_why = {};
         begin_memo_hits = begin_memo_misses = texture_set_hits = texture_set_misses = 0;
     }
-    BeginSignature signature;
     if (memo_on) {
-        signature = MakeBeginSignature(pipeline);
         const auto& regs = Regs();
+        // In place, the signature is tested last: the other tests are cheaper (none has side
+        // effects). Off: built first and compared, as before.
+        const bool in_place = Gow3Ab::begin_test_in_place.load(std::memory_order_relaxed);
+        BeginSignature signature;
+        if (!in_place) {
+            signature = MakeBeginSignature(pipeline);
+        }
+        const auto same_signature = [&] {
+            if (!in_place) {
+                return signature == begin_memo.signature;
+            }
+            Gow3Ab::Count(Gow3Ab::begin_tests_in_place);
+            const bool same = SameBeginSignature(pipeline, begin_memo.signature);
+            if (Gow3Ab::CheckNow()) {
+                Gow3Ab::Checked(same == (MakeBeginSignature(pipeline) == begin_memo.signature));
+            }
+            return same;
+        };
         bool usable = begin_memo.valid && scheduler.IsRenderingWith(begin_memo.state) &&
                       !regs.depth_render_control.depth_clear_enable &&
-                      !regs.depth_render_control.stencil_clear_enable &&
-                      signature == begin_memo.signature;
-        for (const auto id : signature.ids) {
+                      !regs.depth_render_control.stencil_clear_enable && same_signature();
+        // (While usable, the memo's targets are this draw's.)
+        for (const auto id : begin_memo.signature.ids) {
             if (usable && id) {
                 const auto& image = texture_cache.GetImage(id);
                 usable = !image.binding.is_bound && !image.binding.needs_rebind;

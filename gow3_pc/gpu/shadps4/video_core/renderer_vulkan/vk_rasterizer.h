@@ -229,6 +229,8 @@ private:
         bool operator==(const BeginSignature&) const = default;
     };
     BeginSignature MakeBeginSignature(const GraphicsPipeline* pipeline) const;
+    /// MakeBeginSignature(pipeline) == signature, without building the signature.
+    bool SameBeginSignature(const GraphicsPipeline* pipeline, const BeginSignature& signature) const;
     struct BeginMemo {
         bool valid = false;
         BeginSignature signature;
@@ -435,6 +437,10 @@ private:
 
     u32 set_write_index{};
     Pipeline::DescriptorWrites set_writes;
+    /// The arrays set_writes point into, as bound now (Pipeline::BindResources).
+    [[nodiscard]] Pipeline::DescriptorInfos BoundInfos() const {
+        return {{buffer_infos.data(), buffer_infos.size()}, {image_infos.data(), image_infos.size()}};
+    }
     Shader::PushData push_data;
 
     // gow3: bindings point at their description instead of copying it (a hot spot): into
