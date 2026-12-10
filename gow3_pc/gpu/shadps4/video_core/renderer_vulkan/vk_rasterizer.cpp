@@ -2753,6 +2753,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     // from the upscale when the game renders below the output size.
     const auto begin_frame = [&]() {
         scene_started = false;
+        ReportSceneViewports();
         camera_motion->OnDisplayPass(cb_descs[0].first);
         if (upscaler->OnFrameStart()) {
             object_motion->InvalidateHistory();
@@ -2978,6 +2979,9 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         }
     }
     pipeline->BindResources(set_writes, push_data);
+    if (db_desc.first && db_desc.first == camera_motion->Depth()) {
+        NoteSceneViewport();
+    }
     // gow3: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
     // full-screen quad leaves an edge column unwritten).
     draw_jitter = {};
@@ -3241,6 +3245,9 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     push_data.yscale *= target_scale[1];
     push_data.yoffset *= target_scale[1];
     pipeline->BindResources(set_writes, push_data);
+    if (db_desc.first && db_desc.first == camera_motion->Depth()) {
+        NoteSceneViewport();
+    }
     draw_jitter = {};
     if (upscaler->Enabled() && db_desc.first && db_desc.first == camera_motion->Depth()) {
         draw_jitter = upscaler->Jitter();
@@ -8100,6 +8107,64 @@ void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool
                              instance.IsDynamicColorWriteMaskSupported(),
                              instance.IsAttachmentFeedbackLoopLayoutSupported(),
                              [&](auto&& command) { scheduler.Record(std::move(command)); });
+}
+
+void Rasterizer::NoteSceneViewport() {
+    const auto& regs = Regs();
+    const auto& vp = regs.viewports[0];
+    if (regs.IsClipDisabled() || vp.xscale == 0) {
+        return;
+    }
+    const auto& ctl = regs.viewport_control;
+    const float xs = ctl.xscale_enable ? vp.xscale : 1.0f;
+    const float ys = std::abs(ctl.yscale_enable ? vp.yscale : 1.0f);
+    const float xo = ctl.xoffset_enable ? vp.xoffset : 0.0f;
+    const float yo = ctl.yoffset_enable ? vp.yoffset : 0.0f;
+    const std::array<s32, 4> rect{s32(std::lround(xo - xs)), s32(std::lround(yo - ys)),
+                                  s32(std::lround(2.0f * xs)), s32(std::lround(2.0f * ys))};
+    auto& views = scene_viewports;
+    for (u32 i = 0; i < views.count; ++i) {
+        if (views.rect[i] == rect) {
+            ++views.draws[i];
+            return;
+        }
+    }
+    if (views.count < views.rect.size()) {
+        views.rect[views.count] = rect;
+        views.draws[views.count++] = 1;
+    }
+}
+
+void Rasterizer::ReportSceneViewports() {
+    // gow3 diagnostic (split screen): one line whenever the frame's set of scene viewports
+    // changes, at most 24 in a run. One full-size view = one camera per frame; two halves = the
+    // game lays out two screens.
+    auto& views = scene_viewports;
+    const auto same = [](const SceneViewports& a, const SceneViewports& b) {
+        if (a.count != b.count) {
+            return false;
+        }
+        for (u32 i = 0; i < a.count; ++i) {
+            if (std::find(b.rect.begin(), b.rect.begin() + b.count, a.rect[i]) ==
+                b.rect.begin() + b.count) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (views.count != 0 && !same(views, last_scene_viewports) && scene_viewport_lines < 24) {
+        ++scene_viewport_lines;
+        std::string text;
+        for (u32 i = 0; i < views.count; ++i) {
+            text += fmt::format(" {}x{} at {},{} ({} draws)", views.rect[i][2], views.rect[i][3],
+                                views.rect[i][0], views.rect[i][1], views.draws[i]);
+        }
+        std::printf("Scene viewports: %u this frame:%s\n", views.count, text.c_str());
+    }
+    if (views.count != 0) {
+        last_scene_viewports = views;
+    }
+    views = {};
 }
 
 void Rasterizer::UpdateViewportScissorState() const {

@@ -401,6 +401,18 @@ private:
     }
     void FillNullImages(const Shader::Info& stage, u32 image_index, vk::DescriptorImageInfo* infos,
                         u32 count, bool storage) const;
+    /// gow3 diagnostic: the distinct viewports (x, y, w, h in guest pixels) of the draws into
+    /// the scene depth this frame, and their draw counts; a line when the set changes (split
+    /// screen: one full view or two halves).
+    struct SceneViewports {
+        std::array<std::array<s32, 4>, 4> rect{};
+        std::array<u32, 4> draws{};
+        u32 count = 0;
+    };
+    SceneViewports scene_viewports, last_scene_viewports;
+    u32 scene_viewport_lines = 0;
+    void NoteSceneViewport();
+    void ReportSceneViewports();
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
     const bool host_markers_enabled;
