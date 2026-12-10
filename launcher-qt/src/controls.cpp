@@ -580,8 +580,8 @@ struct ShownBar {
 };
 QHash<QString, ShownBar> &shownBars()
 {
-    static QHash<QString, ShownBar> bars;
-    return bars;
+    static auto *bars = new QHash<QString, ShownBar>();   // never destroyed: a bar may still go after static destruction
+    return *bars;
 }
 } // namespace
 
