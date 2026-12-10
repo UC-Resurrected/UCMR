@@ -1,8 +1,9 @@
 // importer/servers.hpp: the server sets of a multiplayer data folder (Uncharted 3 and 2), servers.cpp.
 //
-// The import converts some files from the community server's game data (DATA2: Uncharted 3's net18.bin, EULA pages
-// and one actor archive; Uncharted 2's net-patch9.bin and spawn packages). Each server has its own copy of those
-// files, so the player can switch the DNS back and forth without downloading again or importing again:
+// The import converts some files from the community server's game data (DATA2: Uncharted 3's net18.bin, EULA pages,
+// one actor archive and the optional Lab map packs; Uncharted 2's net-patch9.bin and spawn packages). Each server has
+// its own copy of those files, so the player can switch the DNS back and forth without downloading again or importing
+// again:
 //
 //   <data>/servers/<id>/data2/<title>DATA2/USRDIR   that server's game data (the download, or the old ps3-data2 folder)
 //   <data>/servers/<id>/out/set.json                 the set: every file of the import that depends on it (relative to

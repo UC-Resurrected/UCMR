@@ -184,8 +184,8 @@ fs::path usable_data2(const std::vector<std::string> &folders) {
 // business). Its progress lines: start, get <path> <got> <total>, file <path> <bytes>, note <path> <text>, fail <path>
 // <text>, error <text>, done <files> <bytes> <failed>; exit 0 = complete. With same_as (a USRDIR) the program first
 // compares that copy's net18.bin with the server's and, when they are the same, fetches nothing else and prints "same
-// net18.bin" (*same set; issue 50: one small request instead of ~26 MB per import). Returns "" or what went wrong (no
-// addresses: the program prints none, and the DNS value is not logged).
+// net18.bin" (*same set; issue 50: one small request per import instead of the whole game data, ~230 MB with the Lab
+// packs). Returns "" or what went wrong (no addresses: the program prints none, and the DNS value is not logged).
 std::string fetch_data2(const std::string &dns, const std::string &ps3_elf, const fs::path &target, const fs::path &same_as = {},
                         bool *same = nullptr) {
     const fs::path lib = patcher_dir() / "online" / port::library_name("u3_online");
@@ -405,11 +405,18 @@ void copytree(const fs::path &src, const fs::path &dst) {
 }
 
 // Tests: a game-data folder on this PC (holding USRDIR) as the server's download. Like the download with --same-as: the
-// same net18.bin as same_as copies nothing.
+// same net18.bin as same_as, with every pack (build/...) the test folder has, copies nothing.
 std::string copy_data2(const fs::path &from, const fs::path &target, const fs::path &same_as, bool *same) {
     const fs::path n18 = from / "USRDIR" / "net18.bin";
     if (!is_file(n18)) return "the test game data has no USRDIR/net18.bin (" + S(from) + ")";
-    if (!same_as.empty() && is_file(same_as / "net18.bin") && sha256_file(same_as / "net18.bin") == sha256_file(n18)) {
+    bool packs = true;   // a copy made while the Lab packs were not fetched (recipe 1.15.0 to 1.34.x) lacks them
+    std::error_code ec;
+    const fs::path fb = from / "USRDIR" / "build";
+    for (auto e = fs::recursive_directory_iterator(fb, ec); packs && !ec && e != fs::recursive_directory_iterator(); e.increment(ec)) {
+        std::error_code e2;
+        if (e->is_regular_file(e2)) packs = is_file(same_as / "build" / e->path().lexically_relative(fb));
+    }
+    if (packs && !same_as.empty() && is_file(same_as / "net18.bin") && sha256_file(same_as / "net18.bin") == sha256_file(n18)) {
         log("game data: (test copy) same net18.bin");
         if (same) *same = true;
         return "";
@@ -840,8 +847,10 @@ std::string recipe_fingerprint() {
 // The import's server part (recipe.cpp server_part: the files that depend on the community server's game data, with
 // their step records) is kept per server in <data>/servers/<id> (servers.hpp). A full import keeps the set of the
 // server it was made for; --server-only puts another server's set in place, or builds it first: that server's game
-// data, then the recipe on the import itself, where only the steps whose inputs differ run again (seconds; never the
-// level steps, which read no server file), then its set.
+// data, then the recipe on the import itself, where only the steps whose inputs differ run again, then its set. The
+// level and actor steps read only the server's Lab packs and actor-parts-7.psarc (recipe.cpp DATA2_READS): they run
+// again only when those packs change (the first server with them: the Lab levels and art groups are built then; the files they make are new, the
+// game adds them to its index), otherwise this takes seconds.
 
 // the game data (USRDIR) the recipe reads among these folders ("" none)
 fs::path data2_in_use(const std::vector<std::string> &folders) {
