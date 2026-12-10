@@ -2654,11 +2654,13 @@ static bool WallEmblemRecord(const u32 wall_emblem) {
 // next look is at the draw itself. A depth-tested draw into the display buffer is named with its
 // shaders, whether a net game is on, blend, the display-space encode (DisplaySpaceBlend), its
 // depth target and viewport, and every texture its pixel shader reads: each shader pair once in
-// and once outside a net game (the campaign popup is the control), at most 48 pairs a session.
-// Nothing is drawn differently.
+// and once outside a net game (the campaign popup is the control), at most 256 pairs a session.
+// The textures are the draw's own (the prepared sharps when a worker read them). Nothing is drawn
+// differently.
 static void LogDisplayModelDraw(const AmdGpu::Regs& regs, const GraphicsPipeline* pipeline,
-                                const Shader::Info* fragment) {
-    if (!fragment || !regs.depth_control.depth_enable) {
+                                const Shader::Info* fragment, const PreparedStage* prepared) {
+    static std::atomic<bool> done{false};
+    if (!fragment || !regs.depth_control.depth_enable || done.load(std::memory_order_relaxed)) {
         return;
     }
     const auto& display = regs.color_buffers[0];
@@ -2672,7 +2674,13 @@ static void LogDisplayModelDraw(const AmdGpu::Regs& regs, const GraphicsPipeline
     const u64 pair = (u64(u32(vs_hash)) << 32 | u32(fragment->pgm_hash)) ^ u64(net_game);
     {
         std::scoped_lock lock{mutex};
-        if (named.size() >= 48 || !named.insert(pair).second) {
+        if (named.size() >= 256) {
+            done.store(true, std::memory_order_relaxed);
+            std::printf("Model in the display buffer: 256 shader pairs named, no more\n");
+            std::fflush(stdout);
+            return;
+        }
+        if (!named.insert(pair).second) {
             return;
         }
     }
@@ -2691,7 +2699,8 @@ static void LogDisplayModelDraw(const AmdGpu::Regs& regs, const GraphicsPipeline
         u32(regs.depth_control.depth_write_enable), std::abs(viewport.xscale) * 2.0f,
         std::abs(viewport.yscale) * 2.0f);
     for (u32 i = 0; i < fragment->images.size(); ++i) {
-        const auto image = fragment->images[i].GetSharp(*fragment);
+        const auto image =
+            prepared ? prepared->image_sharps[i] : fragment->images[i].GetSharp(*fragment);
         text += fmt::format("\n  ps image {}: {:#x} {}x{} fmt {}/{} type {} levels {}-{}", i,
                             image.Address(), u32(image.width) + 1, u32(image.height) + 1,
                             u32(image.GetDataFmt()), u32(image.GetNumberFmt()), u32(image.type),
@@ -2854,7 +2863,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     motion_geometry = 0;
 
     PrepareRenderState(pipeline);
-    LogDisplayModelDraw(regs, pipeline, fragment);
+    LogDisplayModelDraw(regs, pipeline, fragment,
+                        fragment ? FindPreparedStage(*fragment) : nullptr);
     const bool upscaled_instead = upscaler->CompositeFrames() && fragment &&
                                   upscaler->OnComposite(fragment->pgm_hash, cb_descs[0].first);
     if (upscaled_instead) {
