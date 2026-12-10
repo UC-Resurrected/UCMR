@@ -968,6 +968,10 @@ const std::map<std::string, std::vector<std::string>> DATA2_READS = {
 // takes net.bin from the PS3 1.19 update (dctools/psarc.cpp Ps3Index); dc-recipes reads no DATA2 at all. With the
 // server's game data (the server phase in the game) they run again with it, as their DATA2 term changes.
 const std::set<std::string> DATA2_OPTIONAL = {"convert-levels-r3", "convert-actors-r3", "convert-dc1", "dc-recipes"};
+// Steps that read only files the server gives (no copy of the player's has them): with the import's stand-in for DATA2
+// (net18.bin alone, u3import base_data2) they are skipped and run in the game when the player plays online.
+// eula-pages: the Online User Agreement pages of the server's http-cache.
+const std::set<std::string> DATA2_SERVER_ONLY = {"eula-pages"};
 // sha256 over the DATA2 files matching the patterns: "relative path<TAB>sha256\n" per file, sorted; "" for none
 std::string data2_part(const fs::path &usrdir, const std::vector<std::string> &pats) {
     if (usrdir.empty() || pats.empty()) return "";
@@ -1705,7 +1709,16 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
     if (!u2f.empty()) inp.set_ps3_u2(u2f);
     else if (!a.allow_missing_u2) inp.problems.push_back("--ps3-u2 is required: point it at your PS3 Uncharted 2 game data");
     for (const auto &l : split(inp.describe(), '\n')) print(l);
-    if (a.only.empty() && inp.ps3.count("data2")) {
+    bool base = false;   // DATA2 is the import's stand-in (net18.bin only), not the server's game data
+    if (a.no_server_data) {
+        // the import reads nothing the server gave: a DATA2 folder found among the PS3 folders is left alone
+        if (inp.ps3.erase("data2")) print("  note: the server's game data found on this PC is not read (the game converts it when you play online)");
+        if (!a.data2.empty()) {
+            inp.ps3["data2"] = P(a.data2);
+            base = true;
+            print("  PS3 U3 data2    " + a.data2 + "  [net18.bin = the PS3 1.19 update's own net.bin; no server data]");
+        }
+    } else if (a.only.empty() && inp.ps3.count("data2")) {
         // The server's game data (DATA2) is optional: the import makes everything from the player's own copies, and the
         // steps that read the server's data run in the game when the player plays online (u3import --server-only). A
         // DATA2 folder that is incomplete is not used.
@@ -1882,6 +1895,7 @@ int rebuild_overlays(const RecipeArgs &a, const std::function<void(const std::st
         for (const auto &n : val_list(s, "needs")) {
             bool ok = false;
             if (n == "ps3_data2" && DATA2_OPTIONAL.count(val_s(s, "id"))) ok = true;
+            else if (n == "ps3_data2" && base && DATA2_SERVER_ONLY.count(val_s(s, "id"))) ok = false;   // server files only
             else if (n == "ps4") ok = inp.ps4.has_value();
             else if (n == "ps3_u2") ok = inp.u2.has_value();
             else if (n == "ps3_dlcmaps") ok = true;   // optional: the step leaves out the levels of the packs not found

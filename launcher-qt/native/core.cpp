@@ -1285,6 +1285,8 @@ std::string server_line(const std::string &folder) {
     const Value a = read_json(join(join(folder, "servers"), "active.json"));
     const std::string id = text(a, "id");
     if (id.empty()) return "";
+    // "base": the import's own files (u3import / u2import make it from the player's copies alone)
+    if (id == "base") return "Server data: none yet (the game downloads and converts it when you play online).";
     return "Server data: set " + id + (text(a, "state") == "active" ? " in place." : " being put in place.");
 }
 void u3_import(bool silent, bool image_only = false, const std::string &reason = "", const std::string &keep = "");

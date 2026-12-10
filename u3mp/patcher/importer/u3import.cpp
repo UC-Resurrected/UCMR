@@ -35,6 +35,7 @@
 // Progress for the launcher: lines "@U3MP <json>". Nothing is written outside --data.
 #include "mpimage.hpp"
 #include "ps3keep.hpp"
+#include "psarc.hpp"   // dctools: Ps3Index (the PS3 update's own net.bin)
 #include "recipe.hpp"
 #include "servers.hpp"
 #include "u3fix.hpp"
@@ -94,6 +95,8 @@ struct Args {
     bool server_only = false;   // --server-only: the server phase (activate or build this DNS's server set)
     bool no_check = false;      // --no-check: the server's game data was checked since the launcher started
     std::string server_data;    // --server-data-from <folder> (tests): a local game-data folder stands in for the download
+    bool import = false;        // the import (import_main): no server data is read, base_data2 stands in for it
+    std::string base_data2;     // the import's game-data USRDIR (base_data2(): net18.bin = the PS3 update's net.bin)
 };
 
 // ------------------------------------------------------------------------------------------------ programs
@@ -334,6 +337,34 @@ std::string ensure_data2(Args &a, const fs::path &data, const std::string &ps3_e
     if (dns.empty()) return "";
     return "the game data download through the community server DNS did not give a usable folder (" + cut(failed, 700) +
            "). Check the DNS in \"Set up multiplayer\" and import again";
+}
+
+// The import reads nothing the server gave (no DATA2: not RPCS3's, not a download): the steps that read the server's
+// net18.bin read the PS3 1.19 update's own net.bin instead (dlc-patch18.psarc dc1/net.bin, else the newest net.bin of
+// the player's PS3 copies), the net game tables, modes and playlists PS3 has before it ever goes online. It is written
+// as net18.bin into the game-data folder of the import's own set, "base" (only when its content changed, so its time
+// stays and nothing reruns for it). The server phase in the game reads the server's game data instead and runs again
+// the steps whose DATA2 term differs (recipe.cpp DATA2_READS). Returns the folder's USRDIR, or empty without a PS3 net.bin.
+const char *BASE_ID = "base";
+fs::path base_data2(const fs::path &data, const std::vector<std::string> &folders) {
+    Inputs inp;
+    std::vector<fs::path> f;
+    for (const auto &x : folders) f.push_back(P(x));
+    inp.add_ps3_u3(f);
+    auto k = [&](const char *n) {
+        const auto it = inp.ps3.find(n);
+        return it == inp.ps3.end() ? std::string() : S(it->second);
+    };
+    u3::Ps3Index idx(k("disc"), k("update"), "");
+    const std::optional<Bytes> net = idx.read("dc1/ps4/net.bin");
+    if (!net) return {};
+    const fs::path usrdir = servers::folder(data, BASE_ID) / "data2" / DATA2_ID / "USRDIR", file = usrdir / "net18.bin";
+    if (!is_file(file) || read_bytes(file) != *net) {
+        fs::create_directories(usrdir);
+        write_bytes(P(S(file) + ".new"), *net);
+        fs::rename(P(S(file) + ".new"), file);
+    }
+    return usrdir;
 }
 
 // ------------------------------------------------------------------------------------------------ staged updates
@@ -672,6 +703,8 @@ RecipeResult run_recipe(const Args &a, const fs::path &data, const fs::path &ps4
     ra.continue_on_error = true;
     ra.speech_langs = a.speech_langs;
     ra.ps3_u3 = a.ps3_u3;
+    ra.no_server_data = a.import;   // the import: no DATA2 found among the folders is read
+    ra.data2 = a.base_data2;        // its stand-in: net18.bin = the PS3 update's own net.bin
     ra.only = a.only;
     if (!a.ps3_u2.empty()) ra.ps3_u2 = {a.ps3_u2};
     else ra.allow_missing_u2 = true;   // no step reads Uncharted 2 (recipe/RECIPE.md): optional here
@@ -1029,6 +1062,7 @@ int import_main(Args a) {
     // download belong to the server phase (--server-only) alone
     a.dns.clear();
     a.server_data.clear();
+    a.import = true;
     std::error_code ec;
     const fs::path data = fs::absolute(a.data).lexically_normal();
     fs::create_directories(data);
@@ -1089,7 +1123,7 @@ int import_main(Args a) {
     // whose game data it read is kept (servers.hpp)
     bool keep_set = false;
     std::string set_recipe;
-    const std::string server_id = servers::import_id(data);   // no DNS here: the set in place, else "local"
+    const std::string server_id = BASE_ID;   // the import's own set: made from the player's copies alone
     auto finish = [&](const std::string &status, std::initializer_list<std::pair<std::string, Value>> kw = {}) {
         if (a.keep_ps3 && (status == "imported" || status == "partial") && a.only.empty() && !a.image_only) {
             try {
@@ -1104,8 +1138,8 @@ int import_main(Args a) {
         for (const auto &[k, v] : kw) state.set(k, v);
         if (keep_set && (status == "imported" || status == "partial") && a.only.empty() && !a.image_only) {
             try {
-                const fs::path used = data2_in_use(a.ps3_u3);
-                if (!used.empty()) {
+                const fs::path used = P(a.base_data2);
+                if (!a.base_data2.empty()) {
                     capture_now(data, server_id, set_recipe, used);
                     state.set("server", str(server_id));
                 }
@@ -1163,13 +1197,17 @@ int import_main(Args a) {
         return finish("failed", {{"error", str(why)}, {"failed_at", str("inputs")}});
     }
     t_phase = std::chrono::steady_clock::now();
-    if (a.only.empty()) migrate_data2(data, server_id);
-    // the import contacts no server: whatever comes from the server is downloaded and converted in the game when the
-    // player plays online (server_main, run by gow3_pc runtime_level_sync.cpp); a --dns given here is not used
+    // the import contacts no server and reads nothing the server gave: whatever comes from the server (net18.bin, the
+    // Lab maps, the server's map and actor packs, the EULA pages) is downloaded and converted in the game when the player
+    // plays online (server_main, run by gow3_pc runtime_level_sync.cpp)
     log("game data: none from the server (the game downloads it when you play online)");
-    // without a DNS (import_main clears it): only copies already on this PC, no download
-    const std::string data2_pending = a.only.empty() ? ensure_data2(a, data, ps3_elf) : "";
-    if (a.only.empty()) log(fmt("timing: game-data %.1f s", secs_since(t_phase)));
+    const std::string data2_pending;
+    a.base_data2 = S(base_data2(data, a.ps3_u3));
+    if (!a.base_data2.empty())
+        log("game data: the net game tables come from the PS3 1.19 update's own net.bin (" + a.base_data2 + "/net18.bin)");
+    else
+        log("game data: no PS3 net.bin found: the steps that read net game tables run in the game when you play online");
+    log(fmt("timing: game-data %.1f s", secs_since(t_phase)));
     if (!data2_pending.empty()) log("game data: " + data2_pending);
     state.set("data2_pending", str(data2_pending));   // why the game-data download failed ("" = no download or it worked)
     ev(obj({{"phase", str("recipe")}, {"status", str("running")}}));
