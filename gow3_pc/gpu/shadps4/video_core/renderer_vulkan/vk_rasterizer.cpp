@@ -8136,9 +8136,9 @@ void Rasterizer::NoteSceneViewport() {
 }
 
 void Rasterizer::ReportSceneViewports() {
-    // gow3 diagnostic (split screen): one line whenever the frame's set of scene viewports
-    // changes, at most 24 in a run. One full-size view = one camera per frame; two halves = the
-    // game lays out two screens.
+    // gow3 diagnostic (split screen): one line the first time a frame shows a set of scene
+    // viewports not seen before in the run (at most 32 sets). One full-size view = one camera per
+    // frame; two halves = the game lays out two screens.
     auto& views = scene_viewports;
     const auto same = [](const SceneViewports& a, const SceneViewports& b) {
         if (a.count != b.count) {
@@ -8152,17 +8152,22 @@ void Rasterizer::ReportSceneViewports() {
         }
         return true;
     };
-    if (views.count != 0 && !same(views, last_scene_viewports) && scene_viewport_lines < 24) {
-        ++scene_viewport_lines;
+    const auto seen = [&] {
+        for (const auto& known : seen_scene_viewports) {
+            if (same(views, known)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (views.count != 0 && seen_scene_viewports.size() < 32 && !seen()) {
+        seen_scene_viewports.push_back(views);
         std::string text;
         for (u32 i = 0; i < views.count; ++i) {
             text += fmt::format(" {}x{} at {},{} ({} draws)", views.rect[i][2], views.rect[i][3],
                                 views.rect[i][0], views.rect[i][1], views.draws[i]);
         }
         std::printf("Scene viewports: %u this frame:%s\n", views.count, text.c_str());
-    }
-    if (views.count != 0) {
-        last_scene_viewports = views;
     }
     views = {};
 }
