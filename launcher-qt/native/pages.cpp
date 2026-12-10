@@ -325,7 +325,7 @@ Options fps_options() {
 }
 const Options FRAMES_QUEUED = {{"1", "1"}, {"2", "2"}, {"0", "Unlimited"}};
 const Options JOB_SLEEP = {{"auto", "Auto"}, {"on", "Sleep"}, {"off", "Spin"}};
-const Options LOW_VRAM = {{"off", "Off"}, {"on", "On"}, {"auto", "Auto"}};
+const Options LOW_VRAM = {{"auto", "Auto"}, {"on", "On"}, {"off", "Off"}};
 
 bool has_option(const Options &options, const std::string &v) {
     for (auto &o : options) if (o.first == v) return true;
@@ -385,13 +385,16 @@ Value page_performance(const State &state) {
                                    JOB_SLEEP, "auto")));
     page.items.push_back(section(p + "cpu", "Processor", std::move(cpu)));
 
+    // the section keeps its id ("vram"): pages that move its rows look it up by that. Lower video memory use: read by
+    // the game (vk_low_vram.h); Auto, the default, is what the game does with no setting
     Value vram = array();
-    vram.items.push_back(row(p + "row:low_vram", "Lower video memory use (experimental)",
-                             "Shrinks the game's memory reserves by about 0.5 GB, aimed at graphics cards with 2 to 4 "
-                             "GB (Uncharted 2 at 720p dropped from 2.1 to 1.5 GB). This is new and hasn't been tried "
-                             "on a real 2 GB card yet. With Auto it applies to any card that has 4 GB or less.",
-                             choice(p + "low_vram", Value::text(config_choice(state, "low_vram", "off", LOW_VRAM)),
-                                    LOW_VRAM, "")));
+    vram.items.push_back(row(p + "row:low_vram", "Lower video memory use",
+                             "Keeps smaller memory reserves on the graphics card. Resolution, textures and effects stay "
+                             "the same. On a 4 GB card, Uncharted 3 multiplayer then stayed at 60 FPS instead of "
+                             "dropping to 20-30. Auto turns it on for dedicated graphics cards with 4.5 GB or less; "
+                             "integrated graphics keep the full reserves unless this is set to On.",
+                             choice(p + "low_vram", Value::text(config_choice(state, "low_vram", "auto", LOW_VRAM)),
+                                    LOW_VRAM, "auto")));
     // above 60 FPS, a note in gold (Python's update_fps_note: int(limit) > 60)
     const std::string limit = text_of(ini_value(state, "fps_limit"));
     char *end = nullptr;
@@ -3010,11 +3013,6 @@ Value page_u3mp(const State &state) {
     }
     const bool on = status == "imported" || status == "partial";
     if (on && !ready && !running) text += " Uncharted 3 starts without multiplayer until then.";
-    // steps held for a net18.bin version this release does not know (the import says why in plain words)
-    if (const std::string held = str_or(s.get("held_note"), ""); on && !running && !held.empty()) {
-        text += " " + held;
-        colour = GOLD;
-    }
     setup.push_back(bold_label(p + "status", text, colour));
     setup.push_back(label(p + "note", "Takes a few hours and keeps running when the launcher is closed. After a launcher "
                                       "update only what changed is redone.", DIM, CARD, 9));
@@ -3250,6 +3248,7 @@ Value page_graphics(const State &state) {
                                              take_row(cpu, "native:performance:row:job_sleep")}));
     }
     page.items.push_back(std::move(rate));
+    page.items.push_back(std::move(vram));   // Lower video memory use (the fps note is moved to Frame rate above)
 
     Value counter = take_section(display, "native:display:counter");
     std::vector<Value> style;
@@ -3519,7 +3518,7 @@ Value page_audio(const State &state) {
 
 Value page_experimental(const State &state) {
     Value perf = page_performance(state);
-    Value cpu = take_section(perf, "native:performance:cpu"), vram = take_section(perf, "native:performance:vram");
+    Value cpu = take_section(perf, "native:performance:cpu");
     Value page = array();
     page.items.push_back(label("native:experimental:intro",
                                "Features still being tested. They can cause glitches, slowdowns or crashes, so turn one "
@@ -3528,7 +3527,6 @@ Value page_experimental(const State &state) {
                                MUTED, CARD, 10));
     std::vector<Value> speed;
     speed.push_back(take_row(cpu, "native:performance:row:multithreaded"));
-    speed.push_back(take_row(vram, "native:performance:row:low_vram"));
     page.items.push_back(section("native:experimental:performance", "Performance", with_separators(std::move(speed))));
     std::vector<Value> quality;
     quality.push_back(toggle_row(state, "hires_shadows"));

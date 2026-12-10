@@ -753,9 +753,14 @@ void DumpDeviceFault(const Instance& instance) {
     info.pVendorInfos=vendors.data();
     counts.vendorBinarySize=0;
     const auto result=device.getFaultInfoEXT(&counts,&info);
-    std::string text=fmt::format("GPU fault ({}): {}\n",vk::to_string(result),info.description);
+    // gow3 9 Dec 2026: the descriptions are fixed char arrays ending at their first zero; formatted
+    // as they are, an empty one came out as 256 quoted '\x00' characters
+    const auto text_of=[](const auto& chars) {
+        return std::string(chars.begin(),std::find(chars.begin(),chars.end(),'\0'));
+    };
+    std::string text=fmt::format("GPU fault ({}): {}\n",vk::to_string(result),text_of(info.description));
     for (const auto& vendor:vendors) {
-        text+=fmt::format("GPU fault vendor: {} code={:x} data={:x}\n",vendor.description,
+        text+=fmt::format("GPU fault vendor: {} code={:x} data={:x}\n",text_of(vendor.description),
                           (unsigned long long)vendor.vendorFaultCode,
                           (unsigned long long)vendor.vendorFaultData);
     }
@@ -1005,6 +1010,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     // gow3 diagnostics: a submit the driver held for more than 8 ms (hitch reports: 70 ms in the
     // NVIDIA driver, kernel calls), with the images registered since the previous slow one.
     const auto submit_start = std::chrono::steady_clock::now();
+    Gow3Stats::queue_submits.fetch_add(1, std::memory_order_relaxed);
     auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
     if (const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
                                                                    submit_start)
