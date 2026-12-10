@@ -159,6 +159,8 @@ FrameSummary SummarizeFrames(const double* sorted_ms, std::size_t count);
 void Start(const Vulkan::Instance& instance);
 /// Every flip (videoout driver.cpp): NoteFlip plus the long-frame event.
 void OnFlip();
+// A normal end ("window closed", "program end"): one "Perf event: exit" line; the log thread stops.
+void NoteExit(const char* why);
 /// With the switch on, from the 5 s frame statistics (flip thread, no system call): the
 /// "Perf frames (5 s)" line. `sorted_ms` are the window's frame lengths, sorted.
 void ReportFrames(const double* sorted_ms, std::size_t count, double window_s);

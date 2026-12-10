@@ -37,6 +37,7 @@ constexpr std::int64_t Second = 1'000'000'000;
 constexpr std::int64_t LongFrameNs = 250'000'000; ///< a frame this long is an event
 const Vulkan::Instance* g_instance = nullptr;
 std::int64_t g_start_ns = 0;
+std::atomic<bool> g_stopping{false}; // the program is ending: the log thread stops touching anything
 
 // Last known numbers, refreshed every 5 s by the log thread, for the event lines (which must not
 // query the system on the frame path).
@@ -289,8 +290,12 @@ void LogThread() {
     std::int64_t window_start = NowNs();
     unsigned tick = 0;
     RefreshMemory();
+    bool first_frame_reported = false;
     for (;;) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (g_stopping.load(std::memory_order_acquire)) {
+            return;
+        }
         const std::int64_t now = NowNs();
         std::uint64_t cur[NumFlipCounters], d[NumFlipCounters];
         ReadFlipCounters(cur);
@@ -308,6 +313,14 @@ void LogThread() {
             PrintLine("Perf event: no frame for " + std::to_string((now - last_flip) / Second) + " s at " +
                       std::to_string(int(SecondsSinceStart(now))) + " s (after frame " + std::to_string(flips) +
                       "); in the last second: " + WaitsText(d, double(Second)) + "; " + MemoryText());
+        }
+
+        // No first frame 20 s after the renderer started (a start that hangs or loads very long): once.
+        if (!first_frame_reported && flips == 0 && now - g_start_ns > 20 * Second) {
+            first_frame_reported = true;
+            PrintLine("Perf event: no first frame " + std::to_string(int(SecondsSinceStart(now))) +
+                      " s after the renderer started; in the last second: " + WaitsText(d, double(Second)) + "; " +
+                      MemoryText());
         }
 
         // Loading: reads over 4 MiB/s; it ends after 3 quiet seconds.
@@ -399,13 +412,20 @@ void Fatal(const char* what) {
 }
 
 void AtExit() {
-    char text[160];
-    std::snprintf(text, sizeof(text), "Perf event: exit at %.1f s after %llu frames (a normal end)",
-                  SecondsSinceStart(NowNs()), static_cast<unsigned long long>(Flips()));
-    PrintLine(text);
+    NoteExit("program end");
 }
 
 } // namespace
+
+void NoteExit(const char* why) {
+    if (g_start_ns == 0 || g_stopping.exchange(true)) {
+        return; // not started, or already reported
+    }
+    char text[200];
+    std::snprintf(text, sizeof(text), "Perf event: exit (%s) at %.1f s after %llu frames (a normal end)", why,
+                  SecondsSinceStart(NowNs()), static_cast<unsigned long long>(Flips()));
+    PrintLine(text);
+}
 
 void Start(const Vulkan::Instance& instance) {
     static std::once_flag once;

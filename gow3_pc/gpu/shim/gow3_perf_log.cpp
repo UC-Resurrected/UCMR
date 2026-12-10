@@ -562,7 +562,8 @@ std::string SafeEnvValue(std::string_view name, std::string_view value) {
         "NAME",   "NPID",  "PASS",   "PASSWORD", "TOKEN",  "SECRET", "TICKET", "ACCOUNT", "LOGIN",
         "EMAIL",  "MAIL",  "SERVER", "RELAY",    "ADDR",   "ADDRESS", "IP",    "DNS",     "URL",
         "PEER",   "FRIEND", "ONLINE", "RPCN",    "PSN",    "ROOM",   "LOBBY",  "SESSION", "AUTH",
-        "COOKIE", "CRED",  "CREDENTIALS", "HOSTNAME"};
+        "COOKIE", "CRED",  "CREDENTIALS", "HOSTNAME", "USER", "PLAYER", "NICK", "CLAN", "TAG",
+        "TITLE",  "ID"};
     for (std::size_t at = 0; at <= name.size();) {
         std::size_t end = name.find('_', at);
         if (end == std::string_view::npos) {
@@ -614,13 +615,20 @@ std::string SafeEnvValue(std::string_view name, std::string_view value) {
     if (value.size() > 64) {
         return "<set, " + std::to_string(value.size()) + " characters>";
     }
-    std::string out{value};
-    for (char& c : out) {
-        if (static_cast<unsigned char>(c) < 0x20) {
-            c = ' ';
+    // Only values that look like a setting are printed: numbers, switches and short lowercase words
+    // ("on", "auto", "pointers 256", "0.3"). Anything else (mixed case, other characters) could be a
+    // name under a variable name not listed above, so it shows as <set>.
+    if (value.size() > 32) {
+        return "<set, " + std::to_string(value.size()) + " characters>";
+    }
+    for (const char c : value) {
+        const bool fine = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ' ' || c == '.' ||
+                          c == ',' || c == ':' || c == '+' || c == '-' || c == '_' || c == 'x';
+        if (!fine) {
+            return "<set>";
         }
     }
-    return out;
+    return std::string{value};
 }
 
 std::vector<std::string> EnvLines() {

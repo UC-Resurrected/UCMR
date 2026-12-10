@@ -37,6 +37,12 @@ int main() {
     assert(L::SafeEnvValue("GOW3_SHARPNESS", "0.3") == "0.3");
     assert(L::SafeEnvValue("UNCHARTED_LAUNCHER_VERSION", "0.86.015") == "0.86.015");
     assert(L::SafeEnvValue("GOW3_USER_NAME", "bob") == "<set>");
+    assert(L::SafeEnvValue("GOW3_TITLE", "Uncharted 3") == "<set>");
+    assert(L::SafeEnvValue("GOW3_USER_ID", "1000") == "<set>");
+    assert(L::SafeEnvValue("GOW3_SOMETHING_NEW", "SomePlayer") == "<set>");   // mixed case: maybe a name
+    assert(L::SafeEnvValue("GOW3_SOMETHING_NEW", "some player!") == "<set>");
+    assert(L::SafeEnvValue("GOW3_UPSCALER", "fsr3") == "fsr3");
+    assert(L::SafeEnvValue("GOW3_FSR4_PRESET", "balanced") == "balanced");
     assert(L::SafeEnvValue("UNCHARTED_U2MP_NPID", "bob123") == "<set>");
     assert(L::SafeEnvValue("UNCHARTED_U2MP_RELAY", "1.2.3.4:31313") == "<set>");
     assert(L::SafeEnvValue("UNCHARTED_ONLINE_TOKEN", "abcdef0123456789") == "<set>");
@@ -46,8 +52,8 @@ int main() {
     assert(L::SafeEnvValue("GOW3_SOMETHING", "someone@example") == "<set>");
     assert(L::SafeEnvValue("GOW3_CONFIG", "C:\\Users\\bob\\UCMR\\probe-u3.ini") == "<path>/probe-u3.ini");
     assert(L::SafeEnvValue("GOW3_PAD_FILE", "/Users/bob/Library/UCMR/probe-pad.txt") == "<path>/probe-pad.txt");
-    assert(L::SafeEnvValue("GOW3_GPU_USER_DIR", "/home/bob/") == "<path>");
-    assert(L::SafeEnvValue("GOW3_GPU_USER_DIR", "C:\\Users\\bob") == "<path>");
+    assert(L::SafeEnvValue("GOW3_SHADER_DIR", "/home/bob/") == "<path>");
+    assert(L::SafeEnvValue("GOW3_SHADER_DIR", "C:\\Users\\bob") == "<path>");
     assert(Contains(L::SafeEnvValue("GOW3_JITTER_PS", std::string(100, 'a')), "100 characters"));
 
     SetTestEnv("GOW3_TEST_PERF_PATH", "/Users/secretperson/Library/file.txt");

@@ -11,7 +11,7 @@ folder, and environment values that could hold such data show `<set>`.
 
 | Line | What it tells you |
 |---|---|
-| `Perf header: game ..., launcher ...` | Game key, launcher version, and whether the 5 s lines are on. |
+| `Perf header: game ..., launcher ...` (printed when the renderer starts) | Game key, launcher version, and whether the 5 s lines are on. |
 | `Perf header: system:` | OS name and version, `Rosetta 2` on Apple silicon, `x64 emulation on Arm64` on Windows on Arm, Wine. Also processor model, cores and threads, installed and free RAM. |
 | `Perf header: power:` | Battery or mains power. Thermal state on macOS. |
 | `Perf header: GPU:` | Graphics card, vendor, driver name and version (MoltenVK's version on a Mac), Vulkan version, and unified memory yes/no (integrated GPU). |
@@ -20,11 +20,12 @@ folder, and environment values that could hold such data show `<set>`.
 | `Perf header: env:` | Every `GOW3_*`, `UNCHARTED_*`, `MVK_CONFIG_*` and `ROSETTA_*` variable, test-env.txt lines included. A path keeps only its last part. |
 | `Perf event: long frame N ms` | A frame over 250 ms and what filled it. It shows the GPU command thread's idle share (waiting for the game), the waits on the GPU, the recording thread, host copies, a presentation frame and U3 job counters, plus compiles and MiB read from files. Limit: 5 per 5 s, 200 per run. |
 | `Perf event: no frame for N s` | No frame for 2 s or more (a hang or a load without a loading screen), with the last second's waits and the memory. Printed once per gap. |
+| `Perf event: no first frame N s after the renderer started` | A start that shows no frame within 20 s (hang or very long load), with waits and memory. Once per run. |
 | `Perf event: loading ... took N s` | A stretch of file reads over 4 MiB/s, with MiB read, files opened, FPS during it, and the same waits. |
 | `Perf event: N shader/pipeline compiles` | 10 or more compiles on the GPU thread in 5 s, which means pipeline cache misses. |
 | `Perf event: out of memory` | A Vulkan call ran out of video or host memory, with the memory numbers at that moment. |
 | `Perf event: GPU device lost` | Time, frame, last FPS and last known memory when the device was lost. The fault report, checkpoints and MoltenVK's own reason follow it. |
-| `Perf event: stop (...)` / `Perf event: exit` | An assertion stopped the game, or the game ended normally. If neither line is there, the process was killed or crashed outside our handlers. |
+| `Perf event: stop (...)` / `Perf event: exit (...)` | An assertion stopped the game, or the game ended normally (window closed, or program end). If neither line is there, the process was killed, crashed (see the fault lines above), or stopped on an unsupported call (`STOP:`). |
 | `Slow 5 s (n)` | With the switch off: a window with under half the usual frames, and where the time went. |
 
 ## With the Performance log switch (every 5 s)
