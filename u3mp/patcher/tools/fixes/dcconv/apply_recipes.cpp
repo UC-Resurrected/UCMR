@@ -164,7 +164,8 @@ int coop_look_colours(Bytes &looks, const Bytes &store_bytes) {
 // it clear, aiming is over the shoulder (the aim field of view), the zoom button brings the scope (the zoomed field of
 // view), and the aimed grenade throw keeps its full arc. Those four words are taken from the player's PS3 1.19 net.bin
 // (the PS3 record is big-endian with 4-byte pointers, so the flag sits 0x14 bytes earlier there); each PS4 word must
-// still hold the PS3 1.13 value, else the step stops. Single player reads another table. Returns the words changed.
+// still hold the PS3 1.13 value, else the rule throws (the caller then leaves the file as the recipe builds it). Single
+// player reads another table. Returns the words changed.
 const char *NAL_KEY = "overlay-r3/dc1/ps4/net-always-loaded.bin";
 int tau_aim_119(Bytes &nal, const Bytes &net113, const Bytes &net119) {
     static constexpr uint32_t MP_WEAPONS = 0x9e354807, TAU = 0x8458e3f0;
@@ -326,9 +327,19 @@ int dc_recipes(const std::vector<std::string> &argv) {
                 looks_size = out.size();
             }
             if (key == NAL_KEY) {
-                const std::optional<Bytes> n113 = src("ps3/patch13:dc1/ps4/net.bin"), n119 = src("ps3/patch18:dc1/ps4/net.bin");
-                if (!n113 || !n119) throw Fail("the PS3 1.13 / 1.19 net.bin not found");
-                std::printf("net-always-loaded.bin: %d Tau Sniper aim values as on PS3 1.19\n", tau_aim_119(out, *n113, *n119));
+                // the Tau rule only adds to the recipe's file: when it cannot apply (a PS3 net.bin missing, a word that is
+                // not the 1.13 value, records that do not line up) the file stays as the recipe builds it, whole, and the
+                // import goes on
+                Bytes tau = out;
+                try {
+                    const std::optional<Bytes> n113 = src("ps3/patch13:dc1/ps4/net.bin"), n119 = src("ps3/patch18:dc1/ps4/net.bin");
+                    if (!n113 || !n119) throw Fail("the PS3 1.13 / 1.19 net.bin not found");
+                    const int n = tau_aim_119(tau, *n113, *n119);
+                    out.swap(tau);
+                    std::printf("net-always-loaded.bin: %d Tau Sniper aim values as on PS3 1.19\n", n);
+                } catch (const std::exception &ex) {
+                    std::printf("net-always-loaded.bin: Tau Sniper aim rule skipped, its values stay as on PS4 (%s)\n", ex.what());
+                }
             }
             if (key == MODULES_KEY) {   // the looks module's size word: the looks.bin this step writes
                 if (!looks_size) {
