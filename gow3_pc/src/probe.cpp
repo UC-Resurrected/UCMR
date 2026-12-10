@@ -1485,6 +1485,7 @@ static int probe_main(int argc, char **argv) {
 #endif
     u3fix_install(image, size);   /* src/u3fix (C++): Uncharted 3 fixes found by their bytes */
     /* Play Online's sync: the server level registry's changes into the running game (none: a restart reads them) */
+    u3fix::set_guest_tcb(runtime_thread_guest_tcb);
     level_sync::set_registry_updater(3, u3fix::level_table_updater());
     debug_menus_install(image, size);   /* src/debug_menus.cpp (C++): U1/U2/U3 debug mode menu combos */
     sid_names_install(image, size);   /* src/sid_names.cpp (C++): U1/U2/U3 names for ids from the game data files */

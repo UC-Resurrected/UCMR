@@ -24,6 +24,9 @@ namespace u3fix {
  * u3fix_install found its bytes, else null */
 using LevelTableUpdater = bool (*)(int game, const level_sync::RegistryChange &change, std::string &why);
 LevelTableUpdater level_table_updater();
+/* the calling thread's guest TCB (runtime_thread_guest_tcb): the updater checks it runs on a game thread */
+using GuestTcb = uint64_t *(*)();
+void set_guest_tcb(GuestTcb tcb);
 }  // namespace u3fix
 #endif
 #endif

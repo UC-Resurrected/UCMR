@@ -16,8 +16,10 @@
 // The reader takes its lists from a heap allocator object of the game's own kind (0xd9abf0 set-up, 0xd9b1b0 memory),
 // as the boot loader hands it one: here its memory is a block of the runtime that is never given back, so the lists
 // live as long as the game. Nothing is freed (the old lists stay where they are). An entry whose level is loaded now is
-// not touched; the name cache and the table must have room. Anything not met: nothing is changed and the sync asks for
-// a restart as before. Found by the exact bytes at each address (the 1.02 image only).
+// not touched; the name cache and the table must have room, and the caller must be a game thread (the reader uses its
+// allocator stack); any of these not met: nothing is changed and the sync asks for a restart as before. A read that
+// does not take all of an entry's text also asks for a restart. Found by the exact bytes at each address (the 1.02
+// image only).
 // The runtime registers it with the level sync (probe.cpp). UNCHARTED_U3_LEVEL_TABLE_UPDATE=0 leaves the table alone (a
 // restart reads the new registry).
 #include "u3fix.h"
@@ -28,6 +30,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <new>
 #include <string>
 
@@ -51,7 +54,12 @@ constexpr uint64_t kOrder = 0x10f0530;       // the sorted pointers' order
 constexpr uint64_t kCacheUsed = 0x1d6115c;   // u32: bytes of the name cache in use
 constexpr uint64_t kSettings = 0x1b24b80;    // pointer; u32 at +0x4c74: the name cache's size
 constexpr uint64_t kCacheSize = 0x4c74;
-constexpr size_t kHeapObject = 0x100;        // the boot loader keeps it in 0x100 bytes of its frame
+constexpr size_t kHeapObject = 0x200;        // the boot loader keeps it in at most 0x100 bytes of its frame
+// the reader pushes its heap object on the thread's allocator stack: the stack's place (a thread-local variable at
+// this offset from the guest TCB, the offset in the image at 0x16e2f28) and its depth (u32 +0x730, at most 0x2e)
+constexpr uint64_t kAllocStackOffset = 0x16e2f28;
+constexpr uint64_t kAllocDepth = 0x730;
+constexpr uint32_t kAllocMaxDepth = 0x2e;
 
 using ReadEntry = __attribute__((sysv_abi)) int (*)(void *, const char *, uint64_t, void *);
 using HeapSetUp = __attribute__((sysv_abi)) void (*)(void *, uint64_t);
@@ -97,6 +105,9 @@ constexpr unsigned char kSortCall[] = {0x49, 0x8b, 0xbf, 0x80, 0x01, 0x00, 0x00,
 constexpr unsigned char kCacheRoom[] = {0x48, 0x8d, 0x05, 0x12, 0xb5, 0xa3, 0x00, 0x48, 0x8b, 0x00, 0x44, 0x8b, 0xa8, 0x74, 0x4c,
                                         0x00, 0x00, 0x4c, 0x89, 0xf7, 0xe8, 0xd0, 0x30, 0x2b, 0x00, 0x49, 0x89, 0xc7, 0x8b, 0x05,
                                         0xd3, 0x7a, 0xc7, 0x00, 0x41, 0x8d, 0x4c, 0x07, 0x01, 0x44, 0x39, 0xe9, 0x72, 0x5e};
+// the reader's push: stack = [TCB + [0x16e2f28]], depth [stack + 0x730] below 0x2e
+constexpr unsigned char kPushStack[] = {0x48, 0x03, 0x05, 0xf7, 0xe2, 0x44, 0x00, 0x48, 0x8b, 0x18};
+constexpr unsigned char kPushDepth[] = {0x8b, 0x83, 0x30, 0x07, 0x00, 0x00, 0x83, 0xf8, 0x2e};
 // first bytes of the functions called
 constexpr unsigned char kReadEntryStart[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
                                              0x53, 0x48, 0x81, 0xec, 0xe8, 0x14, 0x00, 0x00, 0x49, 0x89, 0xce, 0x49};
@@ -118,6 +129,8 @@ const Site kSites[] = {
     {0x10ea215, kReadCall, sizeof kReadCall},
     {0x10ea333, kSortCall, sizeof kSortCall},
     {0x10e9667, kCacheRoom, sizeof kCacheRoom},
+    {0x1294c2a, kPushStack, sizeof kPushStack},
+    {0x1294c6e, kPushDepth, sizeof kPushDepth},
     {kReadEntry, kReadEntryStart, sizeof kReadEntryStart},
     {kHeapSetUp, kHeapSetUpStart, sizeof kHeapSetUpStart},
     {kHeapMemory, kHeapMemoryStart, sizeof kHeapMemoryStart},
@@ -126,6 +139,7 @@ const Site kSites[] = {
 };
 
 unsigned char *g_image = nullptr;
+GuestTcb g_tcb = nullptr;
 
 template <typename T> T &at(uint64_t offset) { return *reinterpret_cast<T *>(g_image + offset); }
 template <typename F> F fn(uint64_t offset) { return reinterpret_cast<F>(g_image + offset); }
@@ -154,8 +168,10 @@ unsigned char *find_entry(unsigned char *manager, const std::string &name) {
     return nullptr;
 }
 
-// what the boot loader's entry set-up leaves: no lists, no counts (name, hash and flags stay)
+// what the boot loader's entry set-up leaves: no lists, no counts, only the initialised flag (the reader adds its
+// "read" flag 2); name and hash stay
 void clear_entry(unsigned char *e) {
+    *reinterpret_cast<uint16_t *>(e + 0xc) = 1;
     std::memset(e + 0xe, 0, 8);
     std::memset(e + 0x16, 0, 4);
     for (uint64_t off : {0xa0, 0xa8, 0xb8, 0xc0, 0xc8}) std::memset(e + off, 0, 8);
@@ -177,6 +193,17 @@ bool update(int game, const level_sync::RegistryChange &change, std::string &why
     }
     if (count + change.added.size() > kMaxEntries) {
         why = "the level table is full";
+        return false;
+    }
+    // the reader runs on this thread: it must be a game thread with room on its allocator stack
+    const uint64_t *tcb = g_tcb ? g_tcb() : nullptr;
+    const int64_t stack_offset = at<int64_t>(kAllocStackOffset);
+    const unsigned char *alloc_stack =
+        tcb && stack_offset > -0x100000 && stack_offset < 0x100000
+            ? *reinterpret_cast<const unsigned char *const *>(reinterpret_cast<const unsigned char *>(tcb) + stack_offset)
+            : nullptr;
+    if (!alloc_stack || *reinterpret_cast<const uint32_t *>(alloc_stack + kAllocDepth) + 1 >= kAllocMaxDepth) {
+        why = "not on a game thread";
         return false;
     }
     const auto find_level = fn<FindLevel>(kFindLevel);
@@ -248,6 +275,13 @@ bool update(int game, const level_sync::RegistryChange &change, std::string &why
         if (t) std::memcpy(t, body.c_str(), body.size() + 1);
         return t;
     };
+    // the reader reads up to the next entry or the end: all of the entry's text, else something is not as expected
+    auto read_whole = [&](unsigned char *entry, const char *text, const level_sync::LevelEntry &e) {
+        const int read = read_entry(entry, text, 0, object);
+        if (read >= 0 && size_t(read) == e.body.size() && (*reinterpret_cast<uint16_t *>(entry + 0xc) & 2)) return true;
+        why = "level entry " + e.name + " read " + std::to_string(read) + " of " + std::to_string(e.body.size()) + " bytes";
+        return false;
+    };
     for (const auto &e : change.changed) {
         char *text = keep_text(e.body);
         if (!text) {
@@ -256,14 +290,17 @@ bool update(int game, const level_sync::RegistryChange &change, std::string &why
         }
         unsigned char *entry = find_entry(manager, e.name);
         clear_entry(entry);
-        read_entry(entry, text, 0, object);
+        if (!read_whole(entry, text, e)) return false;
     }
+    bool ok = true;
     if (!change.added.empty()) {
+        // a new entry stays in the table even when its read goes wrong: the pointers are sorted again either way
         for (const auto &e : change.added) {
             char *text = keep_text(e.body);
             if (!text) {
                 why = "out of memory";
-                return false;
+                ok = false;
+                break;
             }
             uint32_t &n = *reinterpret_cast<uint32_t *>(manager + kEntryCount);
             unsigned char *entry = entries + uint64_t(n) * kEntrySize;
@@ -274,16 +311,20 @@ bool update(int game, const level_sync::RegistryChange &change, std::string &why
             clear_entry(entry);
             sorted[n] = entry;
             ++n;
-            read_entry(entry, text, 0, object);
+            if (!read_whole(entry, text, e)) {
+                ok = false;
+                break;
+            }
         }
         fn<Sort>(kSort)(sorted, *reinterpret_cast<uint32_t *>(manager + kEntryCount), 8, fn<Order>(kOrder));
     }
-    return true;
+    return ok;
 }
 
 }  // namespace
 
 bool install_level_defs(unsigned char *image, uint64_t size) {
+    g_image = nullptr;
     for (const Site &s : kSites)
         if (s.at + s.length > size || std::memcmp(image + s.at, s.bytes, s.length) != 0) return false;
     if (switched_off("UNCHARTED_U3_LEVEL_TABLE_UPDATE")) return false;
@@ -294,5 +335,10 @@ bool install_level_defs(unsigned char *image, uint64_t size) {
 }
 
 LevelTableUpdater level_table_updater() { return g_image ? update : nullptr; }
+void set_guest_tcb(GuestTcb tcb) { g_tcb = tcb; }
+
+void level_defs_sites(void (*each)(uint64_t at, const unsigned char *bytes, size_t length)) {
+    for (const Site &site : kSites) each(site.at, site.bytes, site.length);
+}
 
 }  // namespace u3fix
