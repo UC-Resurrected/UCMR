@@ -75,4 +75,9 @@ Build build_begin(const fs::path &data, const fs::path &root, const fs::path &sc
 Set build_end(const fs::path &data, const fs::path &root, const std::string &id, const Build &b, std::vector<std::string> files,
               const std::string &recipe, const std::string &data_digest, const Value &records);
 
+// The files (relative to root) whose content differs between the set that was in place (none: every file counts) and
+// the one in place now, those only in the old set included: a game that runs the server phase itself (gow3_pc
+// runtime_level_sync.cpp) asks for a restart only when it has already read one of them.
+std::vector<std::string> changed(const std::optional<Set> &before, const Set &now);
+
 }  // namespace u3imp::servers

@@ -1,12 +1,14 @@
-// runtime_level_sync.cpp - Uncharted 3 multiplayer: the server's live data downloaded and converted by the game itself
-// when the player picks Play Online (runtime_level_sync.h).
+// runtime_level_sync.cpp - Uncharted 3 and Uncharted 2 multiplayer: the server's live data downloaded and converted by
+// the game itself when the player picks Play Online / Multiplayer (runtime_level_sync.h).
 //
-// The launcher hands the game (environment, read once):
+// The launcher hands the game (environment, read once), for Uncharted 3:
 //   UNCHARTED_U3MP_SYNC       the converter's command, its arguments separated by line breaks (u3import --server-only
 //                             with the import's folders and the community server's DNS)
 //   UNCHARTED_U3MP_SYNC_DIR   the import's recipe folder: the converter's "changed" paths are relative to it
 //   UNCHARTED_U3MP_SYNC_LOG   the import log: the converter's output is added to it, as the launcher's runs were
-// Without UNCHARTED_U3MP_SYNC there is no sync (LAN-only installs, an older launcher): the helper goes on at once.
+// and the same three as UNCHARTED_U2MP_SYNC* for Uncharted 2 (u2import --server-only; its overlay folder recipe/work;
+// its launcher-run.log). Without the command there is no sync (LAN-only installs, an older launcher): the game goes on
+// at once.
 #include "runtime_level_sync.h"
 
 #include <algorithm>
@@ -35,7 +37,7 @@ namespace level_sync {
 namespace {
 
 // ------------------------------------------------------------------------------------------------ the events
-// One "@U3MP" event: a flat JSON object (strings, numbers, arrays of strings; anything else is skipped).
+// One "@U3MP" / "@U2MP" event: a flat JSON object (strings, numbers, arrays of strings; anything else is skipped).
 struct Field {
     std::string s;
     long long n = 0;
@@ -147,9 +149,10 @@ struct Json {
 };
 
 bool parse_event(const std::string &line, Event &e) {
-    static const char prefix[] = "@U3MP ";
-    if (line.compare(0, sizeof prefix - 1, prefix) != 0) return false;
-    Json j{line.data() + sizeof prefix - 1, line.data() + line.size()};
+    // u3import's "@U3MP ", u2import's "@U2MP ": the same form
+    if (line.size() < 6 || line.compare(0, 2, "@U") != 0 || (line[2] != '3' && line[2] != '2') || line.compare(3, 3, "MP ") != 0)
+        return false;
+    Json j{line.data() + 6, line.data() + line.size()};
     if (!j.eat('{')) return false;
     if (j.eat('}')) return true;
     do {
@@ -210,6 +213,8 @@ void Progress::feed(const std::string &line) {
     }
 }
 
+const char *const RESTART_NOTE = "New level data from the server is in place: start the game again to play online.";
+
 int outcome(const Progress &p, int exit_code, const std::function<bool(const std::string &)> &opened, std::string &note) {
     if (exit_code < 0) {
         note = "The level data converter could not be started.";
@@ -226,7 +231,7 @@ int outcome(const Progress &p, int exit_code, const std::function<bool(const std
     }
     for (const std::string &f : p.changed)
         if (opened(f)) {
-            note = "New level data from the server is in place: start Uncharted 3 again to play online.";
+            note = RESTART_NOTE;
             return LEVEL_SYNC_RESTART;
         }
     note.clear();
@@ -401,35 +406,42 @@ void append_log(const std::string &path, const std::string &text) {
 
 struct Config {
     std::vector<std::string> argv;
-    std::string dir, log;   // dir: path_key of the import's recipe folder
+    std::string dir, log;   // dir: path_key of the folder the converter's "changed" paths are relative to
+    const char *title;      // the game's entry, for the log
 };
-const Config &config() {
-    static const Config c = [] {
-        Config x;
-        const std::string cmd = env_utf8("UNCHARTED_U3MP_SYNC");
-        for (size_t a = 0; a < cmd.size();) {
-            size_t b = cmd.find('\n', a);
-            if (b == std::string::npos) b = cmd.size();
-            if (b > a) x.argv.push_back(cmd.substr(a, b - a));
-            a = b + 1;
-        }
-        x.dir = env_utf8("UNCHARTED_U3MP_SYNC_DIR");
-        if (!x.dir.empty()) x.dir = path_key(x.dir);
-        x.log = env_utf8("UNCHARTED_U3MP_SYNC_LOG");
-        return x;
-    }();
-    return c;
+Config read_config(const std::string &var, const char *title) {
+    Config x;
+    const std::string cmd = env_utf8(var.c_str());
+    for (size_t a = 0; a < cmd.size();) {
+        size_t b = cmd.find('\n', a);
+        if (b == std::string::npos) b = cmd.size();
+        if (b > a) x.argv.push_back(cmd.substr(a, b - a));
+        a = b + 1;
+    }
+    x.dir = env_utf8((var + "_DIR").c_str());
+    if (!x.dir.empty()) x.dir = path_key(x.dir);
+    x.log = env_utf8((var + "_LOG").c_str());
+    x.title = title;
+    return x;
+}
+// game 2 or 3 (the launcher hands both: the Collection menu can switch games)
+const Config &config(int game) {
+    static const Config u3 = read_config("UNCHARTED_U3MP_SYNC", "Uncharted 3 Play Online");
+    static const Config u2 = read_config("UNCHARTED_U2MP_SYNC", "Uncharted 2 Multiplayer");
+    return game == 2 ? u2 : u3;
 }
 
 std::mutex g_lock;
 bool g_running = false, g_started = false;
+int g_game = 3;   // the game of the sync started last (one at a time)
+bool g_restart[2] = {};   // Uncharted 2, 3: a sync of this run needed a restart
 int g_result = LEVEL_SYNC_NONE;
 Progress g_progress;
 std::string g_note;
-std::set<std::string> g_opened;   // path keys of the files below the import's folder the game opened
+std::set<std::string> g_opened;   // path keys of the files below an import's folder the game opened
 
 void work() {
-    const Config &c = config();
+    const Config &c = config(g_game);   // set before the thread started, not changed while it runs
     std::string stamp;
     {
         char b[40];
@@ -437,7 +449,7 @@ void work() {
         std::strftime(b, sizeof b, "%Y-%m-%d %H:%M:%S", std::localtime(&t));
         stamp = b;
     }
-    append_log(c.log, "\n==== " + stamp + " Uncharted 3 Play Online: server data sync (the game runs the converter)\n");
+    append_log(c.log, "\n==== " + stamp + " " + c.title + ": server data sync (the game runs the converter)\n");
     std::printf("Runtime: level sync: the server's data is checked and converted\n");
     std::fflush(stdout);
     const int code = run_lines(c.argv, [&](const std::string &line) {
@@ -453,10 +465,20 @@ void work() {
     // the converter's new or changed files join the game's file index (a file only replaced is read anew anyway)
     if (p.finished && p.status == "ok" && !p.changed.empty()) runtime_file_reindex_overlays();
     std::string note;
-    const int result = outcome(p, code, [&](const std::string &rel) {
+    int result = outcome(p, code, [&](const std::string &rel) {
         std::lock_guard<std::mutex> l(g_lock);
         return g_opened.count(path_key(c.dir + "/" + rel)) != 0;
     }, note);
+    {   // what the game read before a sync that needs a restart stays loaded: every later sync of this run says so too
+        std::lock_guard<std::mutex> l(g_lock);
+        bool &stale = g_restart[g_game == 2 ? 0 : 1];
+        if (result == LEVEL_SYNC_RESTART) {
+            stale = true;
+        } else if (stale) {
+            result = LEVEL_SYNC_RESTART;
+            note = RESTART_NOTE;
+        }
+    }
     std::printf("Runtime: level sync: %s (converter exit %d, %zu files changed)%s%s\n",
                 result == LEVEL_SYNC_DONE ? "in place" : result == LEVEL_SYNC_RESTART ? "in place, restart needed" : "kept the files the game has",
                 code, p.changed.size(), note.empty() ? "" : ": ", note.c_str());
@@ -478,12 +500,14 @@ void copy_note(const std::string &note, char *out, uint32_t cap) {
 
 }  // namespace
 
-extern "C" int runtime_level_sync(int op, uint32_t *step, char *note, uint32_t cap) {
+extern "C" int runtime_level_sync_game(int game, int op, uint32_t *step, char *note, uint32_t cap) {
     if (note && cap) note[0] = 0;
+    game = game == 2 ? 2 : 3;
     std::lock_guard<std::mutex> l(g_lock);
     if (op == 0) {
-        if (g_running) return LEVEL_SYNC_RUNNING;
-        if (config().argv.empty()) return LEVEL_SYNC_NONE;
+        if (g_running) return g_game == game ? LEVEL_SYNC_RUNNING : LEVEL_SYNC_NONE;
+        if (config(game).argv.empty()) return LEVEL_SYNC_NONE;
+        g_game = game;
         g_running = g_started = true;
         g_result = LEVEL_SYNC_RUNNING;
         g_progress = Progress();
@@ -499,18 +523,26 @@ extern "C" int runtime_level_sync(int op, uint32_t *step, char *note, uint32_t c
         if (step) *step = 0;
         return LEVEL_SYNC_RUNNING;
     }
-    if (!g_started) return LEVEL_SYNC_NONE;
+    if (!g_started || g_game != game) return LEVEL_SYNC_NONE;
     if (step) *step = g_progress.step;
     if (g_running) return LEVEL_SYNC_RUNNING;
     copy_note(g_note, note, cap);
     return g_result;
 }
 
+extern "C" int runtime_level_sync(int op, uint32_t *step, char *note, uint32_t cap) {
+    return runtime_level_sync_game(3, op, step, note, cap);
+}
+
 extern "C" void runtime_level_sync_opened(const char *host_path) {
-    const Config &c = config();
-    if (c.argv.empty() || c.dir.empty() || !host_path) return;
+    if (!host_path) return;
     std::string k = path_key(host_path);
-    if (k.size() <= c.dir.size() || k.compare(0, c.dir.size(), c.dir) != 0 || k[c.dir.size()] != '/') return;
-    std::lock_guard<std::mutex> l(g_lock);
-    g_opened.insert(std::move(k));
+    for (int game : {3, 2}) {
+        const Config &c = config(game);
+        if (c.argv.empty() || c.dir.empty()) continue;
+        if (k.size() <= c.dir.size() || k.compare(0, c.dir.size(), c.dir) != 0 || k[c.dir.size()] != '/') continue;
+        std::lock_guard<std::mutex> l(g_lock);
+        g_opened.insert(std::move(k));
+        return;
+    }
 }
