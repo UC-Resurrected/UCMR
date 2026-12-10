@@ -182,5 +182,5 @@ first (the PS3 program adds one grey channel of its foam map, so a template with
 fountain's algae, is no better). The puzzle-room water is now on a Sanctuary cistern water
 (`san-cistern-shallow-cube-reflect-noscroll`; co-op Syria's other cistern has been on a Sanctuary fountain water since
 2026-12-08), and Fort co-op cistern's env-reflection water keeps its PS3 base colour on `san-fountain-cube-reflect-01`.
-Only four PS3 waters of all U3 levels have a base colour. Changed rows: `coop-syria-connection` and
+Only four PS3 waters of the converted level rows have a base colour. Changed rows: `coop-syria-connection` and
 `fort-coop-cistern` (r2 and r3); every other level row rebuilds identical.
