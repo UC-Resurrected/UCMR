@@ -159,10 +159,12 @@ makes that copy only where the level's render settings ask for it (`need-copy-bu
 (WATER_DATA kind 7 / 8) anywhere, but on a mesh water surface (kind 4 / 5) or on plain background geometry (`h2o.fx`)
 only in Syria, Sanctuary, Columbia and the Yemen temple, whose render settings ask for the copy there. Co-op Syria's
 render settings do not ask for it (none of the 21 records of `render-settings/game/coop.bin`, on PS3 1.19 as on PS4;
-the PS3 module converts to the retail PS4 file byte for byte), and only a few multiplayer / co-op records do (PS3 1.19:
-Fort co-op's courtyard record, three of Fort's, two of `cave-multi`), so on co-op Syria's puzzle-room underside (the
-Columbia wide-ocean template) and Fort co-op's ocean the depth came from a never-written copy: a flickering purple /
-green sheet.
+the PS3 module converts to the retail PS4 file byte for byte), so on co-op Syria's puzzle-room underside (the Columbia
+wide-ocean template) the depth came from a never-written copy: a flickering purple / green sheet. Some multiplayer /
+co-op records do ask for it (PS3 1.19: six of the ten records of `fort.bin`, the render settings Fort and Fort co-op
+share, among them the two that Fort co-op's stage, courtyard and tower select; three of `fort-multi.bin`, one of
+`fort-coop-all.bin`, two of `cave-multi`), so where those are active Fort co-op's ocean had the copy; it was moved
+as well and is left as it is.
 Outside a grid ocean neither a name twin nor a template may now be such a water (`depth_in_alpha` in `stageplan.cpp`,
 all three template paths). A PS3 water whose foam is off (no foam texture scale, no foam amount) also no longer asks for
 a foam template (`ps3_foam_off`): counted, its foam constants drew Fort's ocean on a river template as an opaque
