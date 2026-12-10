@@ -1277,6 +1277,23 @@ int import_main(Args a) {
         save(state);
     }
     state.remove("update_failed_for");
+    // A server's set in place (the game synced it at Play Online): its files are server output, which the import does not
+    // keep. They are taken away from the folder the recipe runs on, so the steps make them again from the player's
+    // copies, and what only the server gives (Lab maps, Lab actors, Lab pictures, EULA pages) stays out. Its set keeps
+    // them for the game's next sync.
+    if (a.only.empty()) {
+        const std::string in_place = servers::active(data).id;
+        if (!in_place.empty() && in_place != BASE_ID) {
+            const fs::path root = staged ? nxt : data / "recipe";
+            size_t n = 0;
+            for (const std::string &f : server_part(root, known_actor_parts(data, {})).files) {
+                std::error_code e2;
+                if (fs::remove(root / P(f), e2)) n++;
+            }
+            log(fmt("server data: %zu file(s) of server set %s taken out of the import (the game puts them back when you play online)",
+                    n, in_place.c_str()));
+        }
+    }
     t_phase = std::chrono::steady_clock::now();
     RecipeResult r = run_recipe(a, data, ps4_elf, ps3_elf, staged ? std::optional<fs::path>(nxt) : std::nullopt);
     log(fmt("timing: recipe %.1f s", secs_since(t_phase)));
