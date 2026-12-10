@@ -148,13 +148,16 @@ __attribute__((sysv_abi)) void counter_wait_sleep(const unsigned char *counter, 
 // and then give it back themselves; a log could not tell such a stale record from a real wait). Now a record ends with
 // the life it was made in: when that life was given back at the target, the wait had ended (the job system releases a wait
 // once its counter reaches the target) and the record is dropped; given back short of its target, the waiting job may
-// still be parked on a counter now used for other work: that is reported with the give-back. A report over 3 s is a
-// wait in one life. GOW3_U3_JOB_WAIT_LIFE=0: records by counter and target, as before.
+// still be parked on a counter now used for other work: that is reported with the give-back, and the record stays (as
+// one whose give-back was not kept) for the stuck-wait check and the 3 s report until its counter reaches the target or
+// a new wait on it replaces it. A report over 3 s says which. GOW3_U3_JOB_WAIT_LIFE=0: records by counter and target,
+// as before.
 struct JobWait {
     const unsigned char *counter = nullptr;
     int64_t target = 0;
     int mode = 0;
     uint32_t life = 0;   // the counter's life when the wait began (0: not traced)
+    int gone = 0;        // that life ended: 1 given back short of the target, 2 its give-back not kept
     std::chrono::steady_clock::time_point since;
     bool reported = false;
     char chain[256] = {};
@@ -184,20 +187,21 @@ uint32_t life_of(const unsigned char *counter) {
     return life;
 }
 
-// The life the record was made in has ended (waits locked): see JobWait. at_checker: found by the checker, where the
-// record would have been kept before (it is counted).
-void life_ended(JobWait &w, bool at_checker) {
+// The life the record was made in has ended (waits locked): see JobWait. Returns true when the record was dropped
+// (given back at the target). at_checker: found by the checker, where the record would have been kept before (counted).
+bool life_ended(JobWait &w, bool at_checker) {
     CounterGiveBack back{};
     if (!counter_life_given_back(w.counter, w.life, &back)) {
         g_unknown.fetch_add(1, std::memory_order_relaxed);
-        w.counter = nullptr;
-        return;
+        w.gone = 2;
+        return false;
     }
     if (w.mode == 1 ? back.value <= w.target : back.value == w.target) {
         if (at_checker) g_dropped.fetch_add(1, std::memory_order_relaxed);
         w.counter = nullptr;
-        return;
+        return true;
     }
+    w.gone = 1;
     const unsigned n = g_short.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 20 || n % 100 == 0) {
         const long long waited = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -214,7 +218,7 @@ void life_ended(JobWait &w, bool at_checker) {
                     life_of(w.counter), w.chain, queues, story);
         std::fflush(stdout);
     }
-    w.counter = nullptr;
+    return false;
 }
 
 // The wait is recorded; the stub always goes on to the job system's wait (a counter below 0 is settled by the checker,
@@ -228,8 +232,8 @@ __attribute__((sysv_abi)) int job_counter_wait(const unsigned char *counter, int
     JobWait *slot = nullptr, *ended = nullptr;
     for (JobWait &w : g_job_waits)
         if (w.counter == counter && w.target == target) { slot = &w; break; }
-    if (slot && g_by_life && slot->life != life) {   // a wait in an earlier life of this counter: its own record
-        life_ended(*slot, false);
+    if (slot && g_by_life && slot->life != life) {   // a wait in an earlier life of this counter: replaced
+        if (!slot->gone) life_ended(*slot, false);
         ended = slot;
         slot = nullptr;
     }
@@ -239,6 +243,7 @@ __attribute__((sysv_abi)) int job_counter_wait(const unsigned char *counter, int
         slot->target = target;
         slot->mode = mode;
         slot->life = g_by_life ? watch_counter_life(counter) : 0;
+        slot->gone = 0;
         slot->since = std::chrono::steady_clock::now();
         slot->reported = false;
         describe(slot->chain, sizeof slot->chain, frame);
@@ -258,7 +263,7 @@ void check_job_waits() {
             if (!w.counter) continue;
             int64_t value = 0;
             if (reached(w.counter, w.target, w.mode, value)) { w.counter = nullptr; continue; }
-            if (g_by_life && life_of(w.counter) != w.life) { life_ended(w, true); continue; }
+            if (g_by_life && !w.gone && life_of(w.counter) != w.life && life_ended(w, true)) continue;
             // a wait that can never end is settled (stuck_counter.cpp), after the report below
             consider_stuck_wait(w.counter, w.target, w.mode, value,
                                 std::chrono::duration_cast<std::chrono::milliseconds>(now - w.since).count(), w.chain);
@@ -269,7 +274,11 @@ void check_job_waits() {
             counter_story(w.counter, story, sizeof story);
             char life[96] = "";
             if (g_by_life && w.life)
-                std::snprintf(life, sizeof life, "; not given back since the wait began (life %u)", w.life);
+                std::snprintf(life, sizeof life,
+                              w.gone == 1   ? "; its life %u was given back short of the target (reported above)"
+                              : w.gone == 2 ? "; its life %u ended, its give-back not kept"
+                                            : "; not given back since the wait began (life %u)",
+                              w.life);
             std::printf("Uncharted 3: job waiting over 3 s: counter %p value %lld, waiting for %s %lld%s; callers%s; "
                         "jobs queued per priority: %s; history: %s\n",
                         static_cast<const void *>(w.counter), static_cast<long long>(value),

@@ -400,13 +400,14 @@ void LogFrameEvent(char kind) {
 static void ReportSlowWindow() {
     using Clock = std::chrono::steady_clock;
     struct Snap {
-        u64 idle, guest_wait, guest_waits, ticks, recorder, copies, frame_wait;
+        u64 idle, guest_wait, guest_waits, ticks, recorder, copies, frame_wait, watch_landings, stuck;
     };
     const auto snap = [] {
         return Snap{Gow3Stats::gpu_idle_ns.load(),          Gow3Stats::guest_counter_wait_ns.load(),
                     Gow3Stats::guest_counter_waits.load(),  Gow3Stats::tick_wait_ns.load(),
                     Gow3Stats::sync_recording_ns.load(),    Gow3Stats::host_copies_wait_ns.load(),
-                    Gow3Stats::frame_wait_ns.load()};
+                    Gow3Stats::frame_wait_ns.load(),        Gow3Stats::readback_watch_landings.load(),
+                    Gow3Stats::stuck_faults.load()};
     };
     static Clock::time_point start = Clock::now(), last = start;
     static Snap base = snap();
@@ -429,13 +430,15 @@ static void ReportSlowWindow() {
         std::printf("Slow 5 s (%u): %u frames in %.1f s (%u in the last normal 5 s), longest frame %.0f ms; "
                     "GPU command thread waiting for the game %.0f%%; game threads that run no jobs "
                     "waiting on job counters %.0f ms (%llu sleeps of 1 ms); waits on the GPU %.0f ms, on the "
-                    "recorder %.0f ms, on host copies %.0f ms, for a presentation frame %.0f ms "
-                    "(GOW3_SLOW_WINDOW_LOG=0: off)\n",
+                    "recorder %.0f ms, on host copies %.0f ms, for a presentation frame %.0f ms; "
+                    "%llu readbacks landed by a fault, %llu stuck faults (GOW3_SLOW_WINDOW_LOG=0: off)\n",
                     shown, frames, window, normal, longest_ms, share(cur.idle, base.idle),
                     ms(cur.guest_wait, base.guest_wait),
                     static_cast<unsigned long long>(cur.guest_waits - base.guest_waits),
                     ms(cur.ticks, base.ticks), ms(cur.recorder, base.recorder), ms(cur.copies, base.copies),
-                    ms(cur.frame_wait, base.frame_wait));
+                    ms(cur.frame_wait, base.frame_wait),
+                    static_cast<unsigned long long>(cur.watch_landings - base.watch_landings),
+                    static_cast<unsigned long long>(cur.stuck - base.stuck));
         std::fflush(stdout);
     }
     slow_run = slow ? slow_run + 1 : 0;

@@ -192,10 +192,10 @@ int main() {
     assert(story(c2).find("settled from 3") != std::string::npos);
 
     // a job wait recorded on a life: the give-back that ends that life is kept, later lives do not replace it
-    assert(call(kMake, ptr(c1), 1) == 0 && value(c1) == 1);
+    assert(call(kMake, ptr(c1), 1) == 1 && value(c1) == 1);
     const uint32_t watched = u3fix::watch_counter_life(c1);
     u3fix::counter_trouble(c1, &life);
-    assert(life == watched && watched == 3);
+    assert(life == watched && watched == 2);
     u3fix::CounterGiveBack back{};
     assert(!u3fix::counter_life_given_back(c1, watched, &back));   // not given back yet
     call(kFree1, ptr(c1), 0, ~uint64_t{0});
@@ -204,7 +204,7 @@ int main() {
     call(kFree2, ptr(c1), 0, ~uint64_t{0});
     assert(u3fix::counter_life_given_back(c1, watched, &back) && back.value == 1);   // still the watched life's
     assert(!u3fix::counter_life_given_back(c1, watched + 1, &back));
-    assert(u3fix::watch_counter_life(c1) == 4 && !u3fix::counter_life_given_back(c1, 4, &back));
+    assert(u3fix::watch_counter_life(c1) == 3 && !u3fix::counter_life_given_back(c1, 3, &back));
     assert(u3fix::watch_counter_life(g_manager) == 0);   // not a pool counter
 
     // something outside the pool is not traced

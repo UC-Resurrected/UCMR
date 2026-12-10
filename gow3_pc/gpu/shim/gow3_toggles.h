@@ -229,6 +229,9 @@ inline std::atomic<std::uint64_t> frame_wait_ns{0}, submit_lock_ns{0}, acquire_n
 /// wait on threads that run no jobs (main thread, sound driver: src/u3fix/counter_wait_log.cpp),
 /// for the slow 5 s report (videoout driver.cpp).
 inline std::atomic<std::uint64_t> guest_counter_wait_ns{0}, guest_counter_waits{0};
+/// gow3 10 Dec 2026: faults that landed a read-protecting readback (Rasterizer::LandWatchedReadback)
+/// and stuck faults (BufferCache::ReleaseStuckPage), for the same report.
+inline std::atomic<std::uint64_t> readback_watch_landings{0}, stuck_faults{0};
 /// gow3 20 Oct 2026 (GitHub #95, memory over long sessions): video memory held by the buffer
 /// arenas (residency chunks and ranges; never given back) and by the registered images.
 inline std::atomic<std::uint64_t> arena_memory_bytes{0}, image_bytes{0}, images_live{0};
