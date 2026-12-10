@@ -243,6 +243,7 @@ void Liverpool::ProcessCommands() {
     // Process incoming commands with high priority
     while (num_commands) {
         Common::UniqueFunction<void> callback{};
+        CommandKind kind = CommandKind::Fault;
         {
             std::scoped_lock lk{submit_mutex};
             // gow3 21 Oct 2026 (GOW3_WAIT_SERVICES_FAULTS=1): fault requests have a queue of
@@ -254,9 +255,17 @@ void Liverpool::ProcessCommands() {
             } else {
                 callback = std::move(command_queue.front());
                 command_queue.pop();
+                kind = command_kinds.front();
+                command_kinds.pop();
             }
             --num_commands;
         }
+        // GOW3_FRAME_STATS: which kinds of command find the recording thread busy, and how long
+        // the drain below then takes ("queued commands" under "Draw pipe").
+        static const bool stats = std::getenv("GOW3_FRAME_STATS") != nullptr;
+        const bool busy = stats && rasterizer && !rasterizer->DrawPipeIdle();
+        const auto wait_start =
+            busy ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         // gow3: commands touch the caches and land readbacks, which the draw recording thread
         // owns while it runs: drained before each one (18 Oct 2026). Once before the loop let a
         // command queued after that check, or one behind a flip that woke the recording thread
@@ -264,6 +273,18 @@ void Liverpool::ProcessCommands() {
         // it is idle.
         if (rasterizer) {
             rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands);
+        }
+        if (stats) {
+            const auto index = static_cast<size_t>(kind);
+            Gow3Stats::commands_run[index].fetch_add(1, std::memory_order_relaxed);
+            if (busy) {
+                Gow3Stats::command_waits[index].fetch_add(1, std::memory_order_relaxed);
+                Gow3Stats::command_wait_ns[index].fetch_add(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - wait_start)
+                        .count(),
+                    std::memory_order_relaxed);
+            }
         }
         ++command_depth;
         callback();
@@ -1179,14 +1200,6 @@ bool Liverpool::LandDeferredFenceFor(const PM4CmdWaitRegMem& wait, const Regs& s
     if (!cache.HasDeferredSignals()) {
         return false;
     }
-    // Multithreaded rendering: the deferred fences belong to the draw recording thread while it
-    // runs (an unmet wait drains it anyway).
-    rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands);
-    u64 tick = 0;
-    u32 value = 0;
-    if (!cache.DeferredFenceTick(wait.Address<VAddr>(), tick, &value)) {
-        return false;
-    }
     // The deferred value counts as written: the GPU runs in stream order, so it would have written
     // the fence before reaching this wait. Safe because deferred fences complete in order (see
     // RunEventWriteEop). GOW3_DEFERRED_WAITS=land: the readback lands first instead (the GPU
@@ -1195,6 +1208,64 @@ bool Liverpool::LandDeferredFenceFor(const PM4CmdWaitRegMem& wait, const Regs& s
         const char* env = std::getenv("GOW3_DEFERRED_WAITS");
         return !(env && std::string_view{env} == "land");
     }();
+    const VAddr address = wait.Address<VAddr>();
+    u64 tick = 0;
+    u32 value = 0;
+    // gow3 8 Dec 2026: a fence the draw recording thread has deferred already is looked up
+    // without draining that thread first (the table has its own lock). Uncharted 3 multiplayer on
+    // a 6-core laptop: 24-34% of this thread's time went to these drains, each one making the two
+    // threads take turns. Only when no write to the label is still queued for that thread (then
+    // the table holds the newest value in stream order); every other case drains as before.
+    // gow3 9 Dec 2026: the awaited value itself still queued for the draw recording thread (a
+    // fence write it has not run yet) passes the wait without a drain, as a queued fence already
+    // does on the graphics queue when no fence is deferred (pending_fence_met in ProcessGraphics):
+    // that thread runs the write before anything queued after this wait. The drain only served to
+    // read the deferred table, which cannot hold a newer value for the label than the queued
+    // write. The compute queue passes it too (as with GOW3_FEWER_DRAINS): waiting there for the
+    // value to reach memory could wait for the GPU, as that write may itself be deferred until a
+    // readback lands. Uncharted 3 multiplayer, two PCs: 95% of the waits that still drained after
+    // the lookup above were this case (7,000-11,000 per 5 s). Toggle bit 39 (PendingFenceWaits)
+    // turns it off with the other queued-fence passes.
+    // The log line splits the waits by outcome: passed with a deferred value, passed with the
+    // awaited value queued, and the ones that still drain (another value queued, deferred
+    // with another value, no deferred fence for the label).
+    static u32 direct = 0, queued_met = 0, queued_other = 0, deferred_other = 0, not_deferred = 0;
+    static auto last_count = std::chrono::steady_clock::now();
+    if (const auto now = std::chrono::steady_clock::now();
+        now - last_count >= std::chrono::seconds{5}) {
+        last_count = now;
+        if (direct || queued_met || queued_other || deferred_other || not_deferred) {
+            std::printf("GPU fence waits (5 s): %u passed directly, %u passed with the awaited "
+                        "value queued; drained: %u other value queued, %u deferred with another "
+                        "value, %u not deferred\n",
+                        direct, queued_met, queued_other, deferred_other, not_deferred);
+            std::fflush(stdout);
+        }
+        direct = queued_met = queued_other = deferred_other = not_deferred = 0;
+    }
+    if (pass && !Gow3Toggle::Disabled(Gow3Toggle::DeferredFenceLookup)) {
+        if (u32 queued = 0; PendingFenceValue(address, queued)) {
+            if (wait.TestValue(queued) && !Gow3Toggle::Disabled(Gow3Toggle::PendingFenceWaits)) {
+                ++queued_met;
+                return true;
+            }
+            ++queued_other;
+        } else if (cache.DeferredFenceTick(address, tick, &value)) {
+            if (wait.TestValue(value)) {
+                ++direct;
+                return true;
+            }
+            ++deferred_other;
+        } else {
+            ++not_deferred;
+        }
+    }
+    // The remaining cases wait for the draw recording thread: a write to the label may still be
+    // queued for it (an unmet wait drains it anyway).
+    rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands);
+    if (!cache.DeferredFenceTick(address, tick, &value)) {
+        return false;
+    }
     if (pass) {
         return wait.TestValue(value);
     }

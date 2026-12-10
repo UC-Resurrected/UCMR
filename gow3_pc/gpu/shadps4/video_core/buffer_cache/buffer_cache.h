@@ -3,12 +3,14 @@
 
 #pragma once
 
+#include <mutex>
 #include <shared_mutex>
 
 #include <format>
 #include <string>
 
 #include "gow3_copy.h"
+#include "gow3_toggles.h"
 
 #include <array>
 #include <atomic>
@@ -23,9 +25,11 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/interval_set.h"
+#include "common/srw_shared_mutex.h"
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/fault_manager.h"
+#include "video_core/buffer_cache/gpu_write_notes.h"
 #include "video_core/buffer_cache/range_set.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
@@ -461,7 +465,9 @@ private:
     static constexpr u64 GpuWindowBits = u64(1) << 24;
     std::unique_ptr<std::atomic<u64>[]> gpu_window_bits{new std::atomic<u64>[GpuWindowBits / 64]{}};
     /// gow3: held exclusively while gpu_modified_ranges changes, shared by IsRangeGpuWrittenShared.
-    mutable std::shared_mutex gpu_ranges_mutex;
+    /// 8 Dec 2026: the SRW lock (two atomic operations uncontended); std::shared_mutex here took
+    /// ~3% of the draw recording thread in busy Uncharted 3 scenes.
+    mutable Common::SrwSharedMutex gpu_ranges_mutex;
     void GpuRangesAdd(VAddr address, u64 size) {
         if (size) {
             const u64 first = address >> 16;
@@ -493,15 +499,42 @@ private:
                     entry.tick = tick;
                     NoteGpuWriteWindows(address, size);
                 }
+                Gow3Ab::Count(Gow3Ab::add_cache_hits);
                 return;
             }
             entry = {address, size, tick};
         }
-        gpu_modified_ranges.Add(address, size);
+        // gow3 9 Dec 2026: for the adds that miss that cache (Uncharted 3 multiplayer: the set
+        // and the page notes below still took 7.5% of the draw recording thread on a 6-core
+        // laptop). A range inside an interval a recent add ended up in is in the set already
+        // (gpu_write_notes.h; the set only loses bytes in GpuRangesSubtract, which drops the
+        // kept intervals it overlaps). GOW3_RECORDER_NOTES_FAST=0: off.
+        const bool fast = size && Gow3Ab::recorder_notes_fast.load(std::memory_order_relaxed);
+        if (!fast || !gpu_spans.Holds(address, size)) {
+            gpu_modified_ranges.Add(address, size);
+            Gow3Ab::Count(Gow3Ab::span_misses);
+            if (fast) {
+                const auto [lo, hi] = gpu_modified_ranges.Containing(address);
+                if (lo <= address && address + size <= hi) {
+                    gpu_spans.Keep(lo, hi);
+                }
+            }
+        } else {
+            Gow3Ab::Count(Gow3Ab::span_hits);
+            if (Gow3Ab::CheckNow()) {
+                Gow3Ab::Checked(gpu_modified_ranges.Contains(address, size));
+            }
+        }
         if (size) {
             NoteGpuWriteWindows(address, size);
         }
     }
+    /// gow3 9 Dec 2026: intervals of gpu_modified_ranges recent adds ended up in, and the pages
+    /// NoteGpuWriteWindows noted last in gpu_write_page_tick (it alone writes that map, with
+    /// scheduler ticks, which never go back; SweepTracking, which removes entries, clears the
+    /// notes); both guarded by gpu_ranges_mutex.
+    KeptSpans gpu_spans;
+    PageNotes gpu_page_notes;
     /// gow3: recent GpuRangesAdd ranges (all inside gpu_modified_ranges) and the tick their
     /// windows were noted at; guarded by gpu_ranges_mutex.
     struct GpuAddCacheEntry {
@@ -518,7 +551,7 @@ private:
     /// gow3: scheduler tick of the newest large GPU write (over 64 KiB) into each 1 MiB window,
     /// and of the newest smaller one into each 4 KiB page: when the GPU data of a page is final.
     std::unordered_map<u64, u64> gpu_write_window_tick;
-    std::unordered_map<u64, u64> gpu_write_page_tick;
+    PageTicks gpu_write_page_tick;
     /// gow3: the page's GPU bytes are final and in mapped memory: copied to guest memory, page
     /// no longer GPU-written. False: not possible (in flight, unmapped, readbacks pending).
     bool ReadFinishedGpuPage(VAddr page);
@@ -555,6 +588,7 @@ private:
                 entry = {};
             }
         }
+        gpu_spans.Drop(address, end);
     }
 
     std::unique_ptr<FaultManager> fault_manager;
@@ -769,6 +803,7 @@ public:
     void LandReadbacks(u64 tick);
     /// A fence label still waiting for a readback: later fences to it wait behind it.
     [[nodiscard]] bool IsLabelDeferred(VAddr label) const {
+        std::scoped_lock lock{deferred_mutex};
         return deferred_labels.contains(label);
     }
     [[nodiscard]] bool HasDeferredSignals() const {
@@ -781,6 +816,10 @@ public:
     void PollReadbacksNow();
 
 private:
+    /// Guards deferred_labels and deferred_values: the GPU command thread looks a fence up
+    /// (DeferredFenceTick) while the draw recording thread defers or lands another one. Held for
+    /// the table access only, never while a fence is written.
+    mutable std::mutex deferred_mutex;
     std::unordered_multiset<VAddr> deferred_labels;
     struct DeferredValue {
         u64 value;
@@ -789,7 +828,7 @@ private:
     };
     std::unordered_map<VAddr, DeferredValue> deferred_values; ///< newest value per label
     /// Atomic: with multithreaded rendering the draw recording thread defers fences while the GPU
-    /// command thread checks for them (it drains that thread before touching the rest).
+    /// command thread checks for them (the two tables above have deferred_mutex).
     std::atomic<u32> deferred_signals{0};
     /// gow3: readback pieces that landed (address -> size, when): a piece read back again at the
     /// same address and size within RecurringWindow is a recurring GPU result (Uncharted's

@@ -795,7 +795,7 @@ void BufferCache::ReleaseStuckPage(VAddr page, bool is_write, bool assume_locks)
     if (assume_locks) {
         release();
     } else {
-        liverpool->SendCommand<true>(release);
+        liverpool->SendCommand<true>(release, AmdGpu::Liverpool::CommandKind::Release);
     }
 }
 
@@ -1416,9 +1416,9 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
             {
                 std::shared_lock lock{gpu_ranges_mutex};
                 const auto it = gpu_write_window_tick.find(page >> 20);
-                const auto small = gpu_write_page_tick.find(page >> 12);
+                const auto small = gpu_write_page_tick.Find(page >> 12);
                 const u64 tick = std::max(it != gpu_write_window_tick.end() ? it->second : 0,
-                                          small != gpu_write_page_tick.end() ? small->second : 0);
+                                          small ? *small : 0);
                 bits |= tick >= scheduler.CurrentTick() ? 32 : 0;
             }
             ++g_download_reasons[bits];
@@ -2553,10 +2553,11 @@ void BufferCache::SweepTracking() {
     semaphore->Refresh();
     {
         std::unique_lock lock{gpu_ranges_mutex};
-        std::erase_if(gpu_write_page_tick, [&](const auto& entry) {
-            return semaphore->IsFree(entry.second) &&
-                   !gpu_modified_ranges.Intersects(entry.first << 12, 4096);
+        gpu_write_page_tick.EraseIf([&](u64 page, u64 tick) {
+            return semaphore->IsFree(tick) &&
+                   !gpu_modified_ranges.Intersects(page << 12, 4096);
         });
+        gpu_page_notes.Clear(); // entries left the map (gpu_write_notes.h)
     }
     g_swept_pages += static_cast<u32>(std::erase_if(page_writes, [&](const auto& entry) {
         return std::ranges::all_of(entry.second, [&](const PageWrite& w) {
@@ -2741,14 +2742,20 @@ bool BufferCache::DeferUntilLastReadback(std::function<void()> fn, VAddr label, 
         fn();
     };
     if (label) {
-        deferred_labels.insert(label);
-        deferred_values[label] = {value, bytes ? bytes : 4u, pending_readbacks.back().tick};
+        {
+            std::scoped_lock lock{deferred_mutex};
+            deferred_labels.insert(label);
+            deferred_values[label] = {value, bytes ? bytes : 4u, pending_readbacks.back().tick};
+        }
         pending_readbacks.back().on_landed.emplace_back([this, label, fn = std::move(fn)] {
-            if (const auto it = deferred_labels.find(label); it != deferred_labels.end()) {
-                deferred_labels.erase(it);
-            }
-            if (!deferred_labels.contains(label)) {
-                deferred_values.erase(label);
+            {
+                std::scoped_lock lock{deferred_mutex};
+                if (const auto it = deferred_labels.find(label); it != deferred_labels.end()) {
+                    deferred_labels.erase(it);
+                }
+                if (!deferred_labels.contains(label)) {
+                    deferred_values.erase(label);
+                }
             }
             fn();
         });
@@ -2759,6 +2766,7 @@ bool BufferCache::DeferUntilLastReadback(std::function<void()> fn, VAddr label, 
 }
 
 bool BufferCache::DeferredFenceTick(VAddr address, u64& tick, u32* value) const {
+    std::scoped_lock lock{deferred_mutex};
     for (const auto& [label, deferred] : deferred_values) {
         if (address >= label && address + sizeof(u32) <= label + deferred.bytes) {
             tick = deferred.tick;
@@ -2886,8 +2894,21 @@ void BufferCache::NoteGpuWriteWindows(VAddr address, u64 size) {
         }
         return;
     }
+    // gow3 9 Dec 2026: Uncharted 3's small compute jobs write the same few pages one after the
+    // other; a page noted with this tick already has it in the map (the map lookup was 2.4% of
+    // the draw recording thread). GOW3_RECORDER_NOTES_FAST=0: off.
+    const bool fast = Gow3Ab::recorder_notes_fast.load(std::memory_order_relaxed);
     for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) {
-        gpu_write_page_tick[page] = tick;
+        if (fast && gpu_page_notes.Noted(page, tick)) {
+            Gow3Ab::Count(Gow3Ab::page_hits);
+            if (Gow3Ab::CheckNow()) {
+                const auto noted = gpu_write_page_tick.Find(page);
+                Gow3Ab::Checked(noted && *noted == tick);
+            }
+            continue;
+        }
+        Gow3Ab::Count(Gow3Ab::page_misses);
+        gpu_write_page_tick.Set(page, tick);
     }
 }
 
@@ -2906,12 +2927,12 @@ u64 BufferCache::FetchableWindowTick(VAddr page, bool count_refusals) {
     {
         std::shared_lock lock{gpu_ranges_mutex};
         const auto window = gpu_write_window_tick.find(page >> 20);
-        const auto small = gpu_write_page_tick.find(page >> 12);
+        const auto small = gpu_write_page_tick.Find(page >> 12);
         if (window != gpu_write_window_tick.end()) {
             tick = window->second;
         }
-        if (small != gpu_write_page_tick.end()) {
-            tick = std::max(tick, small->second);
+        if (small) {
+            tick = std::max(tick, *small);
         }
         if (!tick) {
             g_fetch_refused[2] += counted;
@@ -4187,7 +4208,7 @@ void BufferCache::BindPageTablePages(u64 first_block, u64 end_block) {
             if (!warned) {
                 warned = true;
                 std::printf("GPU: page table reserve used up (%llu KiB): further guest memory is not "
-                            "visible to the GPU; turn off Save video memory (GOW3_LOW_VRAM=0)\n",
+                            "visible to the GPU (GOW3_LOW_VRAM=0: low video memory mode off)\n",
                             static_cast<unsigned long long>(pagetable_chunk_capacity >> 10));
                 std::fflush(stdout);
             }
@@ -4699,6 +4720,20 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
     }
     if (buffer_copies.empty()) {
         return false;
+    }
+    // gow3 9 Dec 2026: the whole image is written (TileImage: its guest size from its start), but
+    // the caller made only the bound range resident. An image larger than that range would be
+    // written partly into sparse memory with nothing behind it, which a driver may answer with a
+    // lost device. The written range is made resident first; its bind goes with the next
+    // submission, like the caller's (ObtainBuffer).
+    u64 written = image.info.guest_size;
+    for (const auto& copy : buffer_copies) {
+        const auto& mip_info = image.info.mips_layout[copy.imageSubresource.mipLevel];
+        written = std::max<u64>(written, mip_info.offset + mip_info.size);
+    }
+    written = std::min<u64>(written, arena->size_bytes - arena_offset);
+    if (written > size) {
+        EnsureResident(arena, device_addr >> block_shift, (device_addr + written - 1) >> block_shift);
     }
     auto& tile_manager = texture_cache.GetTileManager();
     tile_manager.TileImage(image, buffer_copies, arena, arena_offset);

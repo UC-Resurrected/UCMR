@@ -23,7 +23,8 @@ endif()
 # runs on the Steam Deck.
 option(GOW3_LTO "Link-time optimization of gow3gpu" ON)
 set(GOW3_PGO "off" CACHE STRING "Profile-guided optimization: off, generate, use")
-set(GOW3_PGO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../pgo" CACHE PATH "Profile directory")
+get_filename_component(GOW3_PGO_DEFAULT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../pgo" ABSOLUTE)
+set(GOW3_PGO_DIR "${GOW3_PGO_DEFAULT_DIR}" CACHE PATH "Profile directory")
 if (GOW3_LTO)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT gow3_ipo_ok OUTPUT gow3_ipo_error)
@@ -37,9 +38,25 @@ if (GOW3_PGO STREQUAL "generate")
     # Atomic counters: the GPU, recording, preparation and copy threads run the same code.
     add_compile_options(-fprofile-generate=${GOW3_PGO_DIR} -fprofile-update=atomic)
     add_link_options(-fprofile-generate=${GOW3_PGO_DIR})
-    add_compile_definitions(GOW3_PGO_GENERATE)
+    # The folder the running game writes its profile into (shim/gow3gpu.cpp; GOW3_PGO_DIR in the environment replaces it).
+    add_compile_definitions(GOW3_PGO_GENERATE "GOW3_PGO_DIR=\"${GOW3_PGO_DIR}\"")
+elseif (GOW3_PGO STREQUAL "use" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # clang: the merged profile, default.profdata (build.sh makes it from the runs' files with llvm-profdata). A
+    # function without counts is optimized as without a profile; one changed since the profile was recorded drops its
+    # counts (clang reports that as a warning per function, silenced here).
+    if (EXISTS "${GOW3_PGO_DIR}/default.profdata")
+        add_compile_options(-fprofile-use=${GOW3_PGO_DIR}/default.profdata -Wno-profile-instr-unprofiled
+                            -Wno-profile-instr-out-of-date -Wno-backend-plugin)
+        # The profile's content is part of every compile command: a new profile rebuilds what an unchanged command
+        # line would leave as it is.
+        file(SHA256 "${GOW3_PGO_DIR}/default.profdata" GOW3_PGO_PROFILE_HASH)
+        string(SUBSTRING "${GOW3_PGO_PROFILE_HASH}" 0 16 GOW3_PGO_PROFILE_HASH)
+        add_compile_definitions(GOW3_PGO_PROFILE=0x${GOW3_PGO_PROFILE_HASH})
+    else()
+        message(WARNING "GOW3_PGO=use: no ${GOW3_PGO_DIR}/default.profdata, built without a profile")
+    endif()
 elseif (GOW3_PGO STREQUAL "use")
-    # Partial training keeps unprofiled code optimized normally; counters from concurrent
+    # GCC. Partial training keeps unprofiled code optimized normally; counters from concurrent
     # threads can be slightly inconsistent (correction). Functions changed since the profile
     # (or built differently for it, gow3gpu_init) are compiled without it.
     add_compile_options(-fprofile-use=${GOW3_PGO_DIR} -fprofile-partial-training
@@ -257,12 +274,13 @@ elseif (APPLE)
     # macOS (x86-64; Apple silicon runs it with Rosetta 2): the Windows spellings as on Linux; the host heap stays below
     # 1 TiB through the runtime's own malloc zone (host_macos.cpp), so the program stays position-independent; the
     # libraries the package brings are found beside the program (@executable_path). An executable's symbols
-    # (uncharted_u3_voice) are visible to dlsym without a flag.
+    # (uncharted_u3_voice) are visible to dlsym; -export_dynamic keeps them when the link optimizes the whole program
+    # (link-time optimization may otherwise remove a global function nothing in the program calls).
     target_compile_options(gow3-probe PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:-include ${CMAKE_CURRENT_SOURCE_DIR}/../src/linux_compat.h>)
     set_target_properties(gow3-probe PROPERTIES BUILD_RPATH "@executable_path;${GOW3_DEPS_LIB_DIR}" INSTALL_RPATH "@executable_path")
     # page zero ends at 16 KiB instead of 4 GiB, so a guest image can sit below 2 GiB (probe.c allocate_low_image)
-    target_link_options(gow3-probe PRIVATE -Wl,-pagezero_size,0x4000)
+    target_link_options(gow3-probe PRIVATE -Wl,-pagezero_size,0x4000 -Wl,-export_dynamic)
     target_link_libraries(gow3-probe PRIVATE gow3gpu atrac9 ${OPUS_STATIC} m -pthread)
 else()
     # Linux: the Windows spellings shared C++ sources use (src/linux_compat.h); a fixed-address executable, so the
@@ -595,6 +613,15 @@ target_compile_options(readback-queue-test PRIVATE -UNDEBUG -Wall -Wextra -Werro
 add_executable(ring-reuse-test EXCLUDE_FROM_ALL ../tests/test_ring_reuse.cpp)
 target_include_directories(ring-reuse-test PRIVATE shadps4)
 target_compile_options(ring-reuse-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(sampler-memo-test EXCLUDE_FROM_ALL ../tests/test_sampler_memo.cpp)
+target_include_directories(sampler-memo-test PRIVATE shadps4)
+target_compile_options(sampler-memo-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(gpu-write-notes-test EXCLUDE_FROM_ALL ../tests/test_gpu_write_notes.cpp)
+target_include_directories(gpu-write-notes-test PRIVATE shadps4)
+target_compile_options(gpu-write-notes-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(range-set-test EXCLUDE_FROM_ALL ../tests/test_range_set.cpp)
+target_include_directories(range-set-test PRIVATE shadps4)
+target_compile_options(range-set-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 add_executable(fence-parts-test EXCLUDE_FROM_ALL ../tests/test_fence_parts.cpp)
 target_include_directories(fence-parts-test PRIVATE shadps4)
 target_compile_options(fence-parts-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
