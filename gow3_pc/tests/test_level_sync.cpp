@@ -1,6 +1,7 @@
-// test_level_sync.cpp - the Uncharted 3 multiplayer level sync (src/runtime_level_sync.cpp): the converter's events as
-// the Connecting bar's steps, the result (done, kept, restart), the converter run with its output read line by line,
-// and a whole sync through runtime_level_sync with this program standing in for the converter.
+// test_level_sync.cpp - the Uncharted 3 and Uncharted 2 multiplayer level sync (src/runtime_level_sync.cpp): the
+// converter's events as the Connecting bar's steps, the result (done, kept, restart), the converter run with its output
+// read line by line, and a whole sync of each game through runtime_level_sync(_game) with this program standing in for
+// the converter.
 #include "runtime_level_sync.h"
 
 #include <cassert>
@@ -30,7 +31,33 @@ static const char *const CONVERT[] = {
     "@U3MP {\"phase\": \"server\", \"status\": \"ok\", \"id\": \"s0123456789\", \"note\": \"server set s0123456789 made in 4.0 s\"}",
 };
 
+// u2import --server-only's output for a server whose set is made (its event forms)
+static const char *const CONVERT_U2[] = {
+    "=== u2mp import (server phase)",
+    "@U2MP {\"phase\": \"server\", \"status\": \"running\", \"id\": \"s0123456789\", \"stage\": \"check\", \"note\": \"Server data s0123456789: checking...\"}",
+    "@U2MP {\"phase\": \"data2\", \"status\": \"running\", \"note\": \"Downloading the game data...\"}",
+    "@U2MP {\"phase\": \"data2\", \"status\": \"running\", \"note\": \"x\", \"file\": \"net-patch9.bin\", \"got\": 100, \"total\": 100}",
+    "@U2MP {\"phase\": \"server\", \"status\": \"running\", \"id\": \"s0123456789\", \"stage\": \"convert\", \"note\": \"Server data s0123456789: converting...\"}",
+    "@U2MP {\"phase\": \"recipe\", \"step\": 2, \"total\": 5, \"id\": \"net-patch\", \"title\": \"t\", \"status\": \"running\"}",
+    "@U2MP {\"phase\": \"server\", \"changed\": [\"u2data/build/main/pak22_ps4.txt\", \"u2data/build/main/dc1/net-patch9.bin\"]}",
+    "@U2MP {\"phase\": \"server\", \"status\": \"ok\", \"id\": \"s0123456789\", \"note\": \"server set made\"}",
+    "@U2MP {\"phase\": \"done\", \"status\": \"imported\", \"error\": \"\"}",
+};
+
 static void progress_steps() {
+    {   // Uncharted 2's form: the same steps
+        level_sync::Progress p;
+        const uint32_t want[] = {0, 1, 1, 7, 8, 10, 10, 18, 18};
+        for (size_t i = 0; i < sizeof CONVERT_U2 / sizeof *CONVERT_U2; ++i) {
+            p.feed(CONVERT_U2[i]);
+            if (p.step != want[i]) std::fprintf(stderr, "U2 line %zu: step %u, want %u\n", i, p.step, want[i]);
+            assert(p.step == want[i]);
+        }
+        assert(p.finished && p.status == "ok" && p.changed.size() == 2);
+        level_sync::Progress x;
+        x.feed("@U1MP {\"phase\": \"server\", \"status\": \"ok\"}");   // no other prefix
+        assert(!x.finished);
+    }
     level_sync::Progress p;
     const uint32_t want[] = {0, 1, 1, 4, 7, 7, 8, 8, 13, 13, 18};
     for (size_t i = 0; i < sizeof CONVERT / sizeof *CONVERT; ++i) {
@@ -106,7 +133,12 @@ static void whole_sync() {
     set_env("UNCHARTED_U3MP_SYNC", self + "\n--child-sync");
     set_env("UNCHARTED_U3MP_SYNC_DIR", dir);
     set_env("UNCHARTED_U3MP_SYNC_LOG", "level-sync-test.log");
+    const std::string dir2 = "level-sync-test-u2";   // Uncharted 2's, handed at the same time (read once, at first use)
+    set_env("UNCHARTED_U2MP_SYNC", self + "\n--child-sync-u2");
+    set_env("UNCHARTED_U2MP_SYNC_DIR", dir2);
+    set_env("UNCHARTED_U2MP_SYNC_LOG", "level-sync-test-u2.log");
     std::remove("level-sync-test.log");
+    std::remove("level-sync-test-u2.log");
     runtime_level_sync_opened((dir + "/work/overlay-r3/u3data/build/main/dc1/ps4/NET.bin").c_str());   // read at boot
     runtime_level_sync_opened("elsewhere/work/b.bin");   // not the import's: not kept
     assert(runtime_level_sync(0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
@@ -127,6 +159,33 @@ static void whole_sync() {
     buf[n] = 0;
     assert(std::strstr(buf, "server set s0123456789 made") && std::strstr(buf, "the game's sync: done"));
     std::remove("level-sync-test.log");
+    assert(runtime_level_sync_game(2, 1, &step, note, sizeof note) == LEVEL_SYNC_NONE);   // Uncharted 3's sync is not U2's
+
+    // Uncharted 2: nothing of its import read yet (net-patch9 is read after the sync): done, no restart
+    assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(r == LEVEL_SYNC_DONE && step == 18 && reindexed == 2 && !note[0]);
+    assert(runtime_level_sync(1, &step, note, sizeof note) == LEVEL_SYNC_NONE);   // and U2's is not U3's
+    f = std::fopen("level-sync-test-u2.log", "rb");
+    assert(f);
+    const size_t n2 = std::fread(buf, 1, sizeof buf - 1, f);
+    std::fclose(f);
+    buf[n2] = 0;
+    assert(std::strstr(buf, "Uncharted 2 Multiplayer: server data sync") && std::strstr(buf, "the game's sync: done"));
+    // its registry read at boot, then changed by the server: a restart
+    runtime_level_sync_opened((dir2 + "/u2data/build/main/pak22_ps4.txt").c_str());
+    assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(r == LEVEL_SYNC_RESTART && note[0]);
+    // the old registry stays loaded: a later sync of this run that changes nothing still asks for the restart
+    set_env("LEVEL_SYNC_TEST_UNCHANGED", "1");
+    assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(r == LEVEL_SYNC_RESTART && note[0]);
+    std::remove("level-sync-test-u2.log");
 }
 
 int main(int argc, char **argv) {
@@ -138,6 +197,12 @@ int main(int argc, char **argv) {
     }
     if (argc > 1 && !std::strcmp(argv[1], "--child-sync")) {
         for (const char *l : CONVERT) std::printf("%s\n", l);
+        return 0;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "--child-sync-u2")) {
+        const bool unchanged = std::getenv("LEVEL_SYNC_TEST_UNCHANGED") != nullptr;
+        for (const char *l : CONVERT_U2)
+            if (!unchanged || !std::strstr(l, "\"changed\"")) std::printf("%s\n", l);
         return 0;
     }
     self = argv[0];

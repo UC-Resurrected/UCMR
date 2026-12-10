@@ -106,6 +106,6 @@ the ones an import makes; it runs as its own process on the game's own thread, s
 New files join the game's file index at once (`runtime_file_reindex_overlays`); a replaced file is read anew when the
 game opens it. The converter reports which files changed (`{"phase": "server", "changed": [...]}`): when one of them
 was already read by this run of the game (a table loaded at boot, the net script of an earlier Play Online), the
-startup ends with "New level data from the server is in place: start Uncharted 3 again to play online." at the top
+startup ends with "New level data from the server is in place: start the game again to play online." at the top
 right. A sync that cannot be made (no server answer, an update of the import due) keeps the files the game has, with
 the reason at the top right. LAN: no sync. A runtime or launcher without it: as before.

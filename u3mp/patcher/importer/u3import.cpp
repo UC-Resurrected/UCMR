@@ -899,17 +899,7 @@ servers::Set capture_now(const fs::path &data, const std::string &id, const std:
 // now, as the event {"phase": "server", "changed": [...]}: the game's level sync (gow3_pc runtime_level_sync.cpp) asks
 // for a restart only when the game has already read one of them.
 void tell_changed(const std::optional<servers::Set> &before, const servers::Set &now) {
-    std::map<std::string, std::string> was;
-    if (before)
-        for (const auto &e : before->files) was[e.rel] = e.present ? e.sha256 : "-";
-    std::vector<std::string> changed;
-    for (const auto &e : now.files) {
-        const auto it = was.find(e.rel);
-        if (it == was.end() || it->second != (e.present ? e.sha256 : "-")) changed.push_back(e.rel);
-        if (it != was.end()) was.erase(it);
-    }
-    for (const auto &[rel, sha] : was) changed.push_back(rel);   // only in the old set: gone now
-    ev(obj({{"phase", str("server")}, {"changed", strings(changed)}}));
+    ev(obj({{"phase", str("server")}, {"changed", strings(servers::changed(before, now))}}));
 }
 
 // u3import --server-only: the set of the server the DNS names in place. Run by Uncharted 3 itself when the player
