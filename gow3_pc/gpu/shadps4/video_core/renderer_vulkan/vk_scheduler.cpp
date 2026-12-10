@@ -449,8 +449,9 @@ void Scheduler::KickRecording(bool force) {
     // it goes over at once, so the copy runs on the recording thread while this thread goes on.
     // A scalar copy (vk_shader_hle.cpp) waits for every copy before it (WaitHostCopies); it
     // waited ~50 us, 36 times a frame, mostly for the recording thread to get and record the
-    // commands batched before the copy. The same commands in the same order, handed over sooner.
-    // Gow3Ab::copy_handover (GOW3_COPY_HANDOVER=0: off).
+    // commands batched before the copy. The same commands in the same order, handed over sooner;
+    // the copies read guest memory sooner after their draw, as they already could (a forced kick
+    // or a full batch). Gow3Ab::copy_handover (GOW3_COPY_HANDOVER=0: off).
     bool early = false;
     if (!force && full_chunks.empty() && record_chunk->Size() < 32 * 1024) {
         if (host_copies_issued == host_copies_handed ||

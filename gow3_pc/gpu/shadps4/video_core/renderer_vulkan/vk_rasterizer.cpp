@@ -2340,15 +2340,16 @@ void Rasterizer::PrintPipeStats() {
             std::atomic<bool>& flag;
             bool allowed;
         };
+        // The newest first: they get the first OFF windows of a run.
         static Item ab_items[] = {
-            {"recorder notes fast", Gow3Ab::recorder_notes_fast, Gow3Ab::recorder_notes_fast.load()},
-            {"sampler memo", Gow3Ab::sampler_memo, Gow3Ab::sampler_memo.load()},
-            {"stream reads untracked", Gow3Ab::stream_reads_untracked,
-             Gow3Ab::stream_reads_untracked.load()},
             {"descriptor block", Gow3Ab::descriptor_block, Gow3Ab::descriptor_block.load()},
             {"copy handover", Gow3Ab::copy_handover, Gow3Ab::copy_handover.load()},
             {"begin test in place", Gow3Ab::begin_test_in_place,
              Gow3Ab::begin_test_in_place.load()},
+            {"recorder notes fast", Gow3Ab::recorder_notes_fast, Gow3Ab::recorder_notes_fast.load()},
+            {"sampler memo", Gow3Ab::sampler_memo, Gow3Ab::sampler_memo.load()},
+            {"stream reads untracked", Gow3Ab::stream_reads_untracked,
+             Gow3Ab::stream_reads_untracked.load()},
         };
         static u32 ab_window = 0; ///< the window that just ended: even = all on
         const Item* off_item = nullptr;
