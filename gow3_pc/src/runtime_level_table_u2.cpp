@@ -6,8 +6,9 @@
 // 0x1130390: entry count u32 at +0x5bd0, the 0x200 entries of 0x120 bytes at +0x5bd8; the entries' pointers, sorted
 // for lookups, in the array at 0x14c39d0). The first sync after an import without server data adds the server's
 // map entries ("level-name <map>-multi-pak" with a "package <map>-multi-pak-ingame" line and "package-ts" texture
-// lines). This updater puts each new entry where the boot reader puts a new one, with what the boot reader does with
-// those lines:
+// lines) and changes one (stage-multi-pak: its actor lines replaced by package-ts lines). This updater puts each new
+// entry where the boot reader puts a new one and reads a changed one again in its place (as the boot reader does with
+// a level-name it meets twice), with what the boot reader does with those lines:
 //   level-name   the name in the game's name cache (0x568090), its name hash ([0x10666c8](0, name, 1)) at +8, the
 //                initialised flag 1 (u16 +0xc); the counts at +0xe..+0x17 and the lists at +0x98, +0xa0, +0x118 empty
 //   package      the first word after the key; a name of at least 7 characters ending in "ingame" gets "10" added
@@ -17,13 +18,15 @@
 //                name joins the level manager's texture dictionary list (+0x5c08, 16-byte records of hash and name,
 //                count s32 +0x5cf8, 15 at most) unless its hash is there already
 //   other lines  ignored, as the boot reader does with level-id and comments
-// then sorts the pointers again with the game's own sort (0xde6e80) and order (0x56e600). An entry with actor, cache,
-// module or sound-bank lines, a changed or removed entry, a name already known, or a full table, name cache (0xb400
-// bytes, in use u32 0x14b8558), name map (free nodes from 0x14c3968) or dictionary list: nothing is changed and the
-// sync asks for a restart as before. Found by the exact bytes at each address (PS4 1.02 only).
+// then sorts the pointers again with the game's own sort (0xde6e80) and order (0x56e600). A changed entry's old lists
+// are left where they are. An entry with actor, cache, module or sound-bank lines, a removed entry, a changed entry
+// whose level or one of whose packages the level manager has loaded (its package table), a new name already known,
+// or a full table, name cache (0xb400 bytes, in use u32 0x14b8558), name map (free nodes from 0x14c3968) or
+// dictionary list: nothing is changed and the sync asks for a restart as before. Found by the exact bytes at each address (PS4 1.02 only).
 // UNCHARTED_U2_LEVEL_TABLE_UPDATE=0 leaves the table alone (a restart reads the new registry).
 #include "runtime_level_sync.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -226,14 +229,35 @@ void u2_level_table_sites(void (*each)(uint64_t at, const unsigned char *bytes, 
 
 namespace {
 
-// Every check first, then the changes.
+// a name's id as the level manager's package table keys it (CRC-32, polynomial 0x04c11db7, MSB first, no xors)
+uint32_t name_id(const char *name) {
+    uint32_t crc = 0;
+    for (; *name; ++name) {
+        crc ^= uint32_t(static_cast<unsigned char>(*name)) << 24;
+        for (int i = 0; i < 8; ++i) crc = (crc & 0x80000000u) ? (crc << 1) ^ 0x04c11db7u : crc << 1;
+    }
+    return crc;
+}
+
+// whether the level manager has a package of this id now (its table: buckets +0x10, bucket count s32 +0x4c; a node's
+// next at +0, id at +0x10; the bucket of an id: FNV-1a of its 4 bytes, the last bucket slot the end mark)
+bool package_present(const unsigned char *manager, uint32_t id) {
+    const unsigned char *const *buckets = *reinterpret_cast<const unsigned char *const *const *>(manager + 0x10);
+    const int32_t count = *reinterpret_cast<const int32_t *>(manager + 0x4c);
+    if (!buckets || count <= 0) return false;
+    uint32_t h = 0x811c9dc5u;
+    for (int i = 0; i < 4; ++i) h = (h ^ ((id >> (8 * i)) & 0xff)) * 0x01000193u;
+    const unsigned char *node = buckets[h % uint32_t(count)];
+    while (node && *reinterpret_cast<const uint32_t *>(node + 0x10) != id)
+        node = *reinterpret_cast<const unsigned char *const *>(node);
+    return node && node != buckets[count];
+}
+
+// Every check first, then the changes. A changed entry is read again in its place (the boot reader does that with a
+// level-name it meets twice), a new one goes after the last.
 bool update(int game, const RegistryChange &change, std::string &why) {
     if (game != 2 || !g_image) {
         why = "not Uncharted 2";
-        return false;
-    }
-    if (!change.changed.empty()) {
-        why = "level entry " + change.changed[0].name + " changed (only new entries are taken)";
         return false;
     }
     unsigned char *manager = g_image + kLevelManager;
@@ -249,13 +273,11 @@ bool update(int game, const RegistryChange &change, std::string &why) {
         return false;
     }
     const NameHash hash = at<NameHash>(kNameHashSlot);
-    if (!hash || !at<uint64_t>(kNameMapReady)) {
+    if (!hash || !at<uint8_t>(kNameMapReady)) {
         why = "no name cache";
         return false;
     }
     const bool streaming = at<uint8_t>(kTextureStreaming) != 0;
-    std::vector<std::vector<U2Package>> plans(change.added.size());
-    size_t names = 0, bytes = 0;
     int32_t dictionaries = *reinterpret_cast<int32_t *>(manager + kDictCount);
     if (dictionaries < 0 || dictionaries > kMaxDictionaries) {
         why = "no texture dictionary list";
@@ -266,50 +288,90 @@ bool update(int game, const RegistryChange &change, std::string &why) {
             if (*reinterpret_cast<uint32_t *>(manager + kDictRecords + 16 * uint64_t(i)) == h) return true;
         return false;
     };
-    std::vector<uint32_t> new_dictionaries;
-    for (size_t k = 0; k < change.added.size(); ++k) {
-        const LevelEntry &e = change.added[k];
-        if (!u2_level_lines(e, streaming, plans[k], why)) return false;
-        const uint32_t h = hash(0, e.name.c_str(), 1);
+    auto find_entry = [&](uint32_t h) -> unsigned char * {
         for (uint32_t i = 0; i < count; ++i)
-            if (*reinterpret_cast<uint32_t *>(entries + uint64_t(i) * kEntrySize + 8) == h) {
-                why = "level " + e.name + " is known already";
+            if (*reinterpret_cast<uint32_t *>(entries + uint64_t(i) * kEntrySize + 8) == h)
+                return entries + uint64_t(i) * kEntrySize;
+        return nullptr;
+    };
+
+    struct Job {
+        const LevelEntry *entry;
+        unsigned char *slot;   // the changed entry's place; null: a new entry
+        std::vector<U2Package> packages;
+    };
+    std::vector<Job> jobs;
+    std::vector<std::string> strings;   // every name the name cache is handed (distinct ones counted below)
+    std::vector<uint32_t> new_dictionaries;
+    auto plan = [&](const LevelEntry &e, bool changed) {
+        Job job{&e, nullptr, {}};
+        if (!u2_level_lines(e, streaming, job.packages, why)) return false;
+        unsigned char *have = find_entry(hash(0, e.name.c_str(), 1));
+        if (changed != (have != nullptr)) {
+            why = "level " + e.name + (changed ? " is not in the table" : " is known already");
+            return false;
+        }
+        if (have) {
+            // not while its level or one of its packages is loaded
+            bool loaded = package_present(manager, name_id(e.name.c_str()));
+            const uint16_t n = *reinterpret_cast<const uint16_t *>(have + 0xe);
+            for (uint16_t i = 0; i < n && i < kMaxPackages && !loaded; ++i)
+                if (const char *p = *reinterpret_cast<const char *const *>(have + 0x18 + 8 * uint64_t(i)))
+                    loaded = package_present(manager, name_id(p));
+            if (n > kMaxPackages || loaded) {
+                why = "level " + e.name + " is loaded";
                 return false;
             }
-        names += 1 + plans[k].size();
-        bytes += e.name.size() + 1;
-        for (const U2Package &p : plans[k]) {
-            bytes += p.name.size() + 1;
+            job.slot = have;
+        }
+        strings.push_back(e.name);
+        for (const U2Package &p : job.packages) {
+            strings.push_back(p.name);
             if (!p.texture_dictionary) continue;
             const uint32_t ph = hash(0, p.name.c_str(), 1);
             bool listed = known_dictionary(ph, dictionaries);
-            for (uint32_t n : new_dictionaries) listed = listed || n == ph;
+            for (uint32_t d : new_dictionaries) listed = listed || d == ph;
             if (!listed) new_dictionaries.push_back(ph);
         }
-    }
+        jobs.push_back(std::move(job));
+        return true;
+    };
+    for (const LevelEntry &e : change.changed)
+        if (!plan(e, true)) return false;
+    for (const LevelEntry &e : change.added)
+        if (!plan(e, false)) return false;
     if (dictionaries + int32_t(new_dictionaries.size()) > kMaxDictionaries) {
         why = "the texture dictionary list is full";
         return false;
     }
-    // room in the name cache and its map: at most every name is new there
+    // room in the name cache and its map: at most every distinct name is new there
+    std::sort(strings.begin(), strings.end());
+    strings.erase(std::unique(strings.begin(), strings.end()), strings.end());
+    size_t bytes = 0;
+    for (const std::string &s : strings) bytes += s.size() + 1;
     if (uint64_t(at<uint32_t>(kCacheUsed)) + bytes >= kCacheSize) {
         why = "the name cache is too full";
         return false;
     }
     size_t free_nodes = 0;
-    for (const unsigned char *node = at<const unsigned char *>(kNameMapFree); node && free_nodes < names;
+    for (const unsigned char *node = at<const unsigned char *>(kNameMapFree); node && free_nodes < strings.size();
          node = *reinterpret_cast<const unsigned char *const *>(node))
         ++free_nodes;
-    if (free_nodes < names) {
+    if (free_nodes < strings.size()) {
         why = "the name map is full";
         return false;
     }
 
     const CacheName cache_name = fn<CacheName>(kCacheName);
-    for (size_t k = 0; k < change.added.size(); ++k) {
-        const uint32_t index = count;
-        unsigned char *entry = entries + uint64_t(index) * kEntrySize;
-        const char *name = cache_name(change.added[k].name.c_str());
+    for (const Job &job : jobs) {
+        unsigned char *entry = job.slot;
+        if (!entry) {
+            const uint32_t index = count;
+            entry = entries + uint64_t(index) * kEntrySize;
+            count = index + 1;
+            sorted[index] = entry;
+        }
+        const char *name = cache_name(job.entry->name.c_str());
         *reinterpret_cast<const char **>(entry) = name;
         *reinterpret_cast<uint32_t *>(entry + 8) = hash(0, name, 1);
         *reinterpret_cast<uint16_t *>(entry + 0xc) = 1;
@@ -318,9 +380,7 @@ bool update(int game, const RegistryChange &change, std::string &why) {
         std::memset(entry + 0xe, 0, 8);
         std::memset(entry + 0xa0, 0, 8);
         std::memset(entry + 0x98, 0, 8);
-        count = index + 1;
-        sorted[index] = entry;
-        for (const U2Package &p : plans[k]) {
+        for (const U2Package &p : job.packages) {
             uint16_t &packages = *reinterpret_cast<uint16_t *>(entry + 0xe);
             const char *package = cache_name(p.name.c_str());
             *reinterpret_cast<const char **>(entry + 0x18 + 8 * uint64_t(packages)) = package;
