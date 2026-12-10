@@ -20,6 +20,7 @@
 #include "gow3_toggles.h"
 #include "gow3_watch_range.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+#include "gow3_netgame.h"
 #include "common/debug.h"
 #include "common/decoder.h"
 #include "core/debug_state.h"
@@ -2647,6 +2648,59 @@ static bool WallEmblemRecord(const u32 wall_emblem) {
     return true;
 }
 
+// gow3 10 Dec 2026 (#283, Uncharted 3 net games: the treasure in the pickup popup shows blue and
+// white): the popup draws the treasure model straight into the display buffer with a depth test.
+// Offline its paks, textures and material constants match the PS4 campaign's and PS3's, so the
+// next look is at the draw itself. A depth-tested draw into the display buffer is named with its
+// shaders, whether a net game is on, blend, the display-space encode (DisplaySpaceBlend), its
+// depth target and viewport, and every texture its pixel shader reads: each shader pair once in
+// and once outside a net game (the campaign popup is the control), at most 48 pairs a session.
+// Nothing is drawn differently.
+static void LogDisplayModelDraw(const AmdGpu::Regs& regs, const GraphicsPipeline* pipeline,
+                                const Shader::Info* fragment) {
+    if (!fragment || !regs.depth_control.depth_enable) {
+        return;
+    }
+    const auto& display = regs.color_buffers[0];
+    if (!display || !FrameCapture::IsDisplayBuffer(display.Address())) {
+        return;
+    }
+    static std::mutex mutex;
+    static std::set<u64> named;
+    const bool net_game = Gow3NetGame::Active();
+    const u64 vs_hash = pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash;
+    const u64 pair = (u64(u32(vs_hash)) << 32 | u32(fragment->pgm_hash)) ^ u64(net_game);
+    {
+        std::scoped_lock lock{mutex};
+        if (named.size() >= 48 || !named.insert(pair).second) {
+            return;
+        }
+    }
+    const auto& blend = regs.blend_control[0];
+    const auto& key = pipeline->GetGraphicsKey().color_buffers[0];
+    const auto& depth = regs.depth_buffer;
+    const auto& viewport = regs.viewports[0];
+    std::string text = fmt::format(
+        "Model in the display buffer: net game {}, vs {:08x} ps {:08x}, blend {} ({}/{} func {}), "
+        "target fmt {}/{} drawn as {}, display encode {}, depth {:#x} {}x{} write {}, viewport "
+        "{:.0f}x{:.0f}",
+        u32(net_game), u32(vs_hash), u32(fragment->pgm_hash), u32(blend.enable),
+        u32(blend.color_src_factor), u32(blend.color_dst_factor), u32(blend.color_func),
+        u32(display.GetDataFmt()), u32(display.GetNumberFmt()), u32(key.num_format),
+        u32(key.display_encode), depth.DepthAddress(), depth.Pitch(), depth.Height(),
+        u32(regs.depth_control.depth_write_enable), std::abs(viewport.xscale) * 2.0f,
+        std::abs(viewport.yscale) * 2.0f);
+    for (u32 i = 0; i < fragment->images.size(); ++i) {
+        const auto image = fragment->images[i].GetSharp(*fragment);
+        text += fmt::format("\n  ps image {}: {:#x} {}x{} fmt {}/{} type {} levels {}-{}", i,
+                            image.Address(), u32(image.width) + 1, u32(image.height) + 1,
+                            u32(image.GetDataFmt()), u32(image.GetNumberFmt()), u32(image.type),
+                            u32(image.base_level), u32(image.last_level));
+    }
+    std::printf("%s\n", text.c_str());
+    std::fflush(stdout);
+}
+
 void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
                             bool is_indexed, u32 index_offset) {
     const auto* fragment=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
@@ -2800,6 +2854,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     motion_geometry = 0;
 
     PrepareRenderState(pipeline);
+    LogDisplayModelDraw(regs, pipeline, fragment);
     const bool upscaled_instead = upscaler->CompositeFrames() && fragment &&
                                   upscaler->OnComposite(fragment->pgm_hash, cb_descs[0].first);
     if (upscaled_instead) {
