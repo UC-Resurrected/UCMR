@@ -53,7 +53,9 @@ folder, and environment values that could hold such data show `<set>`.
   is a frame ahead and waits for the GPU), with the processor threads below 100.
 - **The processor and the GPU take turns**: the `GPU ticks` share is mostly other waits: `Wait profile` lines of
   `buffer_cache.cpp` or `vk_rasterizer.cpp` (GPU results the game needs at once: readbacks a fault has to land,
-  downloads). The profile names the calling line (needs `GOW3_PERF_DIAG=1`).
+  downloads). The profile names the calling line (needs `GOW3_PERF_DIAG=1`). Of its two `vk_presenter.cpp` lines,
+  the one with the large wait is the frames-ahead wait as a whole; the other is the short final wait inside it. The two
+  shares in brackets after `GPU ticks` can overlap (the frames-ahead wait may run on the draw recording thread).
 - **Video memory**: `Memory: video memory X of Y MiB` near Y, slow image creates, and FPS that follows memory use.
 - **RAM or swap**: `System memory` shows swap written or pressure warning, and `Perf system` shows page faults from
   disk.
