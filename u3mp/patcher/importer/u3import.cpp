@@ -9,8 +9,10 @@
 //   made first when there is none or its game data changed (only the steps that read the server's data run again).
 //   --no-check: that server's game data was checked since the launcher started (nothing is asked from it).
 //
-//   0. PS3 game data (BCES01670DATA2): the player's own, or with --dns downloaded by the online library
-//      (online/u3_online.dll, --fetch-game-data)                  -> <data>/servers/<id>/data2/BCES01670DATA2/USRDIR
+//   The import contacts no server (a --dns is used by --server-only alone): the server's game data is downloaded and
+//   converted in the game when the player plays online (gow3_pc runtime_level_sync.cpp runs --server-only).
+//   0. PS3 game data (BCES01670DATA2): optional, a copy on this PC; in the server phase with --dns downloaded by the
+//      online library (online/u3_online.dll, --fetch-game-data)   -> <data>/servers/<id>/data2/BCES01670DATA2/USRDIR
 //      and the import's files that depend on it, kept per server  -> <data>/servers/<id>/out
 //   1. multiplayer image (mpimage.cpp; every stage checked by sha256)   -> <data>/image/boot-linked.bin
 //   2. overlays: the overlay recipe (recipe.cpp, steps in recipe/steps/ORDER.txt) on the PS3 / PS4 copies, continuing
@@ -266,7 +268,7 @@ std::string ensure_data2(Args &a, const fs::path &data, const std::string &ps3_e
         log("game data: this server's copy was checked since the launcher started: nothing asked");
         return "";
     }
-    if (!dns.empty()) {
+    if (!dns.empty() && a.server_only) {   // only the server phase (the game, at Play Online) downloads
         log("game data: downloading the server's current game data through the community server DNS, as Uncharted 3 "
             "does when it goes online");
         ev(obj({{"phase", str("data2")}, {"status", str("running")}, {"note", str("Downloading the game data...")}}));
@@ -1021,6 +1023,10 @@ int server_main(Args a) {
 
 // ------------------------------------------------------------------------------------------------ main
 int import_main(Args a) {
+    // the import (first import, update, repair, image) contacts no server: the DNS and a test stand-in for the server's
+    // download belong to the server phase (--server-only) alone
+    a.dns.clear();
+    a.server_data.clear();
     std::error_code ec;
     const fs::path data = fs::absolute(a.data).lexically_normal();
     fs::create_directories(data);
@@ -1156,6 +1162,10 @@ int import_main(Args a) {
     }
     t_phase = std::chrono::steady_clock::now();
     if (a.only.empty()) migrate_data2(data, server_id);
+    // the import contacts no server: whatever comes from the server is downloaded and converted in the game when the
+    // player plays online (server_main, run by gow3_pc runtime_level_sync.cpp); a --dns given here is not used
+    log("game data: none from the server (the game downloads it when you play online)");
+    // without a DNS (import_main clears it): only copies already on this PC, no download
     const std::string data2_pending = a.only.empty() ? ensure_data2(a, data, ps3_elf) : "";
     if (a.only.empty()) log(fmt("timing: game-data %.1f s", secs_since(t_phase)));
     if (!data2_pending.empty()) log("game data: " + data2_pending);
@@ -1241,7 +1251,9 @@ int import_main(Args a) {
     if (a.only.empty())
         for (const auto &sid : unavailable) {
             const std::string note = r.get(sid)->note.value_or("");
-            if (!starts(note, "NOT REPRODUCIBLE") && !starts(note, "SKIP, script found")) failed.push_back(sid);
+            // "SKIP, server game data": made in the game when the player plays online (the server phase), not a failure
+            if (!starts(note, "NOT REPRODUCIBLE") && !starts(note, "SKIP, script found") && !starts(note, "SKIP, server game data"))
+                failed.push_back(sid);
         }
     auto first_failed = [&]() {
         std::string best;

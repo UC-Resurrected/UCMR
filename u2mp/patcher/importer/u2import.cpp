@@ -1483,8 +1483,9 @@ std::string Importer::fetch_data2(const std::string &elf, const fs::path &target
 }
 
 // The game data the net steps read (net-patch9.bin and the maps' spawn packages: what Uncharted 2 GOTY writes to
-// dev_hdd0/game/NPUA80698DATA2 when it goes online). With the Uncharted 2 community server DNS (--dns) the online library
-// downloads the server's current copy at every import and update into its own folder, as the game does each time it
+// dev_hdd0/game/NPUA80698DATA2 when it goes online). The import never downloads it; in the server phase (--server-only,
+// run by the game when the player picks Multiplayer) with the Uncharted 2 community server DNS (--dns) the online library
+// downloads the server's current copy into its own folder, as the game does each time it
 // goes online: first only net-patch9.bin, compared with the copy the import would read; the rest only when it differs.
 // The download goes to a new folder that replaces the old copy only when it is usable. Without a DNS, or when the
 // download fails, an earlier download or the --ps3-data folder (RPCS3's) is used as before.
@@ -1511,7 +1512,9 @@ void Importer::ensure_data2(const std::string &elf) {
         keep_server_set();
         save();
     }
-    if (dns.empty() || !a.only.empty() || (a.no_check && own_ok)) {
+    // the import contacts no server: only the server phase (the game, when the player picks Multiplayer) downloads
+    if (!a.server_only) lg("game data: none from the server (the game downloads it when you play online)");
+    if (!a.server_only || dns.empty() || !a.only.empty() || (a.no_check && own_ok)) {
         if (own_ok) lg(a.no_check && !dns.empty() ? "game data: this server's copy was checked since the launcher started: nothing asked"
                                                   : "game data: using the copy downloaded earlier (" + S(own) + ")");
         return;
@@ -1739,8 +1742,9 @@ void Importer::net_patch() {
     // server DNS gave none this run (empty when it did, or when no DNS is set).
     state.set("game_data", obj({{"status", str(src ? "ok" : "missing")}, {"download", str(cut(data2_fail, 300))}}));
     if (!src) {
-        set_item(key, "missing", "A", {{"note", str("no PS3 game-data folder with net-patch9.bin (NPUA80698DATA2; set --dns or --ps3-data)")}});
-        lg("MISSING " + key + ": no PS3 game-data folder with net-patch9.bin (set --dns, or start the PS3 GOTY once in RPCS3 and set --ps3-data): match start asserts on weapon set 0x8cf8e1cc");
+        set_item(key, "missing", "A", {{"note", str("no PS3 game-data folder with net-patch9.bin (NPUA80698DATA2): the game downloads it when you play online")}});
+        lg("MISSING " + key + ": no PS3 game-data folder with net-patch9.bin (the server's game data: the game downloads and converts it "
+           "when you play online, u2import --server-only); until then a match start asserts on weapon set 0x8cf8e1cc");
         return;
     }
     lg("net-patch9: from " + S(*src) + ", " + data2_source(*src));
