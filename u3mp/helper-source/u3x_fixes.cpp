@@ -2669,6 +2669,8 @@ U3H_IMPORT void u3h_k01_lan(void);
 U3H_IMPORT uint32_t u3h_k01_back_page(void);
 U3H_IMPORT void u3h_onp_name_apply(uintptr_t base);
 U3H_IMPORT void u3h_k43_step(uintptr_t base, uint32_t v);
+U3H_IMPORT int u3h_level_sync(int op, uint32_t *step, char *note, uint32_t cap);   // v7.310: plat_pc.inc (-1: none)
+U3H_IMPORT void u3h_toast(const char *text);
 U3H_IMPORT int u3h_onp_pending(void);
 U3H_IMPORT int u3h_srv_retry_pending(void);
 U3H_IMPORT int32_t u3h_rc_state(void);
@@ -31520,11 +31522,30 @@ U3X_FN void stop_with_error(void *s, uint32_t error) {
 // 0x5da090 draw it the same way). LAN: no 1 / 3 and no live data (PS3 skips them too). Before the live-data frames
 // nothing of the network state is set (only the net script module is loaded). Switch U3MP_CONNECT_WORK=0 (eb[3] bit 9,
 // byte rw2+0x405d bit1): NetInit in the sign-in's frame as before, no live-data frames.
-constexpr uint8_t NI_SIGNIN = 0, NI_MODULE = 1, NI_LEVELS = 2, NI_ACTORS = 3, NI_MAIN = 4;
+//
+// v7.310, the server's live data synced by the game itself, as PS3 does on this page (owner, 8 Dec 2026): online,
+// after the sign-in and before the net script module, the runtime runs the import's server phase (gow3_pc
+// runtime_level_sync.h: u3import --server-only, the command the launcher hands the game): the server's game data
+// checked and downloaded (net18.bin, the Lab maps and skins of its live-data lists, the text), steps 1..7
+// "Connecting...", then converted into the PS4 files the game reads, steps 8..18 "Syncing Level Data...". The net
+// script module then loads the converted net.bin. The bar never goes back (ni_show): after a conversion the level walk
+// shows nothing new. A sync that could not be made keeps the files the game has (a note at the top right); one that
+// changed a file the game had already read (a table loaded at boot, a net script of an earlier session) ends the
+// startup with a note to start the game again. A runtime without the sync (or a launcher that hands no command): as
+// before.
+constexpr uint8_t NI_SIGNIN = 0, NI_MODULE = 1, NI_LEVELS = 2, NI_ACTORS = 3, NI_MAIN = 4, NI_SYNC = 5;
+constexpr int LEVEL_SYNC_RUNNING = 0, LEVEL_SYNC_KEPT = 2, LEVEL_SYNC_RESTART = 3;   // runtime_level_sync.h
 constexpr uint32_t SYM_LIVE_LEVELS = 0x4e45f19f, SYM_LIVE_ACTORS = 0x5a4731d2;
 U3X_BSS uint8_t ni_stage;     // NI_*: where this startup's NetInit is
 U3X_BSS uint32_t ni_index;    // the next entry of the live-data list being walked
+U3X_BSS uint32_t ni_shown;    // v7.310: the highest live step shown this startup
 [[gnu::always_inline]] inline bool work_steps_on() { return (ext_eb()[3] & 0x200u) == 0; }
+// a live step on the bar, never one below what it showed (v7.310)
+U3X_FN void ni_show(uintptr_t base, uint32_t step) {
+    if (step <= ni_shown) return;
+    ni_shown = step;
+    u3h_k43_step(base, step);
+}
 
 // entries of one of the net script's live-data lists (u32 count, entry array at +8); 0 when the list is not there
 U3X_FN uint32_t live_list_count(void *s, uint32_t sym) {
@@ -31540,12 +31561,35 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
     if (ni_stage == NI_SIGNIN) {
         if (u3h_onb_signin_wait(base, s)) return;   // still waiting (step 0 holds), or it has ended the startup
         ni_stage = NI_MODULE;   // signed in: NetInit starts in this frame, as before
+        // v7.310: online, the server's live data first, downloaded and converted by the game
+        if (work_steps_on() && !u3h_onb_lan_flag() && u3h_level_sync(0, nullptr, nullptr, 0) == LEVEL_SYNC_RUNNING) {
+            ni_stage = NI_SYNC;
+            return;
+        }
     }
     const bool live = work_steps_on() && !u3h_onb_lan_flag();   // v7.270: online, PS3's steps 1..30
+    if (ni_stage == NI_SYNC) {
+        uint32_t step = 0;
+        char note[160];
+        note[0] = 0;
+        const int r = u3h_level_sync(1, &step, note, sizeof note);
+        ni_show(base, step);
+        if (r == LEVEL_SYNC_RUNNING) return;
+        if (r == LEVEL_SYNC_RESTART) {
+            // a file the game had already read changed: this run cannot use the new data
+            u3h_toast(note);
+            field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
+            if (field<uintptr_t>(s, S_SHOW_PAGE)) u3h_show(base, s, u3h_k01_back_page(), 1);
+            return;
+        }
+        if (r == LEVEL_SYNC_KEPT && note[0]) u3h_toast(note);   // goes on with the files it has
+        ni_stage = NI_MODULE;
+        return;
+    }
 
     if (ni_stage == NI_MODULE) {
         // the net script module (PS3 steps 1 -> 3 online)
-        if (live) u3h_k43_step(base, 1);
+        if (live) ni_show(base, 1);
         if (!net_script_present(s)) {
             uint32_t tag = NET_LOAD_TAG;
             game_call<void>(field<uintptr_t>(s, S_MODULE_LOADER), SID_NET, &tag);
@@ -31555,16 +31599,16 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
         if (!live) {
             ni_stage = NI_MAIN;   // LAN / switch off: the rest in this frame
         } else {
-            u3h_k43_step(base, 3);
+            ni_show(base, 3);
             ni_stage = NI_LEVELS;
             return;
         }
     }
     // v7.270: the live-data lists, one entry per frame (PS3 steps 8..18 "Syncing Level Data...", 19..29, then 30)
     if (ni_stage == NI_LEVELS) {
-        const uint32_t n = live_list_count(s, SYM_LIVE_LEVELS);
+        const uint32_t n = ni_shown >= 18 ? 0 : live_list_count(s, SYM_LIVE_LEVELS);   // v7.310: shown by the sync
         if (ni_index < n) {
-            u3h_k43_step(base, 8 + ni_index * 11 / n);
+            ni_show(base, 8 + ni_index * 11 / n);
             ni_index++;
             return;
         }
@@ -31574,11 +31618,11 @@ U3X_FN void netinit_step(uintptr_t base, void *s) {
     if (ni_stage == NI_ACTORS) {
         const uint32_t n = live_list_count(s, SYM_LIVE_ACTORS);
         if (ni_index < n) {
-            u3h_k43_step(base, 19 + ni_index * 11 / n);
+            ni_show(base, 19 + ni_index * 11 / n);
             ni_index++;
             return;
         }
-        u3h_k43_step(base, 30);
+        ni_show(base, 30);
         ni_stage = NI_MAIN;
         return;
     }
@@ -31666,6 +31710,7 @@ extern "C" U3X_FN void u3x_begin_startup(uintptr_t base, void *s) {
     u3h_k43_step(base, 0);
     ni_stage = NI_SIGNIN;   // v7.270: NetInit's stages start over
     ni_index = 0;
+    ni_shown = 0;
     if (!u3h_show(base, s, PAGE_CONNECTING, 0)) {
         field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
         field<uint32_t>(s, S_ERROR) = ERR_NO_CONNECTING_PAGE;
