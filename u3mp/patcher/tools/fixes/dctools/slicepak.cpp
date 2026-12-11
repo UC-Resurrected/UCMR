@@ -182,6 +182,7 @@ Bytes slice_art_items(const Pak &q, const std::string &art) {
     // offset, each of its other pages became a whole page of q: an entry there keeps its offset, on the one page of q
     // that has a listed item header at that offset.
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> shift_of;   // entry -> the offset its header's pointers moved by
+    bool folded = false;
     auto whole_page = [&](uint32_t o2) -> std::pair<uint32_t, uint32_t> {
         uint32_t found = 0, hits = 0;
         for (uint32_t c = 0; c < q.pages.size(); c++)
@@ -210,6 +211,7 @@ Bytes slice_art_items(const Pak &q, const std::string &art) {
                 lg = &l;
                 entries = e;
                 shift_of = sh;
+                folded = true;
                 from_pos = {ag[0].page, bo};
             }
         }
@@ -222,7 +224,7 @@ Bytes slice_art_items(const Pak &q, const std::string &art) {
         if (pg != from_pos.first) throw Stop("AssertionError: " + art + " logs in an item no page lists");
         PakItem i = q.item_at(pg, off);
         const uint64_t hb = q.pbase(pg) + off;
-        const uint32_t d = shift_of.empty() ? from_pos.second : shift_of[{pg, off}];
+        const uint32_t d = folded ? shift_of.at({pg, off}) : from_pos.second;
         i.name = q.pstr(pg, q.u64(hb) + d);
         i.type = q.pstr(pg, q.u64(hb + 8) + d);
         shift_of[{pg, off}] = d;
