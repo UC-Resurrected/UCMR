@@ -1778,8 +1778,6 @@ constexpr uint32_t kPs3Unkeyed = 0x8000;   // net ids are 12 bits (ps3_session.h
 
 }  // namespace
 
-bool planned() { return load(); }
-
 std::string ps3_npid_of_handle(uint32_t handle) {
     return handle && handle <= peers.size() && peers[handle - 1].kind.ps3 ? peers[handle - 1].npid : std::string();
 }

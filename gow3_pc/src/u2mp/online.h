@@ -20,10 +20,6 @@ namespace u2mp::online {
 // Multiplayer was entered: starts the online program and opens the link (once), and returns the link the transport
 // hosts the party on. NULL: online is off, use LAN.
 net::Link *start();
-// Multiplayer goes online (the online library is set up, signed in in the launcher, no LAN join address): the
-// connecting page syncs the server's live data first. False: a LAN party, which downloads nothing (PS3: only going
-// online downloads). Decided once per run, as start().
-bool planned();
 // True while the session's transport runs over the online link.
 bool active();
 // Once per game frame: room service events, link state, room state (hide / 0x53), timers.
