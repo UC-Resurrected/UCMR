@@ -29,8 +29,10 @@ struct Converted {
 // actor27 paks: skins (PS4 campaign twin first, else the PS3 skin on a PS4 template), props, animation paks, ragdolls.
 // `src` is the PS3 pak on disk. Throws Unsupported when there is no conversion for its content.
 Converted convert_actor(const Context &c, const Entry &entry, const fs::path &src);
-// pak22 level paks (stage or data pak) -> out; returns the kind and notes. Throws Unsupported.
-std::vector<std::string> convert_level(const Context &c, const fs::path &src, const fs::path &out);
+// pak22 level paks (stage or data pak) -> out; returns the kind and notes. Throws Unsupported. parts: the package files
+// written next to `out` for a community-made package that mixes kinds (its level data, its art groups), in the order the
+// level loads them (none: such a package is Unsupported)
+std::vector<std::string> convert_level(const Context &c, const fs::path &src, const fs::path &out, std::vector<std::string> *parts = nullptr);
 // the PS3 net.pak menu images the PS4 net.pak lacks, as pak22/ps4/net-u2mp.pak; the image names (empty: nothing made)
 extern const char *NETIMG_OUT_NAME;
 extern const int NETIMG_VERSION;   // stored as a number, as the Python import did

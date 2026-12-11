@@ -181,6 +181,9 @@ namespace {
 const char *CONV_VERSION = "6";        // bump when a converter changes its output: those files are converted again
 const char *SKIN_VERSION = "twin3";    // mp-hero skins: PS4-twin build first, re-textured materials kept from PS3; older builds are redone
 const char *ACTOR_VERSION = "u2ag5";   // actor27 paks: U2 artgroup / lookup / LEVEL_PATS layout, props, anims; same-object template materials; ag4: retail textures by path; ag5: skeleton group table (two u16)
+// the server's level packages (pak22): sv2 = packages that mix kinds (a stage with level data, art groups) converted
+// into several packages, mesh triangle counts from the index data when a mesh gives none, empty collection slots
+const char *SERVER_LEVEL_VERSION = "sv2";
 // PS3 speech language -> PS4 speech archive (<name>_ps4.psarc). NPUA80698 is the North American release: its Spanish /
 // Portuguese tracks are taken as the Latin American Spanish / Brazilian Portuguese the PS4 game has.
 const std::map<std::string, std::string> SPEECH_LANGS = {{"english", "english"}, {"french", "french"}, {"spanish", "sam-spanish"}, {"portuguese", "brazilian"}};
@@ -589,6 +592,7 @@ private:
         const std::string k = lower(key);
         if (starts(k, "actor27/mp-hero") && text_of(it->get("skin")) != SKIN_VERSION) return false;
         if (starts(k, "actor27/") && text_of(it->get("actor")) != ACTOR_VERSION) return false;
+        if (server_package(key, *it) && starts(k, "pak22/") && text_of(it->get("level")) != SERVER_LEVEL_VERSION) return false;
         if (text_of(it->get("status")) != "ok") return false;
         const fs::path o = files / P(text_of(it->get("out")));
         const Value *sz = it->get("size");
@@ -604,6 +608,7 @@ private:
         const std::string k = lower(key);
         if (starts(k, "actor27/mp-hero")) it.set("skin", str(SKIN_VERSION));
         if (starts(k, "actor27/")) it.set("actor", str(ACTOR_VERSION));
+        if (starts(k, "pak22/") && server_package(key, it)) it.set("level", str(SERVER_LEVEL_VERSION));
         it.set("size", num(fsize(files / P(o))));
     }
 
@@ -1781,6 +1786,7 @@ void Importer::net_spawn_paks() {
     std::vector<std::string> files;          // the PS4 file names, first use first
     std::map<std::string, Src> src;          // file -> where it comes from (a diff replaces a package)
     std::map<std::string, std::string> lv;   // level -> its registry text
+    std::map<std::string, std::vector<std::string>> extra_pkgs;   // a package file -> the packages made with it
     auto use = [&](const std::string &level, const std::string &file, const Src &s) {
         if (!src.count(file)) files.push_back(file);
         src[file] = s;
@@ -1841,11 +1847,21 @@ void Importer::net_spawn_paks() {
             src_sha = sha1_hex(read_bytes(s.path));
             sha1_memo_put(s.path, src_sha);
         }
-        if (!done_before(key, src_sha)) {
+        // a community-made package that mixes kinds (a stage with level data, art groups) is converted into several
+        // package files (convert_level's parts), each recorded, registered after it in each of its levels
+        auto parts_of = [&](const std::string &k) {
+            const Value *it = item(k);
+            return it && !text_of(it->get("packages")).empty() ? split(text_of(it->get("packages")), ',') : std::vector<std::string>();
+        };
+        bool parts_done = true;
+        for (const std::string &pf : parts_of(key)) parts_done = parts_done && done_before("pak22/" + pf, src_sha);
+        if (!done_before(key, src_sha) || !parts_done) {
             const auto t = std::chrono::steady_clock::now();
-            std::vector<std::string> notes;
+            std::vector<std::string> notes, parts;
             try {
-                notes = convert_level(ctx, s.path, out_path(rel));
+                // (not when the server lists a data pak of the split's name itself: then such a package is unsupported)
+                const bool own = src.count(f.substr(0, f.size() - 4) + "-ingame10.pak") != 0;
+                notes = convert_level(ctx, s.path, out_path(rel), own ? nullptr : &parts);
             } catch (const Unsupported &e) {
                 set_item(key, "unsupported", "A", {{"src", str(s.from)}, {"src_sha1", str(src_sha)}, {"note", str(cut(e.what(), 400))}});
                 lg("UNSUPPORTED " + key + ": " + cut(e.what(), 300));
@@ -1857,12 +1873,23 @@ void Importer::net_spawn_paks() {
                 bad++;
                 continue;
             }
-            record(key, "A", rel, {{"src", str(s.from)}, {"src_sha1", str(src_sha)}, {"note", str(cut(join_notes(notes), 400))}});
+            std::string pl;
+            for (const std::string &pf : parts) pl += (pl.empty() ? "" : ",") + pf;
+            record(key, "A", rel, {{"src", str(s.from)}, {"src_sha1", str(src_sha)}, {"note", str(cut(join_notes(notes), 400))},
+                                   {"packages", str(pl)}});
+            for (const std::string &pf : parts)
+                record("pak22/" + pf, "A", "pak22/ps4/" + pf, {{"src", str(s.from)}, {"src_sha1", str(src_sha)}, {"note", str("part of " + key)}});
             lg(fmt("ok      %s <- %s %s (%.1fs) %s", key.c_str(), s.from.c_str(), S(s.path.filename()).c_str(), seconds_since(t),
                    notes.empty() ? "" : notes[0].c_str()));
         } else if (text_of(item(key)->get("status")) != "ok") {
             bad++;
             continue;
+        }
+        for (const std::string &pf : parts_of(key)) {
+            now.insert("pak22/" + pf);
+            std::string pkg = pf.substr(0, pf.size() - 4);
+            if (ends(pkg, "-ingame10")) pkg.resize(pkg.size() - 2);
+            extra_pkgs[f].push_back(pkg);
         }
         converted++;
     }
@@ -1877,6 +1904,19 @@ void Importer::net_spawn_paks() {
         items().remove(k);
         lg("net packages: " + k + " is not in the game data any more: removed");
     }
+    for (auto &[k, v] : lv)   // the parts of a package, right after it
+        for (const auto &[f, pkgs] : extra_pkgs) {
+            std::string at = "\npackage " + f.substr(0, f.size() - 4) + "\n";
+            if (ends(at, "-ingame10\n")) at.erase(at.size() - 3, 2);
+            size_t i = v.find(at);
+            if (i == std::string::npos) continue;
+            i += at.size();
+            for (const std::string &pkg : pkgs)
+                if (v.find("\npackage " + pkg + "\n") == std::string::npos) {
+                    v.insert(i, "package " + pkg + "\n");
+                    i += pkg.size() + 9;
+                }
+        }
     Value levels = Value::object();
     for (const auto &[k, v] : lv) {
         if (level_txt.count(k)) {   // a level the import made from the PS3 game (its own .txt) stays as it is

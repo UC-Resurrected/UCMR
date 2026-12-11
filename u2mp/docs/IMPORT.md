@@ -352,6 +352,21 @@ Test run (2026-11-07, `--only mp-hero`, 49 skins):
   `qp-q002-stage` changes to those maps are therefore not applied. Patched paks are made in `recipe/scratch/server-diffs`
   (never in the game-data folder, which is the download's record). The diff of `net` gives the server's `net.pak`:
   step net-images takes its menu images in the server phase (the server's map photos).
+  Community-made packages mix what the games keep apart (the games' own level packages hold neither; 2026-12-11:
+  26 of the 68). The converter turns each into the packages the PS4 game reads, registered after it in each of its
+  levels (`state.json` item `packages`):
+  * a stage with level data (spawners, regions, feature db): the stage, and the level data as `<package>-ingame10.pak`
+    (as the games ship `dig-multi` and `dig-multi-ingame10`);
+  * art groups (props, stock weapons, characters, animations): each art group as `<package>--<art group>.pak`, the
+    PS4 game's `actor27` package of that name when it has one (PS4 first), else the art group cut out of the package
+    (`slicepak::slice_art_items`: the items its own login table, left from the package it was made from, names) and
+    converted as the import converts actors; one the actor converter has no conversion for is converted as a stage
+    (static geometry). A package of art groups without level data keeps its name for its first art group; with level
+    data the level data keeps it. `NET_ART_ALIAS` is left out.
+  * a mesh whose triangle count is 0 although its index data holds triangles (the tv-room packages): the count is
+    the one that uses exactly the index data's slots (`bg::decode_indices`, Uncharted 2 only).
+  * a collection slot that is empty (the collection such a package logs in for all its art groups) holds nothing.
+  Version `sv2` of these packages (`SERVER_LEVEL_VERSION`) converts them again where an older import kept them out.
 * **The server's networking texts**: no GOTY archive has `text1/<lang>.networking`; the GOTY loads it from the
   server's game data (map, playlist, skin and message texts: 2026-12-11 the English bank has 228 ids the PS4 bank
   lacks). Step texts takes the game data's bank first in the server phase. The runtime reads these banks itself (not
