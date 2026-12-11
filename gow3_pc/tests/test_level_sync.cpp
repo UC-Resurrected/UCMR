@@ -286,6 +286,76 @@ static void u2_level_table() {
     assert(!fn(3, change, why));
 }
 
+// the text bank reloaders (runtime_text_banks.cpp) on stand-in images: offered only with all their bytes and the switch
+// not 0; they change no byte; they refuse (no game code run) a file that is not a held bank's, a bank being read or
+// without a buffer; a bank of another language or one not loaded needs nothing
+static void text_banks() {
+    for (int game : {3, 2}) {
+        struct Site {
+            uint64_t at;
+            std::vector<unsigned char> bytes;
+        };
+        static std::vector<Site> sites;
+        sites.clear();
+        level_sync::text_banks_sites(game, [](uint64_t at, const unsigned char *b, size_t n) {
+            sites.push_back({at, std::vector<unsigned char>(b, b + n)});
+        });
+        assert(sites.size() == 6);
+        const uint64_t size = 0x1b00000;
+        std::vector<unsigned char> image(size);
+        auto build = [&](size_t skip) {
+            std::fill(image.begin(), image.end(), 0xcc);
+            for (size_t i = 0; i < sites.size(); ++i)
+                if (i != skip) std::copy(sites[i].bytes.begin(), sites[i].bytes.end(), image.begin() + sites[i].at);
+        };
+        std::string why;
+        for (size_t skip = 0; skip < sites.size(); ++skip) {
+            build(skip);
+            assert(!level_sync::text_banks(game, image.data(), size, why) && !why.empty());
+        }
+        build(SIZE_MAX);
+        assert(!level_sync::text_banks(game == 3 ? 2 : 3, image.data(), size, why));   // the other game's bytes
+        set_env("UNCHARTED_TEXT_BANK_RELOAD", "0");
+        assert(!level_sync::text_banks(game, image.data(), size, why) && why == "UNCHARTED_TEXT_BANK_RELOAD=0");
+        set_env("UNCHARTED_TEXT_BANK_RELOAD", "");
+        const std::vector<unsigned char> before = image;
+        const level_sync::TextReloader reload = level_sync::text_banks(game, image.data(), size, why);
+        assert(reload && why.empty() && image == before);
+        // the networking database: language 3 loaded, its file number 2, a buffer of 100 bytes
+        static char ext[] = "networking";
+        const uint64_t db_at = game == 3 ? 0x16ff538 : 0x1063848, languages = game == 3 ? 0x1acd198 : 0x1450d18;
+        unsigned char *db = image.data() + db_at;
+        auto put = [](unsigned char *p, auto v) { std::memcpy(p, &v, sizeof v); };
+        const uint64_t others[2] = {game == 3 ? uint64_t{0x17026b8} : uint64_t{0x1066660},
+                                    game == 3 ? uint64_t{0x16ff5a0} : uint64_t{0x10638b0}};
+        for (uint64_t o : others) put(image.data() + o + 0x20, static_cast<const char *>(nullptr));
+        put(db + 0x18, static_cast<void *>(image.data()));
+        put(db + 0x20, static_cast<const char *>(ext));
+        put(db + 0x28, int32_t{3});
+        put(db + 0x34, int32_t{100});
+        put(db + 0x40, uint64_t{0});
+        put(db + 0x48, static_cast<void *>(image.data()));
+        put(image.data() + languages + 3 * 0x38 + 0x14, int32_t{2});
+        const std::string bank = "work/overlay-r3/u3data/build/main/text1/ps4/2.networking";
+        assert(!reload(game == 3 ? 2 : 3, bank, 50, why));                                       // not offered for it
+        assert(!reload(game, "work/b.bin", 50, why) && !why.empty());                             // not a text bank
+        assert(!reload(game, "work/overlay-r3/u3data/build/main/text1/ps4/x.networking", 50, why));
+        assert(!reload(game, "work/overlay-r3/u3data/build/main/text1/ps4/2.common", 50, why));   // no database holds it
+        assert(!reload(game, bank, 0, why));                                                      // not read
+        put(db + 0x40, uint64_t{1});
+        assert(!reload(game, bank, 50, why) && why.find("being read") != std::string::npos);
+        put(db + 0x40, uint64_t{0});
+        put(db + 0x48, static_cast<void *>(nullptr));
+        assert(!reload(game, bank, 50, why) && why.find("no file root") != std::string::npos);
+        put(db + 0x48, static_cast<void *>(image.data()));
+        assert(reload(game, "work/overlay-r3/u3data/build/main/text1/ps4/5.networking", 50, why));   // another language's
+        put(db + 0x28, int32_t{-1});
+        assert(reload(game, bank, 50, why));   // nothing loaded: its next load reads the new file
+        put(db + 0x28, int32_t{40});
+        assert(!reload(game, bank, 50, why));   // a language past the list
+    }
+}
+
 static void whole_sync() {
     uint32_t step = 99;
     char note[200];
@@ -652,6 +722,7 @@ int main(int argc, char **argv) {
     registry_entries();
     u2_level_table();
     lines_of_a_program();
+    text_banks();
     whole_sync();
     net_reload();
     for (const char *which : {"on", "none", "fail"}) {

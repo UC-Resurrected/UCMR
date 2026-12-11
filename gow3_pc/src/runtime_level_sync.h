@@ -135,6 +135,11 @@ bool text_bank(const std::string &rel);
 // (game, the file relative to the import's folder, its size now) -> false (why): not loaded, a restart reads it
 using TextReloader = bool (*)(int game, const std::string &rel, uint64_t size, std::string &why);
 void set_text_reloader(int game, TextReloader fn, const std::string &why_none = std::string());
+// The text bank reloader of Uncharted 2 or 3 (runtime_text_banks.cpp) when the image holds every byte it relies on,
+// else null (why_none says why).
+TextReloader text_banks(int game, unsigned char *image, uint64_t size, std::string &why_none);
+// the bytes text_banks checks for that game, each address with its bytes (for the stand-in image test)
+void text_banks_sites(int game, void (*each)(uint64_t at, const unsigned char *bytes, size_t length));
 // The game's /data folder on the host: after a sync, Uncharted 3's u3-ps3-values.bin (the import's recipe step
 // ps3-values, made anew when the net script module changes) is put there when it differs, as the launcher does before
 // the game starts; the U3 helper reads it again after the sync (v7.313).
