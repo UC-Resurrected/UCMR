@@ -586,7 +586,17 @@ void work() {
         stamp = b;
     }
     append_log(c.log, "\n==== " + stamp + " " + c.title + ": server data sync (the game runs the converter)\n");
-    std::printf("Runtime: level sync: the server's data is checked and converted\n");
+    size_t read_so_far = 0, registries = 0;   // what the restart decision can rely on (files below the import's folder)
+    {
+        std::lock_guard<std::mutex> l(g_lock);
+        for (const std::string &k : g_opened)
+            if (!c.dir.empty() && k.size() > c.dir.size() && k.compare(0, c.dir.size(), c.dir) == 0 && k[c.dir.size()] == '/') ++read_so_far;
+        for (const auto &[k, r] : g_registry) registries += r.game == g_game;
+    }
+    const std::string counts = std::to_string(read_so_far) + " files of the import read by the game so far, " +
+                               std::to_string(registries) + " level registries kept";
+    append_log(c.log, counts + "\n");
+    std::printf("Runtime: level sync: the server's data is checked and converted (%s)\n", counts.c_str());
     std::fflush(stdout);
     const int code = run_lines(c.argv, [&](const std::string &line) {
         append_log(c.log, line + "\n");
