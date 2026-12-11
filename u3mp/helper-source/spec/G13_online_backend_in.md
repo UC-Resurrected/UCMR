@@ -414,6 +414,10 @@ P becomes true and the press's check is asked for after the sync (`u3x_signin_re
 connection found): not signed in and no sign-in running (RPCN: " + `u3h_rc_state_name()` (at most 20 characters) +
 "; sign-in settings from the launcher)" / "; sign-in settings from u3-rpcn.cfg)" / "; no sign-in settings)" for
 `u3h_rp_settings()` 1 / 2 / 0.
+When the launcher refused its session (`u3x_lso_active()`, its sign-out notice 0x7f01), the note is instead "Play
+Online stopped (No connection found): the launcher is not signed in: " + `u3x_lso_why()` (the notice's text, or "no reason
+given"). The RPCN thread keeps that text (`u3x_lso_take`, printable characters, at most 63), logs "RPCN: the launcher is
+not signed in: <reason>" when it changes, and the RPCN status shows "launcher: <reason>" instead of "disconnected".
 
 `int u3x_signin_possible(base, s)` (v7.312, the check after the sync): 1 when C, `u3h_smn_up()` == 1 or
 `u3h_rc_signing_in()`; else with `u3h_offline_ok()`: eb[150] = 7, `u3h_go_offline()`, 1; else the N1 note, eb[150] =
