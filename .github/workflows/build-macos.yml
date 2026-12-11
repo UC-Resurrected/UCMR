@@ -360,8 +360,6 @@ jobs:
         run: |
           bash gow3_pc/tests/run_unit_tests.sh out/gpu
           ccache -s -v
-          # the 15 slowest build steps (ninja's own log: start and end in ms)
-          awk -F'\t' '!/^#/ { printf "%6.1f s  %s\n", ($2 - $1) / 1000, $4 }' gow3_pc/out/gpu/.ninja_log | sort -rn | head -15 || true
 
       # a test that ended with a signal: where (the first Vulkan one, under lldb, with MoltenVK's own log)
       - name: Where a Vulkan test stopped
@@ -382,10 +380,29 @@ jobs:
   # launcher's update), with Qt from download.qt.io (aqtinstall) and GNU objdump built from binutils. The check starts
   # the launcher without a screen until its core is ready, with a home folder of its own, and runs the importers'
   # checks on the app's files. A pushed tag vX.Y.Z adds the package to that release.
-  # It starts with the runtime job, not after it (no `needs:`): Qt, objdump and the private files are set up while the
-  # runtime builds; it waits for the runtime where it uses it, and for the unit tests before it passes (tools/ci_wait_job.sh).
+  # It starts as soon as the runtime is staged (runtime-ready), not after the runtime job's unit tests; it waits for
+  # those before it passes (tools/ci_wait_job.sh), so the arm64 package and a release still need them.
+  # The waiting for the runtime happens on a Linux runner: GitHub runs at most 5 macOS jobs at once (all pull
+  # requests together), and a Mac job waiting there would hold one of them.
+  runtime-ready:
+    name: macOS runtime staged
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/ci_wait_job.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Wait for the runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci_wait_job.sh 'Game runtime and unit tests' runtime-macos
+
   macos-package:
     name: macOS package
+    needs: runtime-ready
     runs-on: macos-15-intel
     timeout-minutes: ${{ startsWith(github.ref, 'refs/tags/v') && 240 || 75 }}
     permissions:
