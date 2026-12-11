@@ -228,10 +228,8 @@ Read read_kind(const std::string &rel) {
         return Read::Registry;
     // packages (levels, actors) and pictures are read again each time the game loads them
     if (ends(".pak") || ends(".dds")) return Read::PerUse;
-    // a networking text bank (Uncharted 3 text1/ps4/<lang>.networking: the server's text merged in, u3fix text1-merge): the
-    // game keeps the strings it read, and a string it had not loaded (a new Lab map name) shows from the next start.
-    // Never worth a restart (no player is asked to start the game again for text)
-    if (ends(".networking")) return Read::PerUse;
+    // a text bank (text1/.../<n>.networking: the server's text merged in, u3fix text1-merge) is held: the game's text
+    // database loads it again in place (text_bank, the game's reloader), so a new Lab map name shows this run
     return Read::Held;
 }
 
