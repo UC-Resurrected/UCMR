@@ -3231,6 +3231,12 @@ U2MP_GUEST void connecting_handler(uint32_t *event) {
     if (!event || event[0] != 6 || !connecting.on) return;   // 6: per-frame update
     switch (connecting.step) {
     case 0: {   // the server's live data (none handed: LAN-only, an older launcher)
+        // only on the way online: a LAN party downloads nothing (PS3 downloads net-patch9 when it goes online)
+        if (!connecting.sync_started && !online::planned()) {
+            log("level sync: not for a LAN party (online is off for this run)");
+            connecting.step = 1;
+            return;
+        }
         uint32_t synced = 0;   // 0..18
         char note[UNCHARTED_TOAST_MAX_BYTES];
         const int r = runtime_level_sync_game(2, connecting.sync_started ? 1 : 0, &synced, note, sizeof note);

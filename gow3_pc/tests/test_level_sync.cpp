@@ -183,8 +183,8 @@ static void registry_entries() {
     assert(c.added[0].name == "delta" && c.added[0].body == "level-id delta\npackage delta-ingame\n");
     c = level_sync::registry_change(REG_A, REG_A);
     assert(c.ok && c.changed.empty() && c.added.empty());
-    c = level_sync::registry_change(REG_B, REG_A);   // delta taken away: the running game cannot drop an entry
-    assert(!c.ok && c.removed == 1);
+    c = level_sync::registry_change(REG_B, REG_A);   // delta taken away: counted, the game keeps it unused
+    assert(c.ok && c.removed == 1 && c.changed.size() == 1 && c.added.empty());
     c = level_sync::registry_change(REG_A, "level-name a\nx\nlevel-name a\n");
     assert(!c.ok);
 }
@@ -371,6 +371,25 @@ static void whole_sync() {
     for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     assert(r == LEVEL_SYNC_DONE && updates == 1);
+    // the server takes delta away (and beta back): no restart, beta is taken, delta stays in the table unused
+    set_env("LEVEL_SYNC_TEST_REGISTRY_TEXT", "a");
+    std::remove("level-sync-test-u2.log");
+    assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(r == LEVEL_SYNC_DONE && !note[0] && updates == 2 && updated_changed == 1 && updated_added == 0);
+    f = std::fopen("level-sync-test-u2.log", "rb");
+    assert(f);
+    const size_t n5 = std::fread(buf, 1, sizeof buf - 1, f);
+    std::fclose(f);
+    buf[n5] = 0;
+    assert(std::strstr(buf, "level registry: 1 entries the server took away stay in the game's level table, unused"));
+    // and back: delta is new again for the registry (the updater adds it over the unused one), beta changes again
+    set_env("LEVEL_SYNC_TEST_REGISTRY_TEXT", "b");
+    assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(r == LEVEL_SYNC_DONE && !note[0] && updates == 3 && updated_changed == 1 && updated_added == 1);
     // no updater (the log line names why): a restart, but not one kept for the run: the registry is compared by its
     // content at the next sync, which takes the change once there is an updater
     std::remove("level-sync-test-u2.log");
@@ -379,7 +398,7 @@ static void whole_sync() {
     assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
     for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    assert(r == LEVEL_SYNC_RESTART && note[0] && updates == 1);
+    assert(r == LEVEL_SYNC_RESTART && note[0] && updates == 3);
     f = std::fopen("level-sync-test-u2.log", "rb");
     assert(f);
     const size_t n4 = std::fread(buf, 1, sizeof buf - 1, f);
@@ -390,19 +409,19 @@ static void whole_sync() {
     assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
     for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    assert(r == LEVEL_SYNC_DONE && !note[0] && updates == 2 && updated_changed == 1 && updated_added == 0);
+    assert(r == LEVEL_SYNC_DONE && !note[0] && updates == 4 && updated_changed == 1 && updated_added == 0);
     // the updater cannot take a change: a restart, and the later syncs of this run say so too
     update_ok = false;
     set_env("LEVEL_SYNC_TEST_REGISTRY_TEXT", "b");
     assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
     for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    assert(r == LEVEL_SYNC_RESTART && note[0] && updates == 3 && updated_changed == 1 && updated_added == 0);
+    assert(r == LEVEL_SYNC_RESTART && note[0] && updates == 5 && updated_changed == 1 && updated_added == 0);
     update_ok = true;
     assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
     for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    assert(r == LEVEL_SYNC_RESTART && updates == 3);   // not tried again: the restart stands
+    assert(r == LEVEL_SYNC_RESTART && updates == 5);   // not tried again: the restart stands
     set_env("LEVEL_SYNC_TEST_REGISTRY", "");
     std::remove(reg.c_str());
 
@@ -438,6 +457,21 @@ static int net_reload_case(const char *which) {
     if (!std::strcmp(which, "off")) set_env("UNCHARTED_U3_NET_RELOAD", "0");
     assert(runtime_level_sync_game(2, 2, &step, note, sizeof note) == LEVEL_SYNC_NONE);   // no command: nothing to sync
     if (!std::strcmp(which, "fixed")) level_sync::set_module_sizes_follow(3, false);
+    // the import's PS3-only values, made anew by the sync: put into the game's /data when they differ
+    const std::string data = dir + "-data";
+    std::filesystem::create_directories(data);
+    std::filesystem::create_directories(dir + "/work/ps3-values");
+    level_sync::set_game_data_dir(data);
+    {
+        std::FILE *v = std::fopen((dir + "/work/ps3-values/u3-ps3-values.bin").c_str(), "wb");
+        assert(v);
+        std::fputs("new values", v);
+        std::fclose(v);
+        v = std::fopen((data + "/u3-ps3-values.bin").c_str(), "wb");
+        assert(v);
+        std::fputs("old", v);
+        std::fclose(v);
+    }
     runtime_level_sync_opened((dir + "/work/overlay-r3/u3data/build/main/dc1/ps4/net.bin").c_str());   // a LAN game read it
     if (std::strcmp(which, "old") != 0) assert(runtime_level_sync(2, &step, note, sizeof note) == LEVEL_SYNC_AVAILABLE);
     assert(runtime_level_sync(0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
@@ -451,6 +485,15 @@ static int net_reload_case(const char *which) {
     std::fclose(f);
     buf[n] = 0;
     std::remove((dir + ".log").c_str());
+    {
+        std::FILE *v = std::fopen((data + "/u3-ps3-values.bin").c_str(), "rb");
+        assert(v);
+        char got[32] = {};
+        std::fread(got, 1, sizeof got - 1, v);
+        std::fclose(v);
+        assert(!std::strcmp(got, "new values"));
+        assert(std::strstr(buf, "the PS3-only values (u3-ps3-values.bin) changed: put in the game's /data"));
+    }
     auto sync_again = [&]() {   // a later sync that changes nothing
         set_env("LEVEL_SYNC_TEST_UNCHANGED", "1");
         assert(runtime_level_sync(0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
@@ -516,7 +559,7 @@ int main(int argc, char **argv) {
             const char *which = std::getenv("LEVEL_SYNC_TEST_REGISTRY_TEXT");
             std::FILE *w = std::fopen(reg, "wb");
             if (!w) return 1;
-            std::fputs(which && *which == 'c' ? REG_C : REG_B, w);
+            std::fputs(which && *which == 'c' ? REG_C : which && *which == 'a' ? REG_A : REG_B, w);
             std::fclose(w);
         }
         for (const char *l : CONVERT_U2)

@@ -329,7 +329,7 @@ RegistryChange registry_change(const std::string &before, const std::string &aft
         if (it->second->body != e.body) c.changed.push_back(e);
     }
     c.removed = old_entries.size() - kept;
-    c.ok = c.removed == 0;
+    c.ok = true;   // entries taken away stay in the game's table, unused (work() says so)
     return c;
 }
 
@@ -498,6 +498,16 @@ void append_log(const std::string &path, const std::string &text) {
     std::fwrite(text.data(), 1, text.size(), f);
     std::fclose(f);
 }
+bool write_file(const std::string &path, const std::string &text) {
+#ifdef _WIN32
+    std::FILE *f = _wfopen(wide(path).c_str(), L"wb");
+#else
+    std::FILE *f = std::fopen(path.c_str(), "wb");
+#endif
+    if (!f) return false;
+    const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    return std::fclose(f) == 0 && ok;
+}
 bool read_file(const std::string &path, std::string &out) {
 #ifdef _WIN32
     std::FILE *f = _wfopen(wide(path).c_str(), L"rb");
@@ -564,6 +574,7 @@ RegistryUpdater g_updater[2] = {};   // Uncharted 2, 3
 std::string g_updater_none[2];       // why there is none
 bool g_modules_follow[2] = {true, true};   // Uncharted 2, 3: a script module's memory follows its file's size
 bool g_net_reloads[2] = {};   // Uncharted 2, 3: the caller loads the net script module again (op 2)
+std::string g_data_dir;      // the game's /data on the host (Uncharted 3's helper reads u3-ps3-values.bin there)
 bool g_net_stale[2] = {};     // Uncharted 2, 3: a sync changed the net script module the game holds (op 4), until the
                               // caller has loaded it again (op 3)
 struct Take {
@@ -648,10 +659,24 @@ void work() {
         }
         if (now == r.text) continue;
         RegistryChange ch = registry_change(r.text, now);
-        if (!ch.ok)
-            held_why = ch.removed ? "level registry entries were taken away" : "the level registry has an entry twice or without a name";
-        else
-            take.push_back(Take{k, std::move(now), std::move(ch)});
+        if (!ch.ok) {
+            held_why = "the level registry has an entry twice or without a name";
+            continue;
+        }
+        if (ch.removed) {
+            // the game's level table only grows: an entry the server took away stays there, unused (the server's net
+            // script names its levels; none names this one any more); the next start reads the registry without it
+            const std::string line = "level registry: " + std::to_string(ch.removed) +
+                                     " entries the server took away stay in the game's level table, unused, until the next start";
+            std::printf("Runtime: level sync: %s\n", line.c_str());
+            append_log(c.log, line + "\n");
+        }
+        if (ch.changed.empty() && ch.added.empty()) {
+            std::lock_guard<std::mutex> l(g_lock);   // nothing to take: the registry as it is now is the one compared next
+            g_registry[k].text = now;
+            continue;
+        }
+        take.push_back(Take{k, std::move(now), std::move(ch)});
     }
     bool updater = false, modules_follow = true, net_reloads = false;
     std::string updater_none;
@@ -665,6 +690,24 @@ void work() {
     // the net script module the caller loads again (op 2): only when the game reserves module memory for the file's
     // current size, else the new, bigger file would overrun the block the boot list gave it
     auto reloaded = [&](const std::string &rel) { return net_reloads && modules_follow && net_module(rel); };
+    // Uncharted 3: the helper's PS3-only values (the recipe step ps3-values pairs the PS3 net games with the net script
+    // module, so a sync can make them anew). The launcher copies them into the game's /data only before the game
+    // starts; the sync does the same, and the helper reads them again after the sync.
+    if (g_game == 3 && p.finished && p.status == "ok") {
+        std::string data_dir, from, to;
+        {
+            std::lock_guard<std::mutex> l(g_lock);
+            data_dir = g_data_dir;
+        }
+        if (!data_dir.empty() && read_file(c.dir + "/work/ps3-values/u3-ps3-values.bin", from) && !from.empty() &&
+            (!read_file(data_dir + "/u3-ps3-values.bin", to) || to != from)) {
+            const bool put = write_file(data_dir + "/u3-ps3-values.bin", from);
+            const std::string line = put ? "the PS3-only values (u3-ps3-values.bin) changed: put in the game's /data"
+                                         : "the PS3-only values (u3-ps3-values.bin) changed but could not be written to the game's /data";
+            std::printf("Runtime: level sync: %s\n", line.c_str());
+            append_log(c.log, line + "\n");
+        }
+    }
     std::string note;
     int result = outcome(p, code, opened, note, [&](const std::string &rel) { return regs.count(path_key(c.dir + "/" + rel)) != 0; },
                          reloaded);
@@ -850,6 +893,10 @@ void set_registry_updater(int game, RegistryUpdater fn, const std::string &why_n
 void set_module_sizes_follow(int game, bool follow) {
     std::lock_guard<std::mutex> l(g_lock);
     g_modules_follow[game_index(game == 2 ? 2 : 3)] = follow;
+}
+void set_game_data_dir(const std::string &dir) {
+    std::lock_guard<std::mutex> l(g_lock);
+    g_data_dir = dir;
 }
 }  // namespace level_sync
 

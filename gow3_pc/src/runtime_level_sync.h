@@ -105,7 +105,8 @@ struct LevelEntry {
 // false: an entry without a name, or a name twice (the loader would make two entries: not taken)
 bool registry_entries(const std::string &text, std::vector<LevelEntry> &out);
 // The entries that differ between the registry the game loaded and the one on disk now. `ok` false: not readable as
-// a registry, or entries were taken away (the loader only adds): the change cannot be taken in the running game.
+// a registry (the change cannot be taken in the running game). Entries taken away are only counted (removed): the
+// game's level table keeps them, unused, until the next start.
 struct RegistryChange {
     bool ok = false;
     std::vector<LevelEntry> changed, added;   // changed: same name, other body; added: names the game does not know
@@ -127,6 +128,10 @@ bool script_module(const std::string &rel);
 // The net script module's file (dc<n>/ps4/net.bin): the one module the U3 helper loads again (op 2).
 bool net_module(const std::string &rel);
 void set_module_sizes_follow(int game, bool follow);
+// The game's /data folder on the host: after a sync, Uncharted 3's u3-ps3-values.bin (the import's recipe step
+// ps3-values, made anew when the net script module changes) is put there when it differs, as the launcher does before
+// the game starts; the U3 helper reads it again after the sync (v7.313).
+void set_game_data_dir(const std::string &dir);
 
 // Uncharted 2 (runtime_level_table_u2.cpp): the updater when the image holds every byte it relies on, else null.
 RegistryUpdater u2_level_table(unsigned char *image, uint64_t size);
