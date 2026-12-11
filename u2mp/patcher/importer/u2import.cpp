@@ -1795,6 +1795,10 @@ void Importer::net_spawn_paks() {
     for (const std::string &f : files) {
         const Src &s = src[f];
         const std::string key = "pak22/" + f, rel = "pak22/ps4/" + f;
+        if (const Value *it = item(key); it && !server_package(key, *it)) {   // the import list's (a map pack level)
+            lg("net packages: " + key + " is the import's own (" + text_of(it->get("src")) + "): the server's is not used");
+            continue;
+        }
         now.insert(key);
         if (ps4->has(key)) {
             set_item(key, "ps4", "A", {{"src", str(s.from)}, {"note", str("PS4 has it")}});
@@ -1849,6 +1853,10 @@ void Importer::net_spawn_paks() {
     }
     Value levels = Value::object();
     for (const auto &[k, v] : lv) {
+        if (level_txt.count(k)) {   // a level the import made from the PS3 game (its own .txt) stays as it is
+            lg("net packages: level " + k + " is the import's own: its entry is kept");
+            continue;
+        }
         level_txt[k] = v;
         levels.set(k, str(latin1_utf8(v)));
     }
@@ -2136,7 +2144,7 @@ void Importer::registries() {
 
 // text1/ps4/<lang>.<category> (common, networking) for every PS4 language: the PS4 bank completed with the GOTY texts
 // it lacks (texts.cpp); the game reads its banks from core.psarc and the runtime answers misses from these files. No
-// PS3 archive has networking texts: the GOTY loads text1/<lang>.networking from the server's game data when it goes
+// GOTY archive has networking texts: the GOTY loads text1/<lang>.networking from the server's game data when it goes
 // online (its map, playlist, skin and message texts), so the server phase takes those first.
 void Importer::texts() {
     const fs::path core = ps4->main / "core.psarc";

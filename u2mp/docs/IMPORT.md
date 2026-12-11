@@ -352,9 +352,12 @@ Test run (2026-11-07, `--only mp-hero`, 49 skins):
   `qp-q002-stage` changes to those maps are therefore not applied. Patched paks are made in `recipe/scratch/server-diffs`
   (never in the game-data folder, which is the download's record). The diff of `net` gives the server's `net.pak`:
   step net-images takes its menu images in the server phase (the server's map photos).
-* **The server's networking texts**: no PS3 archive has `text1/<lang>.networking`; the GOTY loads it from the
+* **The server's networking texts**: no GOTY archive has `text1/<lang>.networking`; the GOTY loads it from the
   server's game data (map, playlist, skin and message texts: 2026-12-11 the English bank has 228 ids the PS4 bank
-  lacks). Step texts takes the game data's bank first in the server phase.
+  lacks). Step texts takes the game data's bank first in the server phase. The runtime reads these banks itself (not
+  through the game's file opens), so a changed bank never asks for a restart; a language it already loaded shows the
+  new texts from the next start.
+* A listed package or level the import makes from the PS3 game itself (a map pack level) stays the import's.
 * **DLC Ruins**: map pack 1 ships another `ruins-multi` (78 MB main pak, DLC `-ingame10` with the heli and plank
   bridge) than the PS4 one under the same name; the PS4 `ruins-multi` / `-ingame10` are the base-game version
   (390 KB data pak, no DLC props; the PS4 registry entry nevertheless lists the DLC actors, as the PS3 map pack 1
