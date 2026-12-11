@@ -571,6 +571,7 @@ struct Core {
     std::string gpu_name, recommended;
     Value screen = Value::object();   // the window's screen: {"w", "h" (pixels), "hz"}
     Value specs = Value::object();    // this PC for Auto setup (detect_specs); empty until looked at
+    std::atomic<bool> gpu_looking{false};   // the GPU list runs in the background (start); closing waits for it
     long long ini_seen = -2;
     // the game
     bool playing = false, stopping = false, game_started = false;
@@ -4205,9 +4206,11 @@ void start(const std::string &root, const Value &args) {
     if (g.direct.empty()) {   // detect the GPU off-thread (Windows is slow to enumerate) for the Quick Setup suggestion
         auto found = std::make_shared<std::string>();   // and this PC for Auto setup, which a new install runs now
         auto specs = std::make_shared<Value>();
+        g.gpu_looking = true;
         background([found, specs, logs = game_logs()]() {
             *found = text_call([&](char *o, int c) { return un_gpu_recommendation(port::arg(logs).c_str(), o, c); }).second;
             *specs = detect_specs(logs);
+            g.gpu_looking = false;
         }, [found, specs]() {
             g.specs = *specs;
             add_screen(g.specs);
@@ -4281,6 +4284,9 @@ UN_API int un_core_tick(char *out, int cap) {
 UN_API void un_core_close(void) {
     g.closing = true;
     online_close();   // may wait while a game still uses its online session (no window then)
+    // a GPU list still running (on Linux a Vulkan instance) ends before the program does, so the driver is not torn
+    // down under it at exit; 10 s at most
+    for (int i = 0; i < 200 && g.gpu_looking; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 }
 
 }  // extern "C"

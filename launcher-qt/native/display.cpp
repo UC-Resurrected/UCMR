@@ -10,7 +10,7 @@
 #include <cctype>
 #include <cstdlib>
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
 #include <vulkan/vulkan.h>
 #endif
 #ifdef _WIN32
@@ -244,22 +244,27 @@ std::vector<Adapter> adapter_list() {
     factory->Release();
     return out;
 }
+#elif defined(__APPLE__)
+// macOS: the graphics are part of the chip and share the RAM; on Apple silicon they carry the chip's name ("Apple M2
+// Pro"). The launcher does not start the Vulkan driver (MoltenVK) only to read that: in the launcher it aborted on a
+// CI Mac. Every Mac gets the same Auto setup row anyway.
+std::vector<Adapter> adapter_list() {
+    Adapter g;
+    g.integrated = true;
+    char brand[256] = {};
+    size_t size = sizeof brand - 1;
+    if (sysctlbyname("machdep.cpu.brand_string", brand, &size, nullptr, 0) == 0 && std::strncmp(brand, "Apple", 5) == 0)
+        g.name = brand;
+    else
+        g.name = port::machine_arm64() ? "Apple silicon graphics" : "Mac graphics";
+    return {g};
+}
 #else
-// the Vulkan devices, skipping CPU renderers and duplicates (the runtime renders through Vulkan too); video memory is
-// the largest device-local heap, the size the runtime compares when it picks a device
+// Linux: the Vulkan devices, skipping CPU renderers and duplicates (the runtime renders through Vulkan too); video
+// memory is the largest device-local heap, the size the runtime compares when it picks a device
 std::vector<Adapter> adapter_list() {
     std::vector<Adapter> out;
-#ifdef __APPLE__
-    // macOS: the Vulkan loader the package brings for the game (gow3_pc/out, beside MoltenVK), found from this
-    // library's own place (launcher/native)
-    Dl_info self{};
-    void *lib = nullptr;
-    if (dladdr(reinterpret_cast<void *>(&adapter_list), &self) && self.dli_fname)
-        lib = port::load_library(port::fs::path(self.dli_fname).parent_path().parent_path().parent_path() / "gow3_pc" /
-                                 "out" / "libvulkan.1.dylib");
-#else
     void *lib = port::load_library_name("libvulkan.so.1");
-#endif
     if (!lib) return out;
     typedef VkResult (*CreateInstance)(const VkInstanceCreateInfo *, const VkAllocationCallbacks *, VkInstance *);
     typedef void (*DestroyInstance)(VkInstance, const VkAllocationCallbacks *);
@@ -274,24 +279,6 @@ std::vector<Adapter> adapter_list() {
     if (!create || !destroy || !enumerate || !properties || !memory) return out;
     VkInstanceCreateInfo info{};   // the loader refuses a null one
     info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-#ifdef __APPLE__
-    // MoltenVK is a portability driver: the loader lists it only when asked to (as the runtime does, vk_platform.cpp)
-    typedef VkResult (*Extensions)(const char *, uint32_t *, VkExtensionProperties *);
-    Extensions extensions = (Extensions)port::symbol(lib, "vkEnumerateInstanceExtensionProperties");
-    uint32_t n = 0;
-    std::vector<VkExtensionProperties> have;
-    if (extensions && extensions(nullptr, &n, nullptr) == VK_SUCCESS && n) {
-        have.resize(n);
-        if (extensions(nullptr, &n, have.data()) != VK_SUCCESS) have.clear();
-    }
-    static const char *const portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
-    for (const VkExtensionProperties &e : have)
-        if (std::strcmp(e.extensionName, portability) == 0) {
-            info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-            info.enabledExtensionCount = 1;
-            info.ppEnabledExtensionNames = &portability;
-        }
-#endif
     VkInstance instance = VK_NULL_HANDLE;
     if (create(&info, nullptr, &instance) != VK_SUCCESS) return out;
     uint32_t count = 0;
