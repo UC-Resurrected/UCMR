@@ -41,6 +41,10 @@ const uint32_t PAD32 = 0xaaaaaaaa;
 const std::string PS3_COOK_MARK = "texture1/";
 
 uint32_t sidl(const std::string &latin1) { return u3::sid(bg::utf8_of(latin1)); }
+// The PS4 loader finds a texture by the id of its short path. The community tool that made the server level packages
+// renamed textures ('.../<name>.tga/<hash>.ndb') and kept the old id, which the PS3 materials still use to bind it:
+// those match on the PS3 id, and the PS4 descriptor gets the id of the path it is written with.
+uint32_t ps4_id(const std::string &shrt, uint32_t ps3_hash) { return sidl(shrt) == ps3_hash ? ps3_hash : sidl(shrt); }
 std::string u8s(const std::string &latin1) { return bg::utf8_of(latin1); }
 float f32be(const Bytes &d, uint64_t o) {
     const uint32_t v = uint32_t(d.at(o)) << 24 | uint32_t(d.at(o + 1)) << 16 | uint32_t(d.at(o + 2)) << 8 | d.at(o + 3);
@@ -465,7 +469,7 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
         if (e.made) return e.made;
         if (!e.lazy) return nullptr;
         if (!e.lazy->real && e.lazy->retail) e.lazy->real = retail_copy(*e.lazy->retail);
-        if (!e.lazy->real) e.lazy->real = add_texture(e.lazy->shrt, e.lazy->hash, e.lazy->fmt4, e.lazy->w, e.lazy->h, e.lazy->mips, e.lazy->tiled, std::nullopt, std::nullopt);
+        if (!e.lazy->real) e.lazy->real = add_texture(e.lazy->shrt, ps4_id(e.lazy->shrt, e.lazy->hash), e.lazy->fmt4, e.lazy->w, e.lazy->h, e.lazy->mips, e.lazy->tiled, std::nullopt, std::nullopt);
         return e.lazy->real;
     };
     std::map<std::string, TexP> flat_cache;
