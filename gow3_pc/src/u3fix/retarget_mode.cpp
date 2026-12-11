@@ -14,9 +14,9 @@
 // campaign stays exactly as the PS4 game has it.
 //
 // 11 Dec 2026: the switch is also kept while the net game runs. The game itself only ever writes 0 into the switch in
-// use (image 0xfaccd0, for the retargets onto a character's skeleton); a non-zero value where the multiplayer value is 0
-// can only be the list's own values coming back (the list loaded again), which is the campaign value of entry 8 and the
-// Monastery T-pose. Such a value is set to the multiplayer value again and printed; a table entry that points to another
+// use (image 0xfaccd0, for the retargets onto a character's skeleton; the list's symbol 0xfe014fd2 is read only by the
+// loader 0xdcb5ae); a non-zero value where the multiplayer value is 0 can only be the list's own values coming back,
+// which for entry 8 is the campaign value that gives the Monastery T-pose. Such a value is set to the multiplayer value again and printed; a table entry that points to another
 // list entry than at the switch (the list loaded again elsewhere) or a new one takes the multiplayer value as at the
 // switch; a table with more entries than its 48 is printed once instead of being skipped without a word.
 #include "u3fix.h"
@@ -112,7 +112,7 @@ int retarget_mode_look(unsigned char *image, RetargetModeState &s) {
         }
         const uint32_t v = read32(e);
         if (v == s.applied[i]) continue;
-        if (v == 0) {   // the game turns this retarget on itself: its own value from now on
+        if (v == 0) {   // the game's own write (0xfaccd0): kept from now on
             s.applied[i] = 0;
             continue;
         }
