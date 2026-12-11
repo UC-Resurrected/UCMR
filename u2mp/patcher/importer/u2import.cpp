@@ -2291,7 +2291,8 @@ void Importer::registries() {
     {
         const RegistryCounts n = registry_counts(r.text);
         lg(fmt("pak22_ps4.txt: %zu levels, at most %zu packages, %zu actors, %zu caches, %zu modules, %zu sound banks in a "
-               "level, %zu name bytes", n.levels, n.packages, n.actors, n.caches, n.modules, n.sound_banks, n.name_bytes));
+               "level, %zu names of %zu bytes", n.levels, n.packages, n.actors, n.caches, n.modules, n.sound_banks, n.names,
+               n.name_bytes));
     }
     const fs::path p = out_path("pak22_ps4.txt");
     if (!a.only.empty() && lt.empty())

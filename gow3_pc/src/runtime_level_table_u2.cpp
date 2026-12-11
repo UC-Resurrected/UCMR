@@ -28,8 +28,9 @@
 // u2_level_caps_install gives the boot reader more room before the game starts. The game's table holds 0x200 entries
 // (its reader stops with an assert at the 0x200th; past it the entries run beyond the block) and its name cache 0xb400
 // bytes (every distinct level, package, actor, cache and sound-bank name of the registry, with its 0 byte; past it the
-// names run over the name map after it). A server's levels with the base import's 470 reach both (one server: 529
-// levels, 48,173 name bytes). The raise changes, each found by its exact bytes:
+// names run over the name map after it). A server's levels on top of the base import's 470 pass the table's room
+// (one server: 529 levels; their names, 44,533 bytes, come close to the cache's). The raise changes, each found by its
+// exact bytes:
 //   0x5691e3  the table block: the reader's allocation (0x24000 bytes, heap 5) becomes our own zeroed block of 0x400
 //             entries (rax holds it as the call's result did; the rest of the replaced call jumped over)
 //   0x56923b  the loop that puts every entry's address in the sorted pointer array (room for 0x800) ends after 0x400

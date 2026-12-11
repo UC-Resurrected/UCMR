@@ -268,6 +268,7 @@ RegistryCounts registry_counts(const std::string &text) {
         c.sound_banks = std::max(c.sound_banks, sb);
     }
     c.levels = levels.size();
+    c.names = names.size();
     for (const std::string &n : names) c.name_bytes += n.size() + 1;
     return c;
 }
@@ -312,11 +313,12 @@ void enforce_limits(RegistryResult &r, const RegistryLimits &lim) {
     // the room all levels share: the last added go first
     for (auto it = r.added.rbegin(); it != r.added.rend(); ++it) {
         const RegistryCounts c = registry_counts(text_without(out));
-        if (c.levels <= lim.levels && c.name_bytes <= lim.name_bytes) break;
+        if (c.levels <= lim.levels && c.names <= lim.names && c.name_bytes <= lim.name_bytes) break;
         if (out.count(*it)) continue;
         out.insert(*it);
         r.skipped[*it] = c.levels > lim.levels ? fmt("no room: more than %zu levels", lim.levels)
-                                               : fmt("no room: the level names take more than %zu bytes", lim.name_bytes);
+                         : c.names > lim.names ? fmt("no room: more than %zu distinct names", lim.names)
+                                               : fmt("no room: the names take more than %zu bytes", lim.name_bytes);
     }
     if (out.empty()) return;
     r.text = text_without(out);

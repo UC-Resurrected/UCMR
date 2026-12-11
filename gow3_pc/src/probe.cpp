@@ -1499,7 +1499,8 @@ static int probe_main(int argc, char **argv) {
     {   /* Uncharted 2's level registry room (a server's many levels); before the updater, which reads it */
         std::string why;
         level_sync::u2_level_caps_install(image, size, [](size_t bytes) { return runtime_near_image_alloc(bytes, 0); }, why);
-        if (!why.empty() && why != "not the Uncharted 2 image it was written for")
+        /* (another game: no line; the Uncharted 2 image the updater knows with other bytes here: the line) */
+        if (!why.empty() && (why != "not the Uncharted 2 image it was written for" || level_sync::u2_level_table(image, size)))
             printf("Uncharted 2: level registry room not raised: %s\n", why.c_str());
     }
     level_sync::set_registry_updater(2, level_sync::u2_level_table(image, size),
