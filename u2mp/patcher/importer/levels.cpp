@@ -94,7 +94,11 @@ std::vector<std::string> convert_level(const Context &c, const fs::path &src, co
                 b = u3::slicepak::slice_art_items(*p, art);
             } catch (const std::exception &) {
             }
-            write_bytes(piece, b.empty() ? u3::slicepak::slice_art(*p, art) : b);
+            if (b.empty()) {
+                b = u3::slicepak::slice_art(*p, art);
+                if (u3::slicepak::arts(u3::Pak(b, art)) != std::vector<std::string>{art}) throw std::runtime_error("its pages hold other art groups");
+            }
+            write_bytes(piece, b);
         } catch (const std::exception &e) {
             throw Unsupported("art group " + art + ": " + e.what());
         }
@@ -150,8 +154,8 @@ std::vector<std::string> convert_level(const Context &c, const fs::path &src, co
         notes.push_back(fmt("%zu art groups in packages of their own (%zu the PS4 game's)", arts.size(), shipped));
         if (types.count("NET_ART_ALIAS")) notes.push_back("NET_ART_ALIAS left out");
     };
-    if (!arts.empty() && !types.count("BACKGROUND_SECTION")) {   // a package of art groups (and maybe level data)
-        if (!parts) throw Unsupported("level package of art groups (" + std::to_string(arts.size()) + ")");
+    // a package of art groups (and maybe level data); without parts (the import's own packages) as before
+    if (parts && !arts.empty() && !types.count("BACKGROUND_SECTION")) {
         std::vector<std::string> notes = {"art"};
         if (!data.empty()) {   // the level data keeps the package's name; every art group gets a package
             write_data(out, true, notes);
