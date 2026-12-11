@@ -351,7 +351,7 @@ jobs:
       # The runner is a virtual Mac: its Metal device (paravirtual) stops the process when MoltenVK probes Metal argument
       # buffers (Metal's newIndirectArgumentEncoderWithLayout aborts); MoltenVK is told not to use them here. Players'
       # Macs keep MoltenVK's defaults. Without argument buffers MoltenVK has no null descriptors, which the game's renderer
-      # needs: the four tests that start the renderer are built here and run on Linux (lavapipe), not on this machine.
+      # needs: the four tests that start the renderer are built and run on Linux (lavapipe), not on this machine (their link-time optimized links took ~9 minutes here).
       - name: Unit tests
         env:
           MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS: "0"
