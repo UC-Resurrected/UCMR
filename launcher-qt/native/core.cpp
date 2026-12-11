@@ -2275,7 +2275,7 @@ void auto_setup_all() {
         if (const Value *c = changes.get("config")) config_changes = *c;
     }
     for (auto &f : config_changes.fields) g.config.set(f.first, f.second);
-    settings_chosen();
+    if (!text(g.specs, "gpu").empty()) settings_chosen();   // a new install without a card found yet tries at the next start
     write_config();
 }
 

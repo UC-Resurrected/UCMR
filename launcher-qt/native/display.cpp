@@ -272,8 +272,28 @@ std::vector<Adapter> adapter_list() {
     DeviceProperties properties = (DeviceProperties)port::symbol(lib, "vkGetPhysicalDeviceProperties");
     MemoryProperties memory = (MemoryProperties)port::symbol(lib, "vkGetPhysicalDeviceMemoryProperties");
     if (!create || !destroy || !enumerate || !properties || !memory) return out;
+    VkInstanceCreateInfo info{};   // the loader refuses a null one
+    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+#ifdef __APPLE__
+    // MoltenVK is a portability driver: the loader lists it only when asked to (as the runtime does, vk_platform.cpp)
+    typedef VkResult (*Extensions)(const char *, uint32_t *, VkExtensionProperties *);
+    Extensions extensions = (Extensions)port::symbol(lib, "vkEnumerateInstanceExtensionProperties");
+    uint32_t n = 0;
+    std::vector<VkExtensionProperties> have;
+    if (extensions && extensions(nullptr, &n, nullptr) == VK_SUCCESS && n) {
+        have.resize(n);
+        if (extensions(nullptr, &n, have.data()) != VK_SUCCESS) have.clear();
+    }
+    static const char *const portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+    for (const VkExtensionProperties &e : have)
+        if (std::strcmp(e.extensionName, portability) == 0) {
+            info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+            info.enabledExtensionCount = 1;
+            info.ppEnabledExtensionNames = &portability;
+        }
+#endif
     VkInstance instance = VK_NULL_HANDLE;
-    if (create(nullptr, nullptr, &instance) != VK_SUCCESS) return out;
+    if (create(&info, nullptr, &instance) != VK_SUCCESS) return out;
     uint32_t count = 0;
     if (enumerate(instance, &count, nullptr) == VK_SUCCESS && count) {
         std::vector<VkPhysicalDevice> devices(count);

@@ -1419,18 +1419,22 @@ bool auto_setup(const State &state, Changes &changes) {
 std::vector<Value> auto_setup_rows(const State &state) {
     const std::string p = "native:display:";
     std::vector<Value> rows;
+    Value line = array();
+    line.items.push_back(packed(button(p + "auto_setup", "Auto setup", "secondary"), "left"));
     rows.push_back(row(p + "row:auto_setup", "Auto setup",
                        "Looks at your graphics card and its video memory, your RAM, processor and screen, and picks "
                        "resolution, upscaling, frame rate and picture settings that suit them, for all three games. "
                        "Nothing changes until you press it (a new install does it once by itself); every setting stays "
                        "yours to change afterwards.",
-                       button(p + "auto_setup", "Auto setup", "secondary")));
+                       box(p + "auto_setup_box", "h", std::move(line))));
     const Value *record = state.config.get("auto_setup");
     const Value *settings = game_settings(state);
-    const bool applied = settings && str_or(settings->get("preset"), "") == "auto" && record;
+    const bool found_gpu = !spec_text(state, "gpu").empty();
+    // the result while the game uses it, or that nothing could be set
+    const bool show = record && ((settings && str_or(settings->get("preset"), "") == "auto") || (!state.specs.fields.empty() && !found_gpu));
     const std::string found = state.specs.fields.empty() ? "Looking at this PC..." : "Found: " + specs_line(state);
     rows.push_back(label(p + "auto_found", found, DIM, CARD, 9));
-    if (applied) rows.push_back(label(p + "auto_result", str_or(record->get("result"), ""), GOLD, CARD, 9));
+    if (show) rows.push_back(label(p + "auto_result", str_or(record->get("result"), ""), GOLD, CARD, 9));
     return rows;
 }
 

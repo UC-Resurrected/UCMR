@@ -234,6 +234,13 @@ int main(int argc, char **argv) {
             const bool ok = status == 0 && json::parse(r, v) && v.get("ini") && v.get("ini")->fields.empty() &&
                             v.get("game") && v.get("game")->fields.empty() && r.find("No graphics card") != std::string::npos;
             check(ok, "auto setup: no graphics card changes nothing", ok ? "" : r);
+            const std::string shown = "{\"config\": {\"game\": \"u3\", \"games\": {\"u3\": {\"preset\": \"medium\", \"resolution\": "
+                                      "\"1920x1080\"}}, \"auto_setup\": {\"result\": \"No graphics card was found\"}}, \"ini\": {}, "
+                                      "\"specs\": {\"gpu\": \"\", \"ram_mib\": 8192}}";
+            const std::string pg = text([&](char *o, int c) { return page("graphics", shown.c_str(), o, c); }, status);
+            check(status == 0 && pg.find("Found: no graphics card, 8 GB RAM") != std::string::npos &&
+                      pg.find("No graphics card was found") != std::string::npos,
+                  "un_page graphics: Auto setup says it found no graphics card");
         }
         {   // the Video tab: the button, what was found; the button asks the launcher for its auto_setup action
             const std::string st = "{\"config\": {\"game\": \"u3\", \"games\": {\"u3\": {\"preset\": \"auto\", \"resolution\": "
