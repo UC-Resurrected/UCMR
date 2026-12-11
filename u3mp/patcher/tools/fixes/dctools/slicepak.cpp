@@ -178,6 +178,42 @@ Bytes slice_art_items(const Pak &q, const std::string &art) {
         }
         if (lg) break;
     }
+    // Folded: the package was made from more pages than it fills in q; the page holding the art group moved to the art's
+    // offset, each of its other pages became a whole page of q: an entry there keeps its offset, on the one page of q
+    // that has a listed item header at that offset.
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> shift_of;   // entry -> the offset its header's pointers moved by
+    auto whole_page = [&](uint32_t o2) -> std::pair<uint32_t, uint32_t> {
+        uint32_t found = 0, hits = 0;
+        for (uint32_t c = 0; c < q.pages.size(); c++)
+            if (is_item(c, o2) && q.item_at(c, o2).listed) found = c, hits++;
+        return {hits == 1 ? found : uint32_t(q.pages.size()), o2};
+    };
+    for (size_t li = 0; li < logins.size() && !lg; li++) {
+        const PakItem &l = logins[li];
+        if (l.page == q.h[2] && l.off == q.h[3]) continue;
+        const uint64_t b = q.pbase(l.page) + l.data_off();
+        const uint32_t n = q.u32(b);
+        for (uint32_t k = 0; k < n && !lg; k++) {
+            const uint32_t pk = q.u32(b + 8 + 8ull * k), ok = q.u32(b + 12 + 8ull * k);
+            if (pk == 0 || ok > ag[0].off) continue;
+            const uint32_t bo = ag[0].off - ok;
+            std::vector<std::pair<uint32_t, uint32_t>> e;
+            std::map<std::pair<uint32_t, uint32_t>, uint32_t> sh;
+            bool all = true;
+            for (uint32_t j = 0; j < n && all; j++) {
+                const uint32_t p2 = q.u32(b + 8 + 8ull * j), o2 = q.u32(b + 12 + 8ull * j);
+                e.push_back(p2 == pk ? std::make_pair(ag[0].page, o2 + bo) : whole_page(o2));
+                sh[e.back()] = p2 == pk ? bo : 0;
+                all = is_item(e.back().first, e.back().second);
+            }
+            if (all && e.size() == n) {
+                lg = &l;
+                entries = e;
+                shift_of = sh;
+                from_pos = {ag[0].page, bo};
+            }
+        }
+    }
     if (!lg) throw Stop("AssertionError: no login table for " + art);
     auto starts_listed = [&](uint32_t pg, uint32_t off) { return q.item_at(pg, off).listed; };
     std::vector<PakItem> unlisted;   // those items, their name and type read where the pointers now point
@@ -186,8 +222,10 @@ Bytes slice_art_items(const Pak &q, const std::string &art) {
         if (pg != from_pos.first) throw Stop("AssertionError: " + art + " logs in an item no page lists");
         PakItem i = q.item_at(pg, off);
         const uint64_t hb = q.pbase(pg) + off;
-        i.name = q.pstr(pg, q.u64(hb) + from_pos.second);
-        i.type = q.pstr(pg, q.u64(hb + 8) + from_pos.second);
+        const uint32_t d = shift_of.empty() ? from_pos.second : shift_of[{pg, off}];
+        i.name = q.pstr(pg, q.u64(hb) + d);
+        i.type = q.pstr(pg, q.u64(hb + 8) + d);
+        shift_of[{pg, off}] = d;
         unlisted.push_back(i);
     }
     for (const PakItem &v : vts)
@@ -262,10 +300,10 @@ Bytes slice_art_items(const Pak &q, const std::string &art) {
             if (i.page != pages[k]) continue;
             if (m == n) throw Stop("AssertionError: no room to list an item of " + art);
             const uint64_t hb = s.pbase(uint32_t(k)) + i.off;
-            put32(out, size_t(hb + 4), uint32_t(q.u64(q.pbase(i.page) + i.off) + from_pos.second));
-            put32(out, size_t(hb + 12), uint32_t(q.u64(q.pbase(i.page) + i.off + 8) + from_pos.second));
+            put32(out, size_t(hb + 4), uint32_t(q.u64(q.pbase(i.page) + i.off) + shift_of.at({i.page, i.off})));
+            put32(out, size_t(hb + 12), uint32_t(q.u64(q.pbase(i.page) + i.off + 8) + shift_of.at({i.page, i.off})));
             const uint64_t e = eo + 16ull * m++;
-            put32(out, size_t(e + 4), uint32_t(q.u64(q.pbase(i.page) + i.off) + from_pos.second));   // the name
+            put32(out, size_t(e + 4), uint32_t(q.u64(q.pbase(i.page) + i.off) + shift_of.at({i.page, i.off})));   // the name
             put32(out, size_t(e + 8), i.off);
             put32(out, size_t(e + 12), s.u32(eo + 12));
         }
