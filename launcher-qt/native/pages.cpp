@@ -1219,20 +1219,19 @@ bool act_setup(const State &state, const std::string &id, const std::string &kin
 // renders more. The output may be larger (on a bigger screen): the upscaler fills it.
 const int PS4_RENDER_HEIGHT = 1080;
 // Dedicated cards with 4.5 GB or less (where Lower video memory use's Auto turns on): on a 4 GB card the frame rate
-// follows video memory use, and DLSS / FSR 3.1 add their own images and history (an RTX 3050 Laptop 4 GB in an
-// Uncharted 3 match, 11 Dec 2026: 1.2-1.5 GB at native 1080p, 1.6-2.1 GB with DLSS from 720p). These cards from the
-// Medium class up get the Medium preset's look instead: native, without an upscaler, at most 1080p (it held the 75 FPS
-// limit on that card, GPU command thread idle about half the time).
+// follows video memory use, and DLSS / FSR 3.1 add images and history of their own. These cards from the Medium class
+// up get the Medium preset (the default before Auto setup) instead: native, without an upscaler, at most 1080p. On an
+// RTX 3050 Laptop 4 GB it held a 75 FPS limit in an Uncharted 3 match within 1.2-1.5 GB of video memory, the GPU
+// command thread idle about half the time (11 Dec 2026).
 const long long SMALL_VRAM_MIB = 4608;
 
 // One row per kind of graphics (auto_kind below, from Quick Setup's GPU classes in display.cpp). Every row also sets
 // VSync on, Frames queued 1 and Texture filtering 16x; Lower video memory use is left as it is (its Auto, the default,
 // decides by the card's memory; an On or Off the player picked stays). RAM and processor threads are shown and kept in
 // the record, but no rule needs them yet (Waiting game threads' Auto already decides by the thread count).
-// The frame-rate limit is the row's, but never lower than the one set before (a limit above 60 also runs the game
-// without the PS4's 60 Hz pacing, where a frame that misses its 16.7 ms waits for the next one), unless the game's last
-// run measured that it does not hold it. The game's last run (state["measured"], display.cpp un_perf_measure) decides
-// first: when it shows the current settings holding their limit, Auto setup keeps them.
+// The frame-rate limit is the row's, but a higher one set before stays (60 or less also puts the game on the PS4's
+// 60 Hz vblank; above 60 it runs unlocked, runtime_env.cpp). The game's last run (state["measured"], display.cpp
+// un_perf_measure) decides first: when it shows the current settings holding their limit, Auto setup keeps them.
 struct AutoRule {
     const char *kind;
     const char *upscalers;   // tried in order: the first this install has (DLSS only with its two files)
@@ -1426,10 +1425,10 @@ bool auto_setup(const State &state, Changes &changes) {
     });
     render = render.substr(0, render.find('\t'));
 
-    // The row's limit, but not below the one set before: unless the last run with the current settings measured that
-    // they fall short of it, a higher limit the player picked stays (the slowest integrated GPUs keep their 30)
+    // The row's limit, but never below the one set before: a higher limit the player picked stays, also when the last
+    // run fell short of it in places (a heavy map); the slowest integrated GPUs keep their 30
     int fps = rule->fps;
-    if (rule->fps >= 60 && current_limit > fps && !measured) fps = current_limit;
+    if (rule->fps >= 60 && current_limit > fps) fps = current_limit;
 
     // the same keys as the Video tab's Upscaling choice (act_display): FSR 1 turns anti-aliasing off as the iGPU preset
     // does; native and the temporal upscalers keep the stored choice

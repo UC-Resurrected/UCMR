@@ -195,8 +195,8 @@ int main(int argc, char **argv) {
              true, "off", "1920x1080", "16:9", "off", "60", "1920x1080"},
             {"RTX 3050 Laptop 4 GB keeps its 75 FPS limit", R"("gpu": "NVIDIA GeForce RTX 3050 Laptop GPU", "vram_mib": 4096, "screen_w": 1920, "screen_h": 1080, "screen_hz": 144)",
              true, "off", "1920x1080", "16:9", "off", "75", "1920x1080", R"({"fps_limit": "75"})"},
-            {"RTX 3070 whose last run fell short of 120: the row's 60", R"("gpu": "NVIDIA GeForce RTX 3070", "vram_mib": 8192, "screen_w": 2560, "screen_h": 1440, "screen_hz": 144)",
-             false, "fsr3", "2560x1440", "16:9", "quality", "60", "1712x960", R"({"fps_limit": "120"})", SHORT_RUN},
+            {"RTX 3070 whose last run fell short of 120: new settings, 120 stays", R"("gpu": "NVIDIA GeForce RTX 3070", "vram_mib": 8192, "screen_w": 2560, "screen_h": 1440, "screen_hz": 144)",
+             false, "fsr3", "2560x1440", "16:9", "quality", "120", "1712x960", R"({"fps_limit": "120"})", SHORT_RUN},
             {"RTX 3070 whose last run was busy: 120 stays", R"("gpu": "NVIDIA GeForce RTX 3070", "vram_mib": 8192, "screen_w": 2560, "screen_h": 1440, "screen_hz": 144)",
              false, "fsr3", "2560x1440", "16:9", "quality", "120", "1712x960", R"({"fps_limit": "120"})", BUSY_RUN},
             {"RX 6800 XT, 1080p screen", R"("gpu": "AMD Radeon RX 6800 XT", "vram_mib": 16368, "screen_w": 1920, "screen_h": 1080, "screen_hz": 60)",
@@ -256,7 +256,7 @@ int main(int argc, char **argv) {
                             r.find("held their 75 FPS limit") != std::string::npos;
             check(ok, "auto setup: settings that held their limit in the last run are kept", ok ? "" : r.substr(0, 700));
         }
-        {   // un_perf_measure: a made-up boot.log; the first two windows and a busy one do not count
+        {   // un_perf_measure: a made-up boot.log; the first two windows, a busy one and a menu one do not count
             auto measure = (int (*)(const un_path_char *, char *, int))port::symbol(lib, "un_perf_measure");
             const std::filesystem::path log = dlss_root / "boot.log";
             std::string body = "GPU: using NVIDIA GeForce RTX 3050 Laptop GPU\n"
@@ -264,15 +264,16 @@ int main(int argc, char **argv) {
                                "480 Hz; VSync on, FPS limit 75, frames queued 1, engine FPS 120; upscaler off (native AA); "
                                "async shaders on\n"
                                "Perf header: env: GOW3_CONFIG=<path>/probe-u3.ini GOW3_SCENE_SIZE=1920x1080 GOW3_USER_ID=<set>\n";
-            auto window = [&](int other, double fps) {
+            auto window = [&](int other, double fps, int draws = 1000) {
                 body += "Perf system (5 s): game processor time 200% of one core, whole system 30% busy, other programs " +
                         std::to_string(other) + "%; video memory 1200 of 3367 MiB\r\n";
-                body += "Perf frames (5 s): " + std::to_string(fps) + " FPS, avg 13.3 ms; per frame: 1000 draws\r\n";
+                body += "Perf frames (5 s): " + std::to_string(fps) + " FPS, avg 13.3 ms; per frame: " + std::to_string(draws) + " draws\r\n";
             };
             window(3, 20.0);
             window(3, 30.0);
             for (int i = 0; i < 8; ++i) window(5, 75.0);
             window(80, 30.0);
+            window(2, 75.0, 300);   // a menu: fewer than half the draws of play
             window(4, 60.0);
             port::write(log, body.data(), body.size());
             const port::arg_string log_arg = port::arg(port::utf8(log));

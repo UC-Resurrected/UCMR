@@ -444,15 +444,18 @@ UN_API int un_machine_specs(const un_path_char *logs, char *out, int cap) {
 // drew, GOW3_SCENE_SIZE), "upscaler" (the header's word: off, FSR 3.1, FSR 4, TAA, DLSS), "limit" (the FPS limit),
 // "windows" (5 s windows that count), "at_limit" (those at 95% of the limit or more) and "busy" (windows left out
 // because other programs used a quarter of the processor or more: a scratch build or a copy running beside the game
-// says nothing about the game). The first two windows (the start, the first loading) are left out too. {} when the log
-// has no performance lines.
+// says nothing about the game). Left out as well: the first two windows (the start, the first loading) and windows with
+// fewer than half the draws per frame of the run's busiest one (menus and loading screens hold a limit that play may
+// not). {} when the log has no performance lines.
 UN_API int un_perf_measure(const un_path_char *log, char *out, int cap) {
     std::vector<uint8_t> bytes;
     port::read_part(port::path(port::wtext(log, L"")), 0, 16 << 20, bytes);
     const std::string text(bytes.begin(), bytes.end());
     std::string gpu, scene, upscaler;
-    long long limit = 0, windows = 0, at_limit = 0, busy = 0, seen = 0;
+    long long limit = 0, seen = 0;
     double other = 0;   // "other programs N%" of the window's Perf system line (printed before its Perf frames line)
+    struct Window { double fps, other; long long draws; };
+    std::vector<Window> list;
     auto after = [](const std::string &line, const char *key) {   // the text after `key`, "" without it
         const size_t at = line.find(key);
         return at == std::string::npos ? std::string() : line.substr(at + std::strlen(key));
@@ -474,12 +477,17 @@ UN_API int un_perf_measure(const un_path_char *log, char *out, int cap) {
         } else if (line.rfind("Perf system (", 0) == 0) {
             other = std::atof(after(line, "other programs ").c_str());
         } else if (line.rfind("Perf frames (", 0) == 0) {
-            const double fps = std::atof(after(line, "): ").c_str());
             if (++seen <= 2) continue;
-            if (other >= 25) { ++busy; continue; }
-            ++windows;
-            if (limit > 0 && fps >= 0.95 * (double)limit) ++at_limit;
+            list.push_back({std::atof(after(line, "): ").c_str()), other, std::atoll(after(line, "per frame: ").c_str())});
         }
+    }
+    long long most = 0, windows = 0, at_limit = 0, busy = 0;
+    for (const Window &w : list) most = std::max(most, w.draws);
+    for (const Window &w : list) {
+        if (w.draws * 2 < most) continue;
+        if (w.other >= 25) { ++busy; continue; }
+        ++windows;
+        if (limit > 0 && w.fps >= 0.95 * (double)limit) ++at_limit;
     }
     json::Value v = json::Value::object();
     if (limit > 0 && seen > 0) {
