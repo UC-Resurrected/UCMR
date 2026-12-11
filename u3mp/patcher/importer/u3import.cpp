@@ -186,7 +186,7 @@ std::string fetch_data2(const std::string &dns, const std::string &ps3_elf, cons
     const fs::path lib = patcher_dir() / "online" / port::library_name("u3_online");
     if (!is_file(lib)) return "the online library is missing (" + S(lib) + ")";
     std::vector<std::string> fails;
-    long long files = 0, done = 0;
+    long long files = 0, done = 0, missing = 0;
     int rc;
     std::string why;
     try {
@@ -223,6 +223,9 @@ std::string fetch_data2(const std::string &dns, const std::string &ps3_elf, cons
             } else if (kind == "fail" || kind == "error") {
                 fails.push_back(rest);
                 log("game data: " + line);
+            } else if (kind == "missing") {   // a listed file this server does not have: left out (never a failure)
+                missing++;
+                log("game data: the server does not have " + rest + ": left out");
             } else if (kind == "same") {
                 if (same) *same = true;
             } else if (kind == "note" || kind == "start" || kind == "done")
@@ -231,6 +234,7 @@ std::string fetch_data2(const std::string &dns, const std::string &ps3_elf, cons
     } catch (const std::exception &e) {
         return std::string("the game-data download failed (") + e.what() + ")";
     }
+    if (missing) log(fmt("game data: %lld listed files are not on this server (left out, and what needs them: a map whose pack is missing stays off)", missing));
     if (rc == 0) return "";
     if (rc < 0) return why;
     const std::string f = cut(explain_fetch_fails(fails), 600);
