@@ -50111,8 +50111,7 @@ U3X_FN [[clang::minsize]] void u3x_a0_tick(uintptr_t base, Log log) {   // regio
         st.total++;
         l.n = 0;
         if (head(l, t_link)) {
-            l.d(i).s(xp::xt_sp);
-            xp::name16(l, xp::entry_name(e));
+            l.d(i);   // the connection entry number only: no player name in boot.log
             l.s(xp::xt_colon).s(nth(t_links, st.link[i])).s(t_arrow).s(nth(t_links, v));
             put(l);
         }
