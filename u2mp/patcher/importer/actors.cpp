@@ -96,6 +96,7 @@ struct TInfo {
     size_t size = 0;
     size_t nmats = 0;
     bool trans = false;
+    std::vector<std::pair<std::set<std::string>, std::string>> main_kinds;   // each main (not shadow-blocker) material: kinds, shader
 };
 const std::vector<std::pair<std::string, TInfo>> &template_index(const fs::path &dir, bool props) {
     static std::map<std::pair<std::string, bool>, std::vector<std::pair<std::string, TInfo>>> cache;
@@ -113,6 +114,7 @@ const std::vector<std::pair<std::string, TInfo>> &template_index(const fs::path 
             for (const actor::TMat &m : actor::tmpl_materials(q)) {
                 t.mats.insert(before_comma(m.name));
                 t.shaders.insert(m.shader);
+                if (m.name.find("shadowblocker") == std::string::npos) t.main_kinds.push_back({material_kinds(m), m.shader});
                 for (const std::string &f : m.feats)
                     if (f == "ND_ALPHA_BLEND") t.trans = true;
                 for (const actor::TMat::Bind &b : m.binds)
@@ -182,7 +184,7 @@ std::string mdir(const std::string &key) {   // 'objects/props/crates' of 'objec
     const std::string a = key.substr(0, key.find(':'));
     return a.substr(0, a.rfind('/'));
 }
-Choice choose_prop_template(const fs::path &ps3_path, const fs::path &actor_dir, const std::optional<std::string> &twin) {
+Choice choose_prop_template(const fs::path &ps3_path, const fs::path &actor_dir, const std::optional<std::string> &twin, bool by_features) {
     const U2Src src(ps3_path);
     const std::set<std::string> keys = material_keys(src);
     const std::string base = stem(ps3_path);
@@ -201,6 +203,58 @@ Choice choose_prop_template(const fs::path &ps3_path, const fs::path &actor_dir,
         if (!best || score > *best) best = score, name = n;
     }
     if (!best) throw std::runtime_error("RuntimeError: no retail PS4 actor with an FG section in " + S(actor_dir));
+    if (by_features && !twin && std::get<1>(*best) == 0) {
+        // no template shares a material name (community art groups): the template whose main materials come closest to
+        // what each PS3 material draws, by texture kinds (kind_cost of the closest one, summed); then shared material
+        // folders, the smaller pak
+        std::vector<bg::Material3> m3;
+        std::vector<bg::Texture3> t3;
+        std::vector<std::set<std::string>> wants;
+        try {
+            bg::read_materials(src.p, m3, t3);
+        } catch (const std::exception &) {   // a material table the reader cannot follow: the kinds of all its textures
+            m3.clear();
+            std::set<std::string> w;
+            for (const PakTexture &t : src.p.textures())
+                if (const auto k = texture_kind(t.path)) w.insert(*k);
+            wants.push_back(w);
+        }
+        for (const bg::Material3 &m : m3) {
+            if (m.name.find("shadowblocker") != std::string::npos) continue;
+            std::set<std::string> w;
+            for (uint32_t i : m.textures)
+                if (i < t3.size())
+                    if (const auto k = texture_kind(t3[i].name)) w.insert(*k);
+            wants.push_back(w);
+        }
+        std::optional<std::tuple<long long, bool, size_t, long long>> fbest;
+        std::string fname;
+        for (const auto &[n, t] : template_index(actor_dir, true)) {
+            bool all_sb = true;
+            for (const std::string &m : t.mats) all_sb = all_sb && m.find("shadowblocker") != std::string::npos;
+            bool test = false;   // debug / archive objects (test grids): not a look to copy
+            for (const std::string &m : t.mats) test = test || starts(m, "archive/") || m.find("/test/") != std::string::npos;
+            if (starts(n, "mp-hero") || t.shaders.count("prime-shader.fx") || all_sb || test || t.main_kinds.empty()) continue;
+            long long cost = 0;
+            for (const auto &w : wants) {
+                size_t c = SIZE_MAX;
+                for (const auto &[h, sh] : t.main_kinds) c = std::min(c, prop_material_cost(w, sh, h));
+                if (c == SIZE_MAX) {
+                    cost = -1;
+                    break;
+                }
+                cost += (long long)c;
+            }
+            if (cost < 0) continue;   // no plain colour material for one of them
+            std::set<std::string> md;
+            for (const std::string &m : t.mats) md.insert(mdir(m));
+            bool level_prop = true;   // a level object (not a creature or character: their constants are skin and fur)
+            for (const std::string &m : t.mats) level_prop = level_prop && starts(m, "levels/");
+            const auto score = std::make_tuple(-cost, level_prop, common(kd, md), -(long long)t.size);
+            if (!fbest || score > *fbest) fbest = score, fname = n;
+        }
+        if (fbest) name = fname;
+    }
     return {actor_dir / P(name + ".pak"), std::get<1>(*best), keys.size()};
 }
 
@@ -215,7 +269,8 @@ const std::map<std::string, std::string> PROP_TWINS = {
     {"mp-wrk-explode-tanker", "wrk-exploding-tanker-b"},
 };
 
-std::vector<std::string> convert_prop(const fs::path &ps3_path, const fs::path &out, const std::string &k, const fs::path &actor_dir, const std::string &name) {
+std::vector<std::string> convert_prop(const fs::path &ps3_path, const fs::path &out, const std::string &k, const fs::path &actor_dir, const std::string &name,
+                                      bool by_features) {
     if (k == "anim") {
         convert_anim_pak(ps3_path, out);
         return {"animations"};
@@ -226,11 +281,11 @@ std::vector<std::string> convert_prop(const fs::path &ps3_path, const fs::path &
     }
     std::optional<std::string> twin;
     if (auto it = PROP_TWINS.find(name); it != PROP_TWINS.end() && fs::is_regular_file(actor_dir / P(it->second + ".pak"))) twin = it->second;
-    const Choice c = choose_prop_template(ps3_path, actor_dir, twin);
-    convert_actor_pak(ps3_path, c.tmpl, out);
+    const Choice c = choose_prop_template(ps3_path, actor_dir, twin, by_features);
+    convert_actor_pak(ps3_path, c.tmpl, out, by_features && !c.shared);
     std::vector<std::string> notes;
     if (twin) notes.push_back("PS4 twin " + *twin + " as template");
-    notes.push_back(fmt("template %s (%zu of %zu materials by name)", S(c.tmpl.filename()).c_str(), c.shared, c.total));
+    notes.push_back(fmt("template %s (%zu of %zu materials by name%s)", S(c.tmpl.filename()).c_str(), c.shared, c.total, by_features && !c.shared && !twin ? ", by texture kinds" : ""));
     return notes;
 }
 
@@ -368,7 +423,7 @@ Converted convert_actor(const Context &c, const Entry &entry, const fs::path &sr
     fs::create_directories(out.parent_path(), ec);
     havok_configure(c);
     if (k != "skin") {   // props, animation paks, loose ragdolls
-        const auto notes = convert_prop(src, tmp, k, c.ps4->actor_dir, name);
+        const auto notes = convert_prop(src, tmp, k, c.ps4->actor_dir, name, entry.source == "server");
         if (k == "prop") checked_replace(tmp, out);
         else {
             fs::rename(tmp, out, ec);
