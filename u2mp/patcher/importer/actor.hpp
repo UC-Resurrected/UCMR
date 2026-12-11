@@ -61,6 +61,7 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
 std::set<std::string> material_kinds(const u3::actor::TMat &m);
 std::optional<std::string> texture_kind(const std::string &shrt);
 size_t kind_cost(const std::set<std::string> &want, bool need_tr, const std::set<std::string> &have);
+std::string tex_path_key(const std::string &path);   // art/.../<name>.tga|.dds, lower case
 // a template material for a prop material that uses `want`: SIZE_MAX unless a plain colour shader; the shader its kinds ask for first
 size_t prop_material_cost(const std::set<std::string> &want, const std::string &shader, const std::set<std::string> &have);
 size_t fix_cbuffer_capacity(Bytes &pak);   // the number of prototypes raised

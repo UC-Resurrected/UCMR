@@ -277,6 +277,15 @@ size_t kind_cost(const std::set<std::string> &want, bool need_tr, const std::set
     if (!need_tr && have.count("-trans")) cost += 4;
     return cost;
 }
+// a texture by its source path: lower case, from art/ to its .tga / .dds (no cook folder, no cook hash)
+std::string tex_path_key(const std::string &path) {
+    std::string s = path;
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    if (const size_t a = s.find("art/"); a != std::string::npos) s = s.substr(a);
+    for (const char *e : {".tga", ".dds"})
+        if (const size_t k = s.find(e); k != std::string::npos) return s.substr(0, k + 4);
+    return s;
+}
 std::vector<std::string> ps3_block_materials(const U2Src &s, const Ref &proto) { return block_materials(s, proto); }
 
 // ------------------------------------------------------------------------------------------------ U2 source view
@@ -579,10 +588,21 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
             std::set<std::string> want;
             for (const auto &x : own)
                 if (x->kind) want.insert(*x->kind);
+            if (want.empty())   // the table names none of its textures: the kinds of all of them (as the template was chosen)
+                for (const auto &x : ps3tex)
+                    if (x->kind) want.insert(*x->kind);
+            // PS4 first: the template material that binds most of this material's own textures (its PS4 twin)
+            std::set<std::string> mine;
+            for (const auto &x : own)
+                if (const std::string k = tex_path_key(x->shrt); k.rfind("art/general/", 0) != 0) mine.insert(k);
             const TMat *best = main_tmpl[0];
-            size_t best_cost = SIZE_MAX;
-            for (const TMat *m : main_tmpl)
-                if (const size_t c = prop_material_cost(want, m->shader, material_kinds(*m)); c < best_cost) best_cost = c, best = m;
+            size_t best_hits = 0, best_cost = SIZE_MAX;
+            for (const TMat *m : main_tmpl) {
+                size_t hits = 0;
+                for (const auto &b : m->binds) hits += mine.count(tex_path_key(b.full));
+                const size_t c = prop_material_cost(want, m->shader, material_kinds(*m));
+                if (hits > best_hits || (hits == best_hits && c < best_cost)) best_hits = hits, best_cost = c, best = m;
+            }
             return *best;
         }
         if (!character) return *main_tmpl[0];
