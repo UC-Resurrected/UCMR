@@ -1187,7 +1187,7 @@ const PlanMat *Plan::get(const std::string &n) const {
 }
 
 Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &water_templates, const std::vector<std::string> &also_exclude, const fs::path &pak_dir,
-               const std::map<std::string, std::string> &pins, const std::map<std::string, std::string> &ptwins) {
+               const std::map<std::string, std::string> &pins, const std::map<std::string, std::string> &ptwins, bool u2_any_twin) {
     std::optional<json::Value> wtpl;
     // (no "reed": retail draws its reed mats, thatch and reed plants with non-leaf templates; a GLOBAL_LEAF template
     // sways, and Desert Village's still PS3 thatch moved on one)
@@ -1473,7 +1473,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     if (k.shadowblocker && !shadow_only_name(n)) continue;
                     if (pin != pins.end() && k.k != pin->second) continue;
                     for (const SEnt &c : k.ents) {
-                        if (exclude.count(c.pak) || !c.m->prime) continue;
+                        if (exclude.count(c.pak) || !(u2_any_twin && g_u2 ? c.m->u2bg : c.m->prime)) continue;
                         if (pin == pins.end() && two3 >= 0 && (two3 == 1) != c.m->two) continue;
                         std::set<std::string> t4;
                         for (const auto &bd : c.m->b)
