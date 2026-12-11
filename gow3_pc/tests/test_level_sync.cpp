@@ -250,6 +250,27 @@ static void u2_level_table() {
     assert(!level_sync::u2_level_lines(e, true, p, why));
     e.body = std::string("package ") + std::string(128, 'a') + "\n";
     assert(!level_sync::u2_level_lines(e, true, p, why));   // longer than the reader's buffer
+    // actor lines (art groups): read as they are (no ingame10 / main/pak rules), 128 at most; skipped while the
+    // game's switch pair says the boot reader skips them; still refused without an actor list
+    std::vector<std::string> a;
+    e.body = "package snow-village-props\nactor anim-mp-nitemu\nactor  x-ingame\r\nactor main/pak22/y\npackage-ts t/c\n";
+    assert(level_sync::u2_level_lines(e, true, p, why, &a) && p.size() == 2 && a.size() == 3);
+    assert(a[0] == "anim-mp-nitemu" && a[1] == "x-ingame" && a[2] == "main/pak22/y");
+    assert(level_sync::u2_level_lines(e, true, p, why, &a, false) && p.size() == 2 && a.empty());
+    assert(!level_sync::u2_level_lines(e, true, p, why));
+    e.body = "actor\n";
+    assert(!level_sync::u2_level_lines(e, true, p, why, &a) && !why.empty());
+    e.body = std::string("actor ") + std::string(128, 'a') + "\n";
+    assert(!level_sync::u2_level_lines(e, true, p, why, &a));
+    e.body.clear();
+    for (int i = 0; i < 128; ++i) e.body += "actor a" + std::to_string(i) + "\n";
+    assert(level_sync::u2_level_lines(e, true, p, why, &a) && a.size() == 128 && p.empty());
+    e.body += "actor a128\n";
+    assert(!level_sync::u2_level_lines(e, true, p, why, &a));
+    for (const char *refused : {"cache c\n", "module m\n", "sound-bank s\n"}) {
+        e.body = refused;
+        assert(!level_sync::u2_level_lines(e, true, p, why, &a) && !why.empty());
+    }
 
     struct Site {
         uint64_t at;

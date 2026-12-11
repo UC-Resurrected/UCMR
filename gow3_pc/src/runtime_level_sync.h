@@ -152,8 +152,11 @@ struct U2Package {
     std::string name;
     bool texture_dictionary;
 };
-// the package lines of an entry as the boot reader reads them; false (why): a line the updater does not take
-bool u2_level_lines(const LevelEntry &entry, bool texture_streaming, std::vector<U2Package> &out, std::string &why);
+// the package lines of an entry as the boot reader reads them, and with actors its actor lines (none when actor_lines
+// is off, as the boot reader skips them then); false (why): a line the updater does not take (an actor line without
+// actors)
+bool u2_level_lines(const LevelEntry &entry, bool texture_streaming, std::vector<U2Package> &out, std::string &why,
+                    std::vector<std::string> *actors = nullptr, bool actor_lines = true);
 // the bytes u2_level_table checks, each address with its bytes (for the stand-in image test)
 void u2_level_table_sites(void (*each)(uint64_t at, const unsigned char *bytes, size_t length));
 // Uncharted 2's level registry room: the level table's entries (the boot reader takes one fewer) and the name cache's

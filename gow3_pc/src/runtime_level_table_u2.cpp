@@ -17,9 +17,12 @@
 //   package-ts   only while the game's texture-streaming switch (byte 0x1059640 + 0x39b7) is on: as package, and the
 //                name joins the level manager's texture dictionary list (+0x5c08, 16-byte records of hash and name,
 //                count s32 +0x5cf8, 15 at most) unless its hash is there already
+//   actor        unless the switch pair at 0x1059640 + 0x488d/0x488e is (on, off), when the boot reader skips them: the
+//                first word after the key as it is, from the name cache, joins the actor list (u16 count +0x10, 128 at
+//                most; names +0x98, their name hashes +0xa0, in lists of their own)
 //   other lines  ignored, as the boot reader does with level-id and comments
 // then sorts the pointers again with the game's own sort (0xde6e80) and order (0x56e600). A changed entry's old lists
-// are left where they are. An entry with actor, cache, module or sound-bank lines, a removed entry, a changed entry
+// are left where they are. An entry with cache, module or sound-bank lines, a removed entry, a changed entry
 // whose level or one of whose packages the level manager has loaded (its package table), a new name already known,
 // or a full table, name cache (0xb400 bytes, in use u32 0x14b8558), name map (free nodes from 0x14c3968) or
 // dictionary list: nothing is changed and the sync asks for a restart as before. Found by the exact bytes at each address (PS4 1.02 only).
@@ -61,6 +64,8 @@ constexpr uint64_t kEntrySize = 0x120;
 constexpr int32_t kMaxDictionaries = 15;
 constexpr unsigned kMaxPackages = 16;
 constexpr size_t kTokenBuffer = 0x80;
+constexpr unsigned kMaxActors = 128;
+constexpr uint64_t kActorsOff = 0x1059640 + 0x488d;   // with +0x488e off: the boot reader skips actor lines
 constexpr uint64_t kSorted = 0x14c39d0;
 constexpr uint64_t kTextureStreaming = 0x1059640 + 0x39b7;
 constexpr uint64_t kCacheName = 0x568090;
@@ -222,8 +227,10 @@ bool update(int game, const RegistryChange &change, std::string &why);
 
 }  // namespace
 
-bool u2_level_lines(const LevelEntry &entry, bool texture_streaming, std::vector<U2Package> &out, std::string &why) {
+bool u2_level_lines(const LevelEntry &entry, bool texture_streaming, std::vector<U2Package> &out, std::string &why,
+                    std::vector<std::string> *actors, bool actor_lines) {
     out.clear();
+    if (actors) actors->clear();
     size_t start = 0;
     while (start < entry.body.size()) {
         size_t end = entry.body.find('\n', start);
@@ -238,6 +245,19 @@ bool u2_level_lines(const LevelEntry &entry, bool texture_streaming, std::vector
             key = 10;
         } else if (keyed(line, "package", 7)) {
             key = 7;
+        } else if (actors && keyed(line, "actor", 5)) {
+            if (!actor_lines) continue;
+            std::string name;
+            if (!token(line, 5, name) || name.size() >= kTokenBuffer) {
+                why = "level entry " + entry.name + " has an actor line without a usable name";
+                return false;
+            }
+            if (actors->size() >= kMaxActors) {
+                why = "level entry " + entry.name + " has more than 128 actors";
+                return false;
+            }
+            actors->push_back(name);
+            continue;
         } else if (keyed(line, "actor", 5) || keyed(line, "cache", 5) || keyed(line, "module", 6) ||
                    keyed(line, "sound-bank", 10)) {
             why = "level entry " + entry.name + " has a line the updater does not read: " + line.substr(0, 40);
@@ -430,13 +450,15 @@ bool update(int game, const RegistryChange &change, std::string &why) {
         const LevelEntry *entry;
         unsigned char *slot;   // the changed entry's place; null: a new entry
         std::vector<U2Package> packages;
+        std::vector<std::string> actors;
     };
     std::vector<Job> jobs;
     std::vector<std::string> strings;   // every name the name cache is handed (distinct ones counted below)
     std::vector<uint32_t> new_dictionaries;
+    const bool actor_lines = !(at<uint8_t>(kActorsOff) && !at<uint8_t>(kActorsOff + 1));
     auto plan = [&](const LevelEntry &e, bool changed) {
-        Job job{&e, nullptr, {}};
-        if (!u2_level_lines(e, streaming, job.packages, why)) return false;
+        Job job{&e, nullptr, {}, {}};
+        if (!u2_level_lines(e, streaming, job.packages, why, &job.actors, actor_lines)) return false;
         unsigned char *have = find_entry(hash(0, e.name.c_str(), 1));
         if (changed != (have != nullptr)) {
             why = "level " + e.name + (changed ? " is not in the table" : " is known already");
@@ -464,6 +486,7 @@ bool update(int game, const RegistryChange &change, std::string &why) {
             for (uint32_t d : new_dictionaries) listed = listed || d == ph;
             if (!listed) new_dictionaries.push_back(ph);
         }
+        for (const std::string &a : job.actors) strings.push_back(a);
         jobs.push_back(std::move(job));
         return true;
     };
@@ -526,6 +549,23 @@ bool update(int game, const RegistryChange &change, std::string &why) {
                 }
             }
             ++packages;
+        }
+        if (!job.actors.empty()) {   // lists of their own, kept for the run (as the boot reader's)
+            const size_t n = job.actors.size();
+            auto **names = static_cast<const char **>(std::calloc(n, sizeof(char *)));
+            auto *hashes = static_cast<uint32_t *>(std::calloc(n, sizeof(uint32_t)));
+            if (!names || !hashes) {
+                std::free(names);
+                std::free(hashes);
+                continue;   // (no memory: the entry keeps no actors, as one without actor lines)
+            }
+            for (size_t i = 0; i < n; ++i) {
+                names[i] = cache_name(job.actors[i].c_str());
+                hashes[i] = hash(0, job.actors[i].c_str(), 1);
+            }
+            *reinterpret_cast<const char ***>(entry + 0x98) = names;
+            *reinterpret_cast<uint32_t **>(entry + 0xa0) = hashes;
+            *reinterpret_cast<uint16_t *>(entry + 0x10) = uint16_t(n);
         }
     }
     fn<Sort>(kSort)(sorted, count, 8, fn<Order>(kOrder));
