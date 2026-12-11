@@ -9,7 +9,6 @@
 //   u2import --hk-tables --ps3-elf <EBOOT.elf> --ps4 <game folder> --out <u2hkclasses.json> [--objdump <path>]
 //   u2import --twin-build <ps3 mp skin.pak> <ps3 twin.pak> <ps4 twin.pak> <out.pak>
 //   u2import --psarc list <file.psarc> | --psarc extractall <file.psarc> <folder>
-//   u2import --convert-level <ps4 game> <ps3 base> <ps3 dlc|-> <work> <ps3 pak> <out pak>   one level package, read back
 //   u2import --materials <pak>   a pak's materials and their textures (PS3 MATERIAL_TABLE_1, PS4 GEOMETRY_1 bindings)
 //   u2import --texture-stats <pak>   per texture: format, size, share of black colour blocks, brightest endpoint
 #include "actor.hpp"
@@ -197,58 +196,6 @@ std::optional<int> dev_command(const std::vector<std::string> &v) {
             return 1;
         }
         out(pyrepr(std::get<TwinStats>(r).json()));
-        return 0;
-    }
-    if (v[0] == "--convert-level" || v[0] == "--convert-actor") {   // one PS3 package / actor pak converted as the import does, read back
-        if (v.size() < 7) {
-            std::fputs("usage: u2import --convert-level <ps4 game> <ps3 base> <ps3 dlc|-> <work> <ps3 pak> <out pak>\n", stderr);
-            return 2;
-        }
-        const PS4 ps4(v[1]);
-        const PS3 ps3(v[2], v[3] == "-" ? std::string() : v[3], false);
-        Context c;
-        c.ps3 = &ps3;
-        c.ps4 = &ps4;
-        c.work = P(v[4]);
-        c.main = P(v[4]) / "u2data" / "build" / "main";
-        c.ps4_game = v[1];
-        fs::create_directories(c.main);
-        if (P(v[6]).has_parent_path()) fs::create_directories(P(v[6]).parent_path());
-        try {
-            const fs::path o = P(v[6]);
-            if (const fs::path elf = ps3.base_main.parent_path().parent_path() / "EBOOT.elf"; fs::is_regular_file(elf)) c.ps3_elf = S(elf);
-            if (v[0] == "--convert-actor") {
-                Entry e;
-                e.key = "actor27/" + S(P(v[5]).filename());
-                e.name = S(P(v[5]).filename());
-                e.source = "ps3-data";
-                e.path = P(v[5]);
-                const Converted r = convert_actor(c, e, P(v[5]));
-                for (const std::string &n : r.notes) out("note: " + n);
-                fs::copy_file(c.main / P(r.rel), o, fs::copy_options::overwrite_existing);
-            } else
-            {
-                std::vector<std::string> parts;
-                for (const std::string &n : convert_level(c, P(v[5]), o, &parts)) out("note: " + n);
-                for (const std::string &f : parts) {
-                    const Pak b(o.parent_path() / P(f));
-                    std::map<std::string, int> n;
-                    for (const auto &it : b.items) n[it.type]++;
-                    std::string types;
-                    for (const auto &[t, k] : n) types += " " + t + "x" + std::to_string(k);
-                    out("part " + f + ": " + std::to_string(fs::file_size(o.parent_path() / P(f))) + " bytes," + types);
-                }
-            }
-        } catch (const Unsupported &e) {
-            out(std::string("UNSUPPORTED ") + e.what());
-            return 1;
-        }
-        const Pak back(P(v[6]));
-        std::map<std::string, int> n;
-        for (const auto &it : back.items) n[it.type]++;
-        std::string types;
-        for (const auto &[t, k] : n) types += " " + t + "x" + std::to_string(k);
-        out("ok: " + std::to_string(fs::file_size(P(v[6]))) + " bytes," + types);
         return 0;
     }
     if (v[0] == "--materials") {   // a pak's materials and the textures they bind (PS3: MATERIAL_TABLE_1; PS4: GEOMETRY_1)
