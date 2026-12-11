@@ -25,9 +25,7 @@ env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_BASEDIR: ${{ github.workspace }}
   CCACHE_COMPILERCHECK: content
-  # 2 GB: the runtime and its unit tests did not fit in 1 GB (main's cache was at 0.94 GB), so each build pushed out
-  # objects the next one needed
-  CCACHE_MAXSIZE: 2G
+  CCACHE_MAXSIZE: 1G
 
 # A new commit on a pull request stops that pull request's older run (pushes to main and tags always finish)
 concurrency:
@@ -362,6 +360,8 @@ jobs:
         run: |
           bash gow3_pc/tests/run_unit_tests.sh out/gpu
           ccache -s -v
+          # the 15 slowest build steps (ninja's own log: start and end in ms)
+          awk -F'\t' '!/^#/ { printf "%6.1f s  %s\n", ($2 - $1) / 1000, $4 }' gow3_pc/out/gpu/.ninja_log | sort -rn | head -15 || true
 
       # a test that ended with a signal: where (the first Vulkan one, under lldb, with MoltenVK's own log)
       - name: Where a Vulkan test stopped
