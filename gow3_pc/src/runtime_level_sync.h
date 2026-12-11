@@ -110,7 +110,7 @@ bool registry_entries(const std::string &text, std::vector<LevelEntry> &out);
 struct RegistryChange {
     bool ok = false;
     std::vector<LevelEntry> changed, added;   // changed: same name, other body; added: names the game does not know
-    size_t removed = 0;
+    std::vector<std::string> removed;          // names taken away
 };
 RegistryChange registry_change(const std::string &before, const std::string &after);
 // The game's level table updater: reads the changed entries again and adds the new ones, on the game's thread that

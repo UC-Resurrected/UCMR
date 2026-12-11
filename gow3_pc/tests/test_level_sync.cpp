@@ -178,13 +178,13 @@ static void registry_entries() {
     assert(level_sync::registry_entries("level-names x\nlevel-name\tb\n", e) && e.size() == 2 && e[1].name == "b");
 
     level_sync::RegistryChange c = level_sync::registry_change(REG_A, REG_B);
-    assert(c.ok && c.removed == 0 && c.changed.size() == 1 && c.added.size() == 1);
+    assert(c.ok && c.removed.empty() && c.changed.size() == 1 && c.added.size() == 1);
     assert(c.changed[0].name == "beta" && c.changed[0].body.find("actor box01\n") != std::string::npos);
     assert(c.added[0].name == "delta" && c.added[0].body == "level-id delta\npackage delta-ingame\n");
     c = level_sync::registry_change(REG_A, REG_A);
     assert(c.ok && c.changed.empty() && c.added.empty());
     c = level_sync::registry_change(REG_B, REG_A);   // delta taken away: counted, the game keeps it unused
-    assert(c.ok && c.removed == 1 && c.changed.size() == 1 && c.added.empty());
+    assert(c.ok && c.removed.size() == 1 && c.removed[0] == "delta" && c.changed.size() == 1 && c.added.empty());
     c = level_sync::registry_change(REG_A, "level-name a\nx\nlevel-name a\n");
     assert(!c.ok);
 }
@@ -384,12 +384,13 @@ static void whole_sync() {
     std::fclose(f);
     buf[n5] = 0;
     assert(std::strstr(buf, "level registry: 1 entries the server took away stay in the game's level table, unused"));
-    // and back: delta is new again for the registry (the updater adds it over the unused one), beta changes again
+    // and back: the game's table still has delta, so it is read again as a changed entry (the updaters refuse a new
+    // entry whose name they know); beta changes again
     set_env("LEVEL_SYNC_TEST_REGISTRY_TEXT", "b");
     assert(runtime_level_sync_game(2, 0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
     for (int i = 0; i < 1000 && (r = runtime_level_sync_game(2, 1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    assert(r == LEVEL_SYNC_DONE && !note[0] && updates == 3 && updated_changed == 1 && updated_added == 1);
+    assert(r == LEVEL_SYNC_DONE && !note[0] && updates == 3 && updated_changed == 2 && updated_added == 0);
     // no updater (the log line names why): a restart, but not one kept for the run: the registry is compared by its
     // content at the next sync, which takes the change once there is an updater
     std::remove("level-sync-test-u2.log");

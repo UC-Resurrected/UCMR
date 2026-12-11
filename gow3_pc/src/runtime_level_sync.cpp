@@ -328,7 +328,12 @@ RegistryChange registry_change(const std::string &before, const std::string &aft
         ++kept;
         if (it->second->body != e.body) c.changed.push_back(e);
     }
-    c.removed = old_entries.size() - kept;
+    if (kept < old_entries.size()) {
+        std::set<std::string> now;
+        for (const LevelEntry &e : new_entries) now.insert(e.name);
+        for (const LevelEntry &e : old_entries)
+            if (!now.count(e.name)) c.removed.push_back(e.name);
+    }
     c.ok = true;   // entries taken away stay in the game's table, unused (work() says so)
     return c;
 }
@@ -568,6 +573,7 @@ std::set<std::string> g_opened;   // path keys of the files below an import's fo
 struct Registry {
     int game;
     std::string text;
+    std::set<std::string> gone;   // entries the game's table has that the registry took away since
 };
 std::map<std::string, Registry> g_registry;
 RegistryUpdater g_updater[2] = {};   // Uncharted 2, 3
@@ -602,7 +608,7 @@ void work() {
             std::string text;
             if (!read_file(k, text)) continue;
             std::lock_guard<std::mutex> l(g_lock);
-            g_registry.emplace(k, Registry{g_game, std::move(text)});
+            g_registry.emplace(k, Registry{g_game, std::move(text), {}});
         }
     }
     std::string stamp;
@@ -663,13 +669,28 @@ void work() {
             held_why = "the level registry has an entry twice or without a name";
             continue;
         }
-        if (ch.removed) {
-            // the game's level table only grows: an entry the server took away stays there, unused (the server's net
-            // script names its levels; none names this one any more); the next start reads the registry without it
-            const std::string line = "level registry: " + std::to_string(ch.removed) +
-                                     " entries the server took away stay in the game's level table, unused, until the next start";
+        // a name taken away earlier and given again: the game's table still has its entry, so it is read again as a
+        // changed one (both updaters refuse a new entry with a name they know)
+        for (auto it = ch.added.begin(); it != ch.added.end();)
+            if (r.gone.count(it->name)) {
+                ch.changed.push_back(std::move(*it));
+                it = ch.added.erase(it);
+            } else {
+                ++it;
+            }
+        if (!ch.removed.empty()) {
+            // the game's level table is never shortened (its entries are found by name, and a loaded level points
+            // into it): an entry the server took away stays there, unused, as the server's net script names no game on
+            // it any more; the next start reads the registry without it
+            std::string names;
+            for (const std::string &n : ch.removed) names += (names.empty() ? "" : ", ") + n;
+            const std::string line = "level registry: " + std::to_string(ch.removed.size()) +
+                                     " entries the server took away stay in the game's level table, unused, until the next start (" +
+                                     names + ")";
             std::printf("Runtime: level sync: %s\n", line.c_str());
             append_log(c.log, line + "\n");
+            std::lock_guard<std::mutex> l(g_lock);
+            g_registry[k].gone.insert(ch.removed.begin(), ch.removed.end());
         }
         if (ch.changed.empty() && ch.added.empty()) {
             std::lock_guard<std::mutex> l(g_lock);   // nothing to take: the registry as it is now is the one compared next
@@ -816,7 +837,11 @@ int take_registry(std::unique_lock<std::mutex> &l) {
     }
     std::fflush(stdout);
     l.lock();
-    for (size_t i : done) g_registry[take[i].key].text = std::move(take[i].text);
+    for (size_t i : done) {
+        Registry &reg = g_registry[take[i].key];
+        reg.text = std::move(take[i].text);
+        for (const LevelEntry &e : take[i].change.changed) reg.gone.erase(e.name);   // in the registry again
+    }
     g_taking = false;
     if (ok) {
         g_result = LEVEL_SYNC_DONE;
