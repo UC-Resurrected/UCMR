@@ -1451,6 +1451,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             const std::set<std::string> t3 = twin_textures3(n);
             const SEnt *tw = nullptr;
             const SKey *twk = nullptr;
+            int64_t tw_extra = 0;
             // (U3: a twin that culls otherwise than the PS3 pass state is no twin: Desert Village's two-sided thatch
             // des-reeds-messy2alpha-001 twins the one-sided retail des-vil-reeds2-2trans and vanished from below)
             int two3 = -1;
@@ -1478,11 +1479,15 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                         std::set<std::string> t4;
                         for (const auto &bd : c.m->b)
                             if (!twin_param_ignored(bd.first) && !twin_tex_ignored(bd.second)) t4.insert(bd.second);
-                        if (t4 != t3) continue;
+                        // (U2 server levels: also a retail material that binds all of them and more, the remaster's added
+                        // layers: the one with the fewest added)
+                        if (t4 != t3 && !(u2_any_twin && g_u2 && std::includes(t4.begin(), t4.end(), t3.begin(), t3.end()))) continue;
                         if (tw_contra(*c.m)) continue;
-                        if (!tw || std::make_pair(used[c.pak] > 0, -int64_t(c.size)) > std::make_pair(used[tw->pak] > 0, -int64_t(tw->size))) {
+                        const int64_t extra = int64_t(t4.size() - t3.size());
+                        if (!tw || std::make_tuple(-extra, used[c.pak] > 0, -int64_t(c.size)) > std::make_tuple(-tw_extra, used[tw->pak] > 0, -int64_t(tw->size))) {
                             tw = &c;
                             twk = &k;
+                            tw_extra = extra;
                         }
                     }
                 }
