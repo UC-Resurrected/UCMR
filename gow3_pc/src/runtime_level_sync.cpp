@@ -388,7 +388,7 @@ void quote(std::wstring &cmd, const std::wstring &a) {
 
 // The converter runs while the game plays (its menus, a match), so it runs below the game's own priority: the game
 // takes the processor first and the converter what is left (11 Dec 2026: an Uncharted 3 start that converted 50 files
-// had 41 frames over 40 ms in the 2.5 minutes the converter ran, most of them waiting for host copies, and steady menus
+// had 40 frames over 40 ms in the 2.5 minutes the converter ran, most of them waiting for host copies, and steady menus
 // after it). Its work and result stay the same. Windows: below-normal priority class; macOS: utility quality of
 // service; Linux: nice 5 (a child takes the nice value of the thread that starts it, so the calling thread takes it
 // too; it only waits for the child here).
