@@ -113,9 +113,12 @@ Artgroup3 ps3_artgroup(const U2Src &s) {
     const uint64_t ents = bg::need(p, pg, b + 8).second;
     Artgroup3 a;
     a.name = it.name;
+    const bool bundle = p.pu32(pg, b + 4) != 1;   // a community bundle's first art group: see read_artgroup
     for (uint32_t k = 0; k < n; k++) {
         const ORef r = s.res(pg, ents + 8ull * k);
-        a.targets.push_back(r ? std::optional<PakItem>(p.item_at(r->first, uint32_t(r->second))) : std::nullopt);
+        std::optional<PakItem> t = r ? std::optional<PakItem>(p.item_at(r->first, uint32_t(r->second))) : std::nullopt;
+        if (bundle && t && t->type == "COLLISION_DATA_FOREGROUND" && t->name != "mesh.collision." + a.name) continue;
+        a.targets.push_back(t);
     }
     return a;
 }
