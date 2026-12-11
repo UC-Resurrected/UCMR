@@ -1562,19 +1562,23 @@ void Importer::ensure_data2(const std::string &elf) {
     const std::string dns = strip(a.dns), id = set_id();
     const fs::path own = servers::folder(out, id) / "data2" / DATA2_ID, usrdir = own / "USRDIR";
     std::error_code ec;
+    // an earlier launcher's single folder: which server it came from is not known, so the download checks every file of
+    // it against this server (--same-as) before it counts as this server's
+    bool migrated = false;
     if (const fs::path old = out / "ps3-data2" / DATA2_ID; isdir(old) && !isdir(own)) {
         fs::create_directories(own.parent_path(), ec);
         fs::rename(old, own, ec);
         if (!ec) {
+            migrated = true;
             fs::remove(out / "ps3-data2", ec);   // only when empty
-            lg("game data: the game data of this import is now server " + id + "'s (" + S(own) + ")");
+            lg("game data: the earlier game data of this import is checked against server " + id + " (" + S(own) + ")");
         }
         ec.clear();
     }
     const bool own_ok = data2_usable(usrdir);
     if (own_ok) data2 = own;
     // an import of an earlier launcher has no set yet: its files are the set of the game data it was made from
-    if (a.server_only && servers::active(out).id.empty() && (own_ok || strip(a.dns).empty())) {
+    if (a.server_only && servers::active(out).id.empty() && ((own_ok && !migrated) || strip(a.dns).empty())) {
         keep_server_set();
         save();
     }

@@ -462,20 +462,22 @@ std::string copy_data2(const fs::path &from, const fs::path &target, const fs::p
     return "";
 }
 
-// Earlier launchers kept one game-data folder, <data>/ps3-data2: it becomes the folder of the server the DNS names now
-// ("local" without a DNS), as it was downloaded through it, so nothing is downloaded again.
-void migrate_data2(const fs::path &data, const std::string &id) {
+// Earlier launchers kept one game-data folder, <data>/ps3-data2: it goes to the folder of the server the DNS names now
+// ("local" without a DNS). Which server it came from is not known: the download checks every file of it against this
+// server (--same-as) before it counts as this server's, so only what is the same is not downloaded again. true: moved
+bool migrate_data2(const fs::path &data, const std::string &id) {
     const fs::path old = data / "ps3-data2" / DATA2_ID, own = servers::folder(data, id) / "data2" / DATA2_ID;
-    if (!is_dir(old) || present(own)) return;
+    if (!is_dir(old) || present(own)) return false;
     std::error_code ec;
     fs::create_directories(own.parent_path(), ec);
     fs::rename(old, own, ec);
     if (ec) {
         log("game data: could not move " + S(old) + " to " + S(own) + " (" + ec.message() + ")");
-        return;
+        return false;
     }
     fs::remove(data / "ps3-data2", ec);   // only when empty
-    log("game data: the game data of this import is now server " + id + "'s (" + S(own) + ")");
+    log("game data: the earlier game data of this import is checked against server " + id + " (" + S(own) + ")");
+    return true;
 }
 
 double secs_since(std::chrono::steady_clock::time_point t0) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
@@ -1010,7 +1012,7 @@ int server_main(Args a) {
     const fs::path out = data / "recipe";
     // an import of an earlier launcher has no set: its files are the set of the game data it was made from (its
     // ps3-data2 folder, now this server's, or the player's own)
-    migrate_data2(data, id);
+    const bool migrated = migrate_data2(data, id);
     servers::Active act = servers::active(data);
     if (act.id.empty()) {
         std::vector<std::string> folders = a.ps3_u3;
@@ -1018,7 +1020,8 @@ int server_main(Args a) {
         if (is_dir(mine / DATA2_ID)) folders.insert(folders.begin(), S(mine));
         if (const fs::path used = data2_in_use(folders); !used.empty()) {
             // the import's game data is this server's only when it is this server's own download ("local" otherwise)
-            const bool its = starts(S(used.lexically_normal()), S(mine.lexically_normal()));
+            // (an earlier launcher's folder moved there just now is not: it is checked against this server first)
+            const bool its = !migrated && starts(S(used.lexically_normal()), S(mine.lexically_normal()));
             // first the recipe on that same data: it reruns nothing and carries the step records of the earlier importer
             // over to this one's fingerprints (FP_VERSION 3), so the set of another server later reruns only what its
             // data changes (an earlier record compared with other data would rerun every step that needs DATA2)
@@ -1202,11 +1205,10 @@ int import_main(Args a) {
         for (const auto &[k, v] : kw) state.set(k, v);
         if (keep_set && (status == "imported" || status == "partial") && a.only.empty() && !a.image_only) {
             try {
-                const fs::path used = P(a.base_data2);
-                if (!a.base_data2.empty()) {
-                    capture_now(data, server_id, set_recipe, used);
-                    state.set("server", str(server_id));
-                }
+                // always: without the PS3 update's net.bin (no stand-in game data) the import's files are still its own,
+                // and a later server phase needs them to undo another server's files
+                capture_now(data, server_id, set_recipe, a.base_data2.empty() ? fs::path() : P(a.base_data2));
+                state.set("server", str(server_id));
             } catch (const std::exception &e) {
                 log(std::string("server set: not kept: ") + e.what());
             }

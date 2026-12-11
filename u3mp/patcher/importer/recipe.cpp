@@ -986,6 +986,8 @@ std::string data2_part(const fs::path &usrdir, const std::vector<std::string> &p
         std::error_code e2;
         if (!e->is_regular_file(e2)) continue;
         const std::string rel = rel_of(e->path(), usrdir);
+        // http-cache/toc1: the EULA pages' index with the time each was stored (the pages themselves count)
+        if (rel == "http-cache/toc1") continue;
         for (const auto &p : pats)
             if (fnmatch(rel, p)) {
                 files.push_back({rel, e->path()});
