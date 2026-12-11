@@ -30,6 +30,11 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/qos.h>
+#else
+#include <sys/resource.h>
+#endif
 extern char **environ;
 #endif
 
@@ -381,6 +386,12 @@ void quote(std::wstring &cmd, const std::wstring &a) {
 }  // namespace
 #endif
 
+// The converter runs while the game plays (its menus, a match), so it runs below the game's own priority: the game
+// takes the processor first and the converter what is left (11 Dec 2026: an Uncharted 3 start that converted 50 files
+// had 41 frames over 40 ms in the 2.5 minutes the converter ran, most of them waiting for host copies, and steady menus
+// after it). Its work and result stay the same. Windows: below-normal priority class; macOS: utility quality of
+// service; Linux: nice 5 (a child takes the nice value of the thread that starts it, so the calling thread takes it
+// too; it only waits for the child here).
 int run_lines(const std::vector<std::string> &argv, const std::function<void(const std::string &)> &line) {
     if (argv.empty()) return -1;
     std::string pending;
@@ -408,7 +419,8 @@ int run_lines(const std::vector<std::string> &argv, const std::function<void(con
     si.hStdOutput = write_end;
     si.hStdError = write_end;
     PROCESS_INFORMATION pi{};
-    const BOOL started = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    const BOOL started = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                                         nullptr, nullptr, &si, &pi);
     CloseHandle(write_end);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (!started) {
@@ -439,7 +451,17 @@ int run_lines(const std::vector<std::string> &argv, const std::function<void(con
     for (std::string &a : copy) args.push_back(&a[0]);
     args.push_back(nullptr);
     pid_t pid = -1;
-    const bool started = posix_spawn(&pid, args[0], &actions, nullptr, args.data(), environ) == 0;
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+#ifdef __APPLE__
+    posix_spawnattr_set_qos_class_np(&attributes, QOS_CLASS_UTILITY);
+#else
+    errno = 0;
+    const int nice_now = getpriority(PRIO_PROCESS, static_cast<id_t>(gettid()));
+    if (errno == 0 && nice_now < 5) setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 5);
+#endif
+    const bool started = posix_spawn(&pid, args[0], &actions, &attributes, args.data(), environ) == 0;
+    posix_spawnattr_destroy(&attributes);
     posix_spawn_file_actions_destroy(&actions);
     ::close(fd[1]);
     if (!started) {
