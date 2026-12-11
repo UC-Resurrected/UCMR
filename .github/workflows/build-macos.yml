@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  actions: read   # the package job waits for the runtime job's parts (tools/ci_wait_job.sh)
 
 env:
   # the oldest macOS the package runs on (13.3: the system C++ library's std::format and floating-point to_chars);
@@ -24,7 +25,9 @@ env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_BASEDIR: ${{ github.workspace }}
   CCACHE_COMPILERCHECK: content
-  CCACHE_MAXSIZE: 1G
+  # 2 GB: the runtime and its unit tests did not fit in 1 GB (main's cache was at 0.94 GB), so each build pushed out
+  # objects the next one needed
+  CCACHE_MAXSIZE: 2G
 
 # A new commit on a pull request stops that pull request's older run (pushes to main and tags always finish)
 concurrency:
@@ -295,6 +298,7 @@ jobs:
       - name: Build the runtime
         run: |
           export PKG_CONFIG_PATH="$HOME/deps/lib/pkgconfig:$PWD/downloads/ffmpeg-8.1.1-min-macos/lib/pkgconfig"
+          ccache -z > /dev/null
           if ! bash gow3_pc/build.sh > build.log 2>&1; then
             cat build.log
             grep -E 'error|Undefined symbols|CMake Error' gow3_pc/out/gpu-build.log build.log 2>/dev/null | head -20 |
@@ -309,6 +313,7 @@ jobs:
           cat build.log
           grep -c 'warning:' gow3_pc/out/gpu-build.log | xargs echo "compiler warnings:"
           ls -l gow3_pc/out
+          ccache -s -v
 
       - name: Start the runtime (no game)
         run: |
@@ -330,25 +335,8 @@ jobs:
           # the buffer arenas without sparse binding (MoltenVK has none): ordinary buffers with device addresses
           ! grep -q 'arena buffers.*FAIL' vulkan.log || { echo "::error title=gow3-probe::arena buffer check failed on Metal"; exit 1; }
 
-      # The runner is a virtual Mac: its Metal device (paravirtual) stops the process when MoltenVK probes Metal argument
-      # buffers (Metal's newIndirectArgumentEncoderWithLayout aborts); MoltenVK is told not to use them here. Players'
-      # Macs keep MoltenVK's defaults. Without argument buffers MoltenVK has no null descriptors, which the game's renderer
-      # needs: the four tests that start the renderer are built here and run on Linux (lavapipe), not on this machine.
-      - name: Unit tests
-        env:
-          MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS: "0"
-          GOW3_NOT_RUN: camera-motion-test taa-shader-test scene-resolution-test pipeline-binary-initialization-test
-          GOW3_NOT_RUN_WHY: the virtual runner's Metal device has no Vulkan null descriptors (MoltenVK needs argument buffers for them, and this device stops on those); the Linux build runs these tests
-        run: bash gow3_pc/tests/run_unit_tests.sh out/gpu
-
-      # a test that ended with a signal: where (the first Vulkan one, under lldb, with MoltenVK's own log)
-      - name: Where a Vulkan test stopped
-        if: failure()
-        run: |
-          cd gow3_pc/gpu
-          MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 MVK_CONFIG_LOG_LEVEL=4 lldb --batch -o run -o "thread backtrace all" -k "thread backtrace" -k quit \
-            -- ../out/gpu/async-pipeline-cache-test 2>&1 | grep -v '^	VK_' | tail -120
-
+      # kept before the unit tests: the package job takes it from here while they run (it waits for them before its
+      # release step, so a release still needs them passed)
       - name: Stage the runtime for the package
         run: |
           export PKG_CONFIG_PATH="$HOME/deps/lib/pkgconfig:$PWD/downloads/ffmpeg-8.1.1-min-macos/lib/pkgconfig"
@@ -360,6 +348,28 @@ jobs:
         with:
           name: runtime-macos
           path: dist/runtime
+          overwrite: true   # a re-run of this job replaces it
+
+      # The runner is a virtual Mac: its Metal device (paravirtual) stops the process when MoltenVK probes Metal argument
+      # buffers (Metal's newIndirectArgumentEncoderWithLayout aborts); MoltenVK is told not to use them here. Players'
+      # Macs keep MoltenVK's defaults. Without argument buffers MoltenVK has no null descriptors, which the game's renderer
+      # needs: the four tests that start the renderer are built here and run on Linux (lavapipe), not on this machine.
+      - name: Unit tests
+        env:
+          MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS: "0"
+          GOW3_NOT_RUN: camera-motion-test taa-shader-test scene-resolution-test pipeline-binary-initialization-test
+          GOW3_NOT_RUN_WHY: the virtual runner's Metal device has no Vulkan null descriptors (MoltenVK needs argument buffers for them, and this device stops on those); the Linux build runs these tests
+        run: |
+          bash gow3_pc/tests/run_unit_tests.sh out/gpu
+          ccache -s -v
+
+      # a test that ended with a signal: where (the first Vulkan one, under lldb, with MoltenVK's own log)
+      - name: Where a Vulkan test stopped
+        if: failure()
+        run: |
+          cd gow3_pc/gpu
+          MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 MVK_CONFIG_LOG_LEVEL=4 lldb --batch -o run -o "thread backtrace all" -k "thread backtrace" -k quit \
+            -- ../out/gpu/async-pipeline-cache-test 2>&1 | grep -v '^	VK_' | tail -120
 
       - name: Save the compiler cache
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -372,13 +382,15 @@ jobs:
   # launcher's update), with Qt from download.qt.io (aqtinstall) and GNU objdump built from binutils. The check starts
   # the launcher without a screen until its core is ready, with a home folder of its own, and runs the importers'
   # checks on the app's files. A pushed tag vX.Y.Z adds the package to that release.
+  # It starts with the runtime job, not after it (no `needs:`): Qt, objdump and the private files are set up while the
+  # runtime builds; it waits for the runtime where it uses it, and for the unit tests before it passes (tools/ci_wait_job.sh).
   macos-package:
     name: macOS package
-    needs: runtime
     runs-on: macos-15-intel
     timeout-minutes: ${{ startsWith(github.ref, 'refs/tags/v') && 240 || 75 }}
     permissions:
       contents: write   # adding the package to a tag's release
+      actions: read     # waiting for the runtime job
     env:
       QT_VERSION: 6.8.3
       BINUTILS_VERSION: '2.43'
@@ -453,12 +465,6 @@ jobs:
       - name: Small FFmpeg
         run: bash tools/build_ffmpeg.sh
 
-      - name: The runtime (from the runtime job)
-        uses: actions/download-artifact@v4
-        with:
-          name: runtime-macos
-          path: dist/runtime
-
       # The private package files, as in the other builds: a release needs them, other builds go on without them. The
       # online libraries are built from their source here, so they run on macOS; nothing of that source reaches this
       # public log.
@@ -512,6 +518,17 @@ jobs:
             { echo "::error::the console package makers could not be fetched"; exit 1; }
           CXX=clang++${LLVM_VERSION:+-$LLVM_VERSION} bash tools/console_makers.sh "$src"
           rm -rf "$src"
+
+      - name: Wait for the runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci_wait_job.sh 'Game runtime and unit tests' runtime-macos
+
+      - name: The runtime (from the runtime job)
+        uses: actions/download-artifact@v4
+        with:
+          name: runtime-macos
+          path: dist/runtime
 
       - name: Package
         run: |
@@ -567,6 +584,13 @@ jobs:
         with:
           path: .ccache
           key: macos-package-ccache-v1-${{ github.sha }}
+
+      # what `needs: runtime` gave before: this job (and so the arm64 package and the release after it) passes only
+      # when the runtime's unit tests passed
+      - name: The unit tests passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci_wait_job.sh 'Game runtime and unit tests'
 
       # A release: the Windows build makes it (build-windows.yml, with the tag's notes); this adds the macOS package
       # once it is there. GitHub records each file's SHA-256, which the launcher's update checks before installing.
