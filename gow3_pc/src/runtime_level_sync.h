@@ -128,6 +128,13 @@ bool script_module(const std::string &rel);
 // The net script module's file (dc<n>/ps4/net.bin): the one module the U3 helper loads again (op 2).
 bool net_module(const std::string &rel);
 void set_module_sizes_follow(int game, bool follow);
+// A text bank (.../text1/.../<n>.networking, .common or .subtitles): the game keeps the bank of its language in memory.
+// With the game's reloader it is loaded again from the new file on the game's thread that polls (the way the game's
+// language switch loads a bank; Uncharted 3: u3fix text_banks.cpp); without one a restart reads it.
+bool text_bank(const std::string &rel);
+// (game, the file relative to the import's folder, its size now) -> false (why): not loaded, a restart reads it
+using TextReloader = bool (*)(int game, const std::string &rel, uint64_t size, std::string &why);
+void set_text_reloader(int game, TextReloader fn, const std::string &why_none = std::string());
 // The game's /data folder on the host: after a sync, Uncharted 3's u3-ps3-values.bin (the import's recipe step
 // ps3-values, made anew when the net script module changes) is put there when it differs, as the launcher does before
 // the game starts; the U3 helper reads it again after the sync (v7.313).

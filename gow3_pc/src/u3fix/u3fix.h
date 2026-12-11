@@ -26,6 +26,11 @@ using LevelTableUpdater = bool (*)(int game, const level_sync::RegistryChange &c
 LevelTableUpdater level_table_updater();
 /* why level_table_updater() is null (the level sync's log line names it); "" when there is one */
 const char *level_table_unavailable();
+/* the level sync's text bank reloader (runtime_level_sync.h, TextReloader; text_banks.cpp) once u3fix_install found its
+ * bytes, else null; why it is null ("" when there is one) */
+using TextBankReloader = bool (*)(int game, const std::string &rel, uint64_t size, std::string &why);
+TextBankReloader text_bank_reloader();
+const char *text_bank_unavailable();
 /* the size of a guest file as the game's own stat sees it (overlays included), -1 when there is none
  * (runtime_file_size): the script module loader's reservation follows it (module_size.cpp) */
 using GuestFileSize = int64_t (*)(const char *guest_path);

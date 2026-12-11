@@ -863,6 +863,72 @@ void level_defs_runs() {
     std::puts("level table updater: ok");
 }
 
+// the text bank reloader (text_banks.cpp): offered only with all its bytes and its switch not 0; it changes no byte of
+// the image, and refuses (no game code run) a file that is not a held bank's, too big for the bank's buffer, or a bank
+// being read; a bank of another language or one not loaded needs nothing
+void text_banks_runs() {
+    std::vector<LevelSite> sites;
+    static std::vector<LevelSite> *keep = &sites;
+    u3fix::text_banks_sites(
+        [](uint64_t at, const unsigned char *b, size_t n) { keep->push_back({at, std::vector<unsigned char>(b, b + n)}); });
+    assert(sites.size() >= 5);
+    auto build = [&](size_t skip) {
+        std::memset(g_img, 0xcc, kSize);
+        for (size_t i = 0; i < sites.size(); i++)
+            if (i != skip) std::memcpy(g_img + sites[i].at, sites[i].bytes.data(), sites[i].bytes.size());
+    };
+    build(SIZE_MAX);
+    for (size_t skip = 0; skip < sites.size(); skip++) {
+        build(skip);
+        assert(!u3fix::install_text_banks(g_img, kSize) && u3fix::text_bank_reloader() == nullptr);
+    }
+    build(SIZE_MAX);
+    set_switch("UNCHARTED_U3_TEXT_RELOAD", "0");
+    assert(!u3fix::install_text_banks(g_img, kSize));
+    assert(std::string(u3fix::text_bank_unavailable()).find("UNCHARTED_U3_TEXT_RELOAD") != std::string::npos);
+    set_switch("UNCHARTED_U3_TEXT_RELOAD", nullptr);
+    build(SIZE_MAX);
+    g_before.assign(g_img, g_img + kSize);
+    assert(u3fix::install_text_banks(g_img, kSize) && *u3fix::text_bank_unavailable() == 0);
+    assert(changed().empty());
+    const u3fix::TextBankReloader reload = u3fix::text_bank_reloader();
+    assert(reload);
+    // the networking database (0x16ff538): language 3 loaded, its file number 2, a buffer of 100 bytes
+    static char ext[] = "networking";
+    unsigned char *db = g_img + 0x16ff538;
+    auto put = [](unsigned char *p, auto v) { std::memcpy(p, &v, sizeof v); };
+    put(db + 0x20, static_cast<const char *>(ext));
+    put(db + 0x28, int32_t{3});
+    put(db + 0x34, int32_t{100});
+    put(db + 0x40, uint64_t{0});
+    put(db + 0x48, static_cast<void *>(g_img));
+    put(g_img + 0x1acd198 + 3 * 0x38 + 0x14, int32_t{2});
+    for (uint64_t other : {uint64_t{0x17026b8}, uint64_t{0x16ff5a0}}) put(g_img + other + 0x20, static_cast<const char *>(nullptr));
+    const std::string bank = "work/overlay-r3/u3data/build/main/text1/ps4/2.networking";
+    std::string why;
+    assert(!reload(2, bank, 50, why));                                                    // not Uncharted 3
+    assert(!reload(3, "work/b.bin", 50, why) && !why.empty());                            // not a text bank
+    assert(!reload(3, "work/overlay-r3/u3data/build/main/text1/ps4/x.networking", 50, why));
+    assert(!reload(3, "work/overlay-r3/u3data/build/main/text1/ps4/2.common", 50, why));   // no database holds .common
+    assert(!reload(3, bank, 100, why) && why.find("does not fit") != std::string::npos);   // the game wants it smaller
+    assert(!reload(3, bank, 0, why));                                                      // not read
+    put(db + 0x40, uint64_t{1});
+    assert(!reload(3, bank, 50, why) && why.find("being read") != std::string::npos);
+    put(db + 0x40, uint64_t{0});
+    put(db + 0x48, static_cast<void *>(nullptr));
+    assert(!reload(3, bank, 50, why) && why.find("no file root") != std::string::npos);
+    put(db + 0x48, static_cast<void *>(g_img));
+    assert(reload(3, "work/overlay-r3/u3data/build/main/text1/ps4/5.networking", 50, why));   // another language's file
+    put(db + 0x28, int32_t{-1});
+    assert(reload(3, bank, 50, why));   // nothing loaded: the next load reads the new file
+    put(db + 0x28, int32_t{40});
+    assert(!reload(3, bank, 50, why));   // a language past the list
+    // another game's image: no reloader, no line
+    std::memset(g_img, 0xcc, kSize);
+    assert(!u3fix::install_text_banks(g_img, kSize) && u3fix::text_bank_reloader() == nullptr);
+    std::puts("text bank reloader: ok");
+}
+
 // the script module reservation (module_size.cpp): offered only with all its bytes; its hook raises the queued size to
 // the file's, never lowers it, and drops a cached file size that is not the file's
 struct ModuleFile {
@@ -1000,6 +1066,7 @@ int main() {
     recoil_runs();
     aim_assist_runs();
     level_defs_runs();
+    text_banks_runs();
     module_size_runs();
     std::puts("u3 game fixes: ok");
     return 0;

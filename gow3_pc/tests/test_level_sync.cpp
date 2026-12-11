@@ -525,6 +525,73 @@ static int net_reload_case(const char *which) {
     return 0;
 }
 
+// Uncharted 3: a text bank the game holds (the server's networking text) changed: with the game's reloader it is
+// loaded again on the thread that polls and the game goes on; without one, or when it refuses, a restart (log says why)
+static int text_reloads = 0;
+static bool text_ok = true;
+static uint64_t text_size = 0;
+static bool test_text(int game, const std::string &rel, uint64_t size, std::string &why) {
+    assert(game == 3 && rel == "work/overlay-r3/u3data/build/main/text1/ps4/2.networking");
+    ++text_reloads;
+    text_size = size;
+    if (!text_ok) why = "the test says no";
+    return text_ok;
+}
+static int text_case(const char *which) {
+    uint32_t step = 0;
+    char note[200];
+    const std::string dir = std::string("level-sync-test-text-") + which;
+    const std::string bank = "work/overlay-r3/u3data/build/main/text1/ps4/2.networking";
+    set_env("UNCHARTED_U3MP_SYNC", self + "\n--child-sync");
+    set_env("UNCHARTED_U3MP_SYNC_DIR", dir);
+    set_env("UNCHARTED_U3MP_SYNC_LOG", dir + ".log");
+    set_env("LEVEL_SYNC_TEST_UNCHANGED", "");
+    set_env("LEVEL_SYNC_TEST_TEXT", bank);
+    set_env("UNCHARTED_U2MP_SYNC", "");
+    std::remove((dir + ".log").c_str());
+    std::filesystem::create_directories(dir + "/work/overlay-r3/u3data/build/main/text1/ps4");
+    {
+        std::FILE *t = std::fopen((dir + "/" + bank).c_str(), "wb");
+        assert(t);
+        std::fputs("new bank", t);
+        std::fclose(t);
+    }
+    if (!std::strcmp(which, "none")) level_sync::set_text_reloader(3, nullptr, "none in the test");
+    else level_sync::set_text_reloader(3, test_text);
+    text_ok = std::strcmp(which, "fail") != 0;
+    runtime_level_sync_opened((dir + "/" + bank).c_str());   // read at boot
+    assert(runtime_level_sync(0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+    int r = LEVEL_SYNC_RUNNING;
+    for (int i = 0; i < 1000 && (r = runtime_level_sync(1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::FILE *f = std::fopen((dir + ".log").c_str(), "rb");
+    assert(f);
+    char buf[4096];
+    const size_t n = std::fread(buf, 1, sizeof buf - 1, f);
+    std::fclose(f);
+    buf[n] = 0;
+    std::remove((dir + ".log").c_str());
+    if (!std::strcmp(which, "on")) {
+        assert(r == LEVEL_SYNC_DONE && !note[0] && text_reloads == 1 && text_size == 8);
+        assert(std::strstr(buf, "text1/ps4/2.networking (text bank: the game's text database loads it again from the new file)"));
+        assert(std::strstr(buf, "1 text banks loaded again: no restart needed"));
+        // a later sync that changes it again: loaded again, no restart kept
+        assert(runtime_level_sync(0, &step, note, sizeof note) == LEVEL_SYNC_RUNNING);
+        for (int i = 0; i < 1000 && (r = runtime_level_sync(1, &step, note, sizeof note)) == LEVEL_SYNC_RUNNING; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        assert(r == LEVEL_SYNC_DONE && text_reloads == 2);
+    } else if (!std::strcmp(which, "none")) {
+        assert(r == LEVEL_SYNC_RESTART && note[0] && text_reloads == 0);
+        assert(std::strstr(buf, "(kept in memory by the game: a restart reads it (no text bank reload: none in the test))"));
+    } else {
+        assert(r == LEVEL_SYNC_RESTART && note[0] && text_reloads == 1);
+        assert(std::strstr(buf, "could not take the sync's changes (work/overlay-r3/u3data/build/main/text1/ps4/2.networking: the test says no)"));
+    }
+    std::remove((dir + ".log").c_str());
+    std::printf("text %s ok\n", which);
+    return 0;
+}
+
 static void net_reload() {
     for (const char *which : {"on", "old", "off", "fixed"}) {
         std::vector<std::string> out;
@@ -548,8 +615,10 @@ int main(int argc, char **argv) {
     if (argc > 1 && !std::strcmp(argv[1], "--child-sync")) {
         const char *unchanged_env = std::getenv("LEVEL_SYNC_TEST_UNCHANGED");
         const bool unchanged = unchanged_env && *unchanged_env;
+        const char *text = std::getenv("LEVEL_SYNC_TEST_TEXT");
         for (const char *l : CONVERT)
-            if (!unchanged || !std::strstr(l, "\"changed\"")) std::printf("%s\n", l);
+            if (text && *text && std::strstr(l, "\"changed\"")) std::printf("@U3MP {\"phase\": \"server\", \"changed\": [\"%s\"]}\n", text);
+            else if (!unchanged || !std::strstr(l, "\"changed\"")) std::printf("%s\n", l);
         return 0;
     }
     if (argc > 1 && !std::strcmp(argv[1], "--child-sync-u2")) {
@@ -574,6 +643,10 @@ int main(int argc, char **argv) {
     if (self.find('/') == std::string::npos) self = "./" + self;
 #endif
     if (argc > 2 && !std::strcmp(argv[1], "--net-reload-case")) return net_reload_case(argv[2]);
+    if (argc > 2 && !std::strcmp(argv[1], "--text-case")) return text_case(argv[2]);
+    assert(level_sync::text_bank("work/overlay-r3/u3data/build/main/text1/ps4/2.networking"));
+    assert(level_sync::text_bank("u2data\\build\\main\\TEXT1\\ps4\\0.Common") && !level_sync::text_bank("text1/ps4/2.bin"));
+    assert(!level_sync::text_bank("build/main/other/2.networking"));
     progress_steps();
     outcomes();
     registry_entries();
@@ -581,6 +654,15 @@ int main(int argc, char **argv) {
     lines_of_a_program();
     whole_sync();
     net_reload();
+    for (const char *which : {"on", "none", "fail"}) {
+        std::vector<std::string> out;
+        const int code = level_sync::run_lines({self, "--text-case", which}, [&](const std::string &l) { out.push_back(l); });
+        if (code != 0 || std::find(out.begin(), out.end(), std::string("text ") + which + " ok") == out.end()) {
+            for (const std::string &l : out) std::fprintf(stderr, "  %s\n", l.c_str());
+            std::fprintf(stderr, "text case %s failed (exit %d)\n", which, code);
+            std::abort();
+        }
+    }
     std::puts("level-sync-test ok");
     return 0;
 }
