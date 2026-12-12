@@ -2188,9 +2188,10 @@ std::optional<fs::path> Importer::server_net_pak(std::string &label) {
 }
 
 // pak22/ps4/particle.pak: the retail particle package with the particle materials PS4 effects name but it lacks (the
-// game loads it in place of the retail one; the registry's 'particle' level is unchanged)
+// game loads it in place of the retail one; the registry's 'particle' level is unchanged). The item key is no pak22/
+// path: registries() leaves out the level of a failed pak22/ item, and a failure here must not cost the retail one.
 void Importer::particles() {
-    const std::string key = "pak22/particle.pak";
+    const std::string key = "particle-aliases";
     const fs::path src = ps4->pak_dir / "particle.pak";
     if (!isfile(src)) {
         set_item(key, "missing", "A", {{"note", str("no PS4 particle.pak")}});
