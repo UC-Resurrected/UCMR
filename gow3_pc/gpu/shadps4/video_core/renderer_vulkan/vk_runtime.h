@@ -154,6 +154,8 @@ private:
     };
     std::array<AccessMemo, 512> access_memo{};
     u32 access_epoch = 1;
+    /// gow3 12 Dec 2026: the scheduler's record serial at the first access since the last barrier.
+    u64 first_access_serial = 0;
 };
 
 } // namespace Vulkan

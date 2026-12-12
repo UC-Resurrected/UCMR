@@ -818,10 +818,14 @@ public:
     /// So a memory barrier between two such dispatches is held instead (Runtime::FlushBarriersForDispatch)
     /// and recorded before the first command that is not part of a dispatch: everything else
     /// still finds the barrier in front of it, as before.
+    /// Held only when every access the barrier covers was made in this run of dispatches
+    /// (`first_access_serial`: RecordSerial() at the first access since the last barrier): a write
+    /// from an earlier encoder still gets its barrier in front of the dispatch that reads it.
     /// On for MoltenVK only (other drivers need the barrier between the dispatches);
     /// GOW3_HOLD_COMPUTE_BARRIERS=0: off, =1: on for every driver (tests of the command order).
-    [[nodiscard]] bool CanHoldComputeBarrier() const noexcept {
-        return hold_compute_barriers && record_serial == dispatch_serial;
+    [[nodiscard]] bool CanHoldComputeBarrier(u64 first_access_serial) const noexcept {
+        return hold_compute_barriers && record_serial == dispatch_serial &&
+               first_access_serial > run_serial;
     }
 
     /// Holds `barrier` (CanHoldComputeBarrier() was true), merged with one already held.
@@ -843,8 +847,16 @@ public:
     public:
         DispatchCommands(Scheduler& scheduler_, bool dispatch_)
             : scheduler{scheduler_}, dispatch{dispatch_},
-              in_run{scheduler_.record_serial == scheduler_.dispatch_serial} {
+              in_run{scheduler_.record_serial == scheduler_.dispatch_serial},
+              begin_serial{scheduler_.record_serial} {
             scheduler.dispatch_commands = true;
+            if (dispatch && !in_run) {
+                // A new run. It begins with this dispatch's descriptors and push constants when
+                // they were the last thing recorded.
+                scheduler.run_serial = scheduler.record_serial == scheduler.bind_end_serial
+                                           ? scheduler.bind_begin_serial
+                                           : scheduler.record_serial;
+            }
         }
         ~DispatchCommands() {
             scheduler.dispatch_commands = false;
@@ -852,6 +864,10 @@ public:
             // starts one.
             if (dispatch || in_run) {
                 scheduler.dispatch_serial = scheduler.record_serial;
+            }
+            if (!dispatch) {
+                scheduler.bind_begin_serial = begin_serial;
+                scheduler.bind_end_serial = scheduler.record_serial;
             }
         }
         DispatchCommands(const DispatchCommands&) = delete;
@@ -861,6 +877,7 @@ public:
         Scheduler& scheduler;
         bool dispatch;
         bool in_run;
+        u64 begin_serial;
     };
 
     /// gow3: a recording thread exists (Record() may defer commands to it).
@@ -1107,6 +1124,8 @@ private:
     bool has_held_barrier = false;
     bool dispatch_commands = false;
     u64 dispatch_serial = ~0ULL;
+    u64 run_serial = ~0ULL; ///< record_serial before the first command of the current run
+    u64 bind_begin_serial = 0, bind_end_serial = ~0ULL; ///< the last dispatch's descriptor commands
     vk::MemoryBarrier2 held_barrier{};
     /// gow3 20 Oct 2026: the draw scheduler counts its waits for the submit lock (Gow3Stats).
     bool count_lock_waits{false};

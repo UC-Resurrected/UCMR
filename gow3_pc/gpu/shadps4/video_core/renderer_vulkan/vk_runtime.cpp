@@ -927,6 +927,9 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
         insert(Access::Read);
     }
 
+    if (!memory_barrier.srcStageMask) {
+        first_access_serial = scheduler.RecordSerial(); // FlushBarriersForDispatch()
+    }
     memory_barrier.srcStageMask |= src_stage;
     memory_barrier.srcAccessMask |= src_access & WRITE_MASK;
 }
@@ -1012,7 +1015,7 @@ void Runtime::FlushBarriersForDispatch() {
     BeforeImageAccess();
     if (!image_barriers.empty() ||
         memory_barrier.srcStageMask != vk::PipelineStageFlagBits2::eComputeShader ||
-        !scheduler.CanHoldComputeBarrier()) {
+        !scheduler.CanHoldComputeBarrier(first_access_serial)) {
         FlushBarriers();
         return;
     }
