@@ -1008,4 +1008,24 @@ void Runtime::FlushBarriers() {
     ++access_epoch;
 }
 
+void Runtime::FlushBarriersForDispatch() {
+    BeforeImageAccess();
+    if (!image_barriers.empty() ||
+        memory_barrier.srcStageMask != vk::PipelineStageFlagBits2::eComputeShader ||
+        !scheduler.CanHoldComputeBarrier()) {
+        FlushBarriers();
+        return;
+    }
+    if (BarrierStatsEnabled()) {
+        NoteBarrierStat(0);
+    }
+    // Everything recorded later finds this barrier in front of it, except the dispatches that
+    // follow directly: the accesses up to here are settled, as after FlushBarriers().
+    scheduler.HoldComputeBarrier(memory_barrier);
+    memory_barrier.srcStageMask = vk::PipelineStageFlagBits2::eNone;
+    memory_barrier.srcAccessMask = vk::AccessFlagBits2::eNone;
+    barrier_tracker.Clear();
+    ++access_epoch;
+}
+
 } // namespace Vulkan
