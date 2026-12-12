@@ -25,6 +25,12 @@
 // 0x570c29) and where it draws it (image 0x570da9). Both now take the display of the frame's screen, so each view
 // shows its own player's.
 //
+// The game also keeps a camera record per screen for what depends on how far something is from a player's camera
+// (image 0x1ae6a00, 0x90 bytes each: how loud a sound is, among others; a sound takes the nearer of the two). Its
+// frame fills both from the frame's one camera (image 0xfeb710, called at 0x571c4a). In a splitscreen frame the
+// other screen's record is put back to what that screen's last frame wrote, so the two records hold the two players'
+// cameras as on PS3, and neither player's sounds follow the picture's turns.
+//
 // Outside splitscreen nothing changes: screen 0's manager every frame, one full view, the game's own motion blur
 // switch. Found by its bytes.
 #include "u3fix.h"
@@ -72,6 +78,11 @@ constexpr unsigned char kHudUpdateSite[] = {0x4c, 0x8d, 0x25, 0x70, 0x53, 0x29, 
 constexpr unsigned char kHudDrawSite[] = {0x48, 0x8d, 0x3d, 0xf0, 0x51, 0x29, 0x01, 0x31, 0xf6,
                                           0x4c, 0x89, 0xf2, 0xe8, 0x56, 0x6c, 0xc4, 0x00};
 constexpr uint64_t kHudUpdateSiteAt = 0x570c29, kHudDrawSiteAt = 0x570da9, kHud = 0x1805fa0, kHudSize = 0x270;
+// mov [rdi+0x7e3],al (is the layout a splitscreen one); call (fill the camera records); lea rax,[...]
+constexpr unsigned char kRecordSite[] = {0x88, 0x87, 0xe3, 0x07, 0x00, 0x00, 0xe8, 0xc1, 0x9a,
+                                         0xa7, 0x00, 0x48, 0x8d, 0x05, 0x52, 0xd2, 0x47, 0x01};
+constexpr uint64_t kRecordSiteAt = 0x571c44, kRecordCall = 6, kRecordFill = 0xfeb710;
+constexpr uint64_t kRecords = 0x1ae6a00, kRecordSize = 0x90;   // one camera record per screen
 
 unsigned char *g_image = nullptr;
 SplitViewCamera g_camera = nullptr;
@@ -81,6 +92,9 @@ void (*g_sink)(long long, int) = nullptr;
 volatile unsigned char g_object_blur = 1;
 // the heads-up display the frame brings up to date and draws: its address in the game (main thread only)
 uint64_t g_hud = 0;
+SplitViewRecords g_record_fill = nullptr;
+unsigned char g_records[2][kRecordSize];   // each screen's camera record as its last frame wrote it
+bool g_records_kept[2] = {false, false};
 
 // all on the game's main thread
 int g_next = 0;          // the screen of the next splitscreen frame
@@ -107,6 +121,18 @@ unsigned char *manager(const unsigned char *image, int screen) {
 bool split_view_object_blur() { return g_object_blur != 0; }
 
 uint64_t split_view_hud(int screen) { return kHud + (screen == 1 ? kHudSize : 0); }
+
+void split_view_records(unsigned char *image, unsigned char *object, SplitViewRecords fill) {
+    fill(object);   // both records from the frame's camera
+    if (g_built < 0) {
+        g_records_kept[0] = g_records_kept[1] = false;
+        return;
+    }
+    const int other = g_built ^ 1;
+    std::memcpy(g_records[g_built], image + kRecords + kRecordSize * g_built, kRecordSize);
+    g_records_kept[g_built] = true;
+    if (g_records_kept[other]) std::memcpy(image + kRecords + kRecordSize * other, g_records[other], kRecordSize);
+}
 
 void set_split_view_sink(void (*sink)(long long frame, int screen)) { g_sink = sink; }
 
@@ -171,6 +197,9 @@ __attribute__((sysv_abi)) void frame_camera(unsigned char *first, unsigned char 
     split_view_camera(g_image, first, out, g_camera);
 }
 __attribute__((sysv_abi)) void frame_queued(const unsigned char *frame) { split_view_queued(g_image, frame); }
+__attribute__((sysv_abi)) void frame_records(unsigned char *object) {
+    split_view_records(g_image, object, g_record_fill);
+}
 
 }  // namespace
 
@@ -192,6 +221,30 @@ bool hud_stub(unsigned char *image, uint64_t size, uint64_t at, std::initializer
     for (unsigned char b : {0xff, 0x25, 0x00, 0x00, 0x00, 0x00}) stub[n++] = b;
     std::memcpy(stub + n, &back, 8);
     return finish_stub(stub) && jump_to(image, at, kLeaLength, stub);
+}
+
+// each screen's camera record holds its own player's camera; left alone when the game's bytes are not the expected ones
+void install_records(unsigned char *image, uint64_t size) {
+    if (size <= kRecords + 2 * kRecordSize ||
+        find_unique(image, size, kRecordSite, sizeof kRecordSite) != kRecordSiteAt) {
+        bytes_differ("splitscreen: a camera record per screen");
+        return;
+    }
+    unsigned char *stub = stub_page_near(image, size);
+    if (!stub) return;
+    const unsigned char jump[] = {0xff, 0x25, 0, 0, 0, 0};
+    const uint64_t target = reinterpret_cast<uint64_t>(&frame_records);
+    std::memcpy(stub, jump, sizeof jump);
+    std::memcpy(stub + sizeof jump, &target, 8);
+    const int64_t delta = static_cast<int64_t>(reinterpret_cast<uintptr_t>(stub)) -
+                          static_cast<int64_t>(reinterpret_cast<uintptr_t>(image + kRecordSiteAt + kRecordCall + 5));
+    if (!finish_stub(stub) || delta < INT32_MIN || delta > INT32_MAX) return;
+    g_record_fill = reinterpret_cast<SplitViewRecords>(image + kRecordFill);
+    const int32_t rel = static_cast<int32_t>(delta);
+    std::memcpy(image + kRecordSiteAt + kRecordCall + 1, &rel, 4);
+    std::printf("Uncharted 3: splitscreen: each screen's camera record holds its player's camera (%#llx)\n",
+                static_cast<unsigned long long>(kRecordSiteAt + kRecordCall));
+    std::fflush(stdout);
 }
 
 // each view shows its own player's heads-up display; left alone when the game's bytes are not the expected ones
@@ -264,6 +317,7 @@ bool install_split_view(unsigned char *image, uint64_t size) {
                 static_cast<unsigned long long>(kQueueSiteAt), static_cast<unsigned long long>(kBlurSiteAt));
     std::fflush(stdout);
     install_hud(image, size);
+    install_records(image, size);
     return true;
 }
 
