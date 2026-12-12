@@ -451,7 +451,8 @@ static void DumpRaw(const Instance& instance, Scheduler& scheduler, vk::CommandB
 
 // gow3: Uncharted 3 splitscreen (vk_presenter.h, SplitPicture::Emblem): a screen's player's emblem as
 // an image of its own, from edge x edge pixels of red, green, blue, alpha (the colours already
-// multiplied by alpha, so the picture is the emblem on black). General layout once loaded.
+// multiplied by alpha, so the picture is the emblem on black; stored opaque, as the views are, so that the corner
+// is black as well where a window system or a capture reads the frame's alpha). General layout once loaded.
 void Presenter::LoadSplitEmblem(vk::CommandBuffer cmdbuf, SplitPicture::Emblem& emblem, u32 edge,
                                 const std::vector<unsigned char>& rgba) {
     const auto allocator = instance.GetAllocator();
@@ -505,7 +506,9 @@ void Presenter::LoadSplitEmblem(vk::CommandBuffer cmdbuf, SplitPicture::Emblem& 
         vmaDestroyBuffer(allocator, buffer, buffer_memory);
         return;
     }
-    std::memcpy(mapped.pMappedData, rgba.data(), size);
+    auto* const pixels = static_cast<unsigned char*>(mapped.pMappedData);
+    std::memcpy(pixels, rgba.data(), size);
+    for (vk::DeviceSize at = 3; at < size; at += 4) pixels[at] = 0xff;
     vmaFlushAllocation(allocator, buffer_memory, 0, VK_WHOLE_SIZE);
     emblem.image = vk::Image{unsafe_image};
     emblem.edge = edge;
