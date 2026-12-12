@@ -295,19 +295,13 @@ void ArtItem::geometryChange(const QRectF &now, const QRectF &before)
         updatePainted();
 }
 
-// PreserveAspectFit with only the width given: scaled down to the width, never up
+// scaled to the width, up or down, keeping the picture's shape
 void ArtItem::updatePainted()
 {
     qreal pw = 0, ph = 0;
     if (!m_image.isNull()) {
-        const qreal iw = m_image.width(), ih = m_image.height(), scale = width() / iw;
-        if (scale <= 1.0) {
-            pw = width();
-            ph = scale * ih;
-        } else {
-            pw = iw;
-            ph = ih;
-        }
+        pw = width();
+        ph = width() * m_image.height() / m_image.width();
     }
     setImplicitHeight(ph);
     if (pw != m_paintedWidth || ph != m_paintedHeight) {
@@ -505,16 +499,7 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     auto *artHolder = item(m_hero);   // the picture the game cards' glass samples; not drawn (its holder has no height)
     artHolder->setClip(true);
     m_art = new ArtItem(artHolder);
-    connect(m_hero, &QQuickItem::widthChanged, m_art, [this, artHolder] {
-        artHolder->setWidth(m_hero->width());
-        // the picture is never drawn larger than in the window's first size (as wide as the header there): the header
-        // keeps its height, so a wider window would otherwise show a thinner strip of it (Drake's head cut off). Wider
-        // than that, it stays at that size at the right end, under the game cards, and fades out to the left.
-        const qreal shown = std::min<qreal>(m_hero->width(), theme::windowWidth - theme::sidebarWidth);
-        m_art->setX(m_hero->width() - shown);
-        m_art->setWidth(shown);
-        m_art->setY(-shown * 0.0113);   // the same crop as the old Tk window (about 2 % into the picture)
-    });
+    connect(m_hero, &QQuickItem::widthChanged, artHolder, [this, artHolder] { artHolder->setWidth(m_hero->width()); });
     // what is drawn: the picture, erased along a smooth vertical gradient (solid at the top, fully transparent at the
     // bottom), so it melts into the blurred background behind the window with no edge
     m_picture = new PaintedItem(m_hero, [this](QPainter *p, qreal w, qreal h) {
@@ -522,15 +507,8 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
             return;
         // as the window's Canvas drew it: scaled to whole pixels (nearest pixel), placed at a whole pixel
         const QImage scaled = m_art->image().scaled(int(m_art->width()), int(m_art->paintedHeight()));
-        const qreal left = int(m_art->x());
-        p->drawImage(int(left), int(m_art->y()), scaled);
+        p->drawImage(int(m_art->x()), int(m_art->y()), scaled);
         p->setCompositionMode(QPainter::CompositionMode_DestinationOut);
-        if (left > 0) {   // a picture narrower than the header: its left edge melts into the background, no edge
-            QLinearGradient side(left, 0, left + 240, 0);
-            side.setColorAt(0.0, QColor(0, 0, 0, 255));
-            side.setColorAt(1.0, QColor(0, 0, 0, 0));
-            p->fillRect(QRectF(-2, -2, left + 242, h + 4), side);
-        }
         // full transparency before the very bottom, so no single pixel row survives as a thin line
         QLinearGradient fade(0, h * 0.40, 0, h * 0.94);
         fade.setColorAt(0.0, QColor(0, 0, 0, 0));
@@ -669,7 +647,23 @@ void LauncherWindow::layout()
     const bool maximized = visibility() == QWindow::Maximized || visibility() == QWindow::FullScreen;
     for (QQuickItem *g : m_grips) g->setVisible(!maximized);
     if (m_maxIcon) m_maxIcon->update();
+    placeArt();
     updateFooter();
+}
+
+// The header's picture lies exactly where the frosted background has it (FrostedImage: the whole window covered,
+// centred across, the top kept), so the sharp top part and the blurred rest are one picture at one size, as the
+// cover art itself is; only the window's size picks how much of it shows.
+void LauncherWindow::placeArt()
+{
+    const QImage &picture = m_art->image();
+    const qreal w = contentItem()->width(), h = contentItem()->height();
+    if (picture.isNull() || w <= 0 || h <= 0)
+        return;
+    const qreal scale = std::max(w / picture.width(), h / picture.height());
+    const qreal shown = picture.width() * scale;
+    m_art->setWidth(shown);
+    m_art->setPosition(QPointF((w - shown) / 2 - m_hero->x(), -m_hero->y()));
 }
 
 void LauncherWindow::chrome()
@@ -681,6 +675,7 @@ void LauncherWindow::chrome()
     const QUrl hero = QUrl(m_backend->fileUrl(c.value("hero").toString()));
     m_background->setSource(hero);
     m_art->setSource(hero);
+    placeArt();
     // the game cards (with their blur) and the side bar are made again only when they changed, not for every new
     // model (a status line somewhere changes several times a second)
     if (const QVariantList games = c.value("games").toList(); games != m_games || m_cards->childItems().isEmpty()) {
