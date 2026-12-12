@@ -106,6 +106,9 @@ void cameras() {
     put32(kLayout, 1);
     u3fix::split_view_camera(image(), first, out, fake_camera);
     assert(g_camera_of == first && g_slot_seen == 0xa2 && u3fix::split_view_object_blur());
+    // each screen has its own heads-up display; one full view uses screen 0's
+    assert(u3fix::split_view_hud(-1) == 0x1805fa0 && u3fix::split_view_hud(0) == 0x1805fa0 &&
+           u3fix::split_view_hud(1) == 0x1806210);
 }
 
 void frame_numbers() {

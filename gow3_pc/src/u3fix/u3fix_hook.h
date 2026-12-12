@@ -227,6 +227,8 @@ using SplitViewCamera = void(__attribute__((sysv_abi)) *)(unsigned char *manager
 void split_view_camera(unsigned char *image, unsigned char *first, unsigned char *out, SplitViewCamera camera);
 // what the render job reads as the game's object motion blur switch: off in a splitscreen frame
 bool split_view_object_blur();
+// where the heads-up display of a screen is in the image; the frame uses its screen's (-1, one full view: screen 0's)
+uint64_t split_view_hud(int screen);
 // the game's frame number that picks this entry (0 .. 31) of its ring of frame settings: the one nearest the counter
 long long split_view_frame_number(long long counter, unsigned entry);
 // the main thread queued the render job of this frame (its ring entry): the sink learns the frame's number and screen
