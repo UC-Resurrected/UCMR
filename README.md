@@ -59,9 +59,9 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 
 ## Multiplayer (beta)
 
-**Status:** Around 90% ported for both U2 and U3: competitive, co-op and LAN party modes are restored. Our [**progress**](/docs/DEVELOPMENT_PLAN.md) page has the long-term plan: crossplay by introducing MacOS support, and also PS3, PS4 and PS5 (research being made about how to approach this the best way possible, while keeping it legal). Join our [**Discord server**](https://discord.com/invite/T545xWcpSw) to play with the community or report any issues!
+**Status:** Around 90% ported for both U2 and U3: competitive, co-op and LAN party modes are restored. Our [**progress**](/docs/DEVELOPMENT_PLAN.md) page has the long-term plan: crossplay by introducing All PCs (Windows, Linux, macOS), PS3, PS4 and PS5 together. Join our [**Discord server**](https://discord.com/invite/T545xWcpSw) to play with the community, report any issues/feature requests or just provide feedback!
 
-**Install:** Open the **MULTIPLAYER** tab. Its first step is Update **1.02** (the campaigns play without it). Then press **IMPORT** and follow the progress log: it takes about 12 minutes depending on the drive (SSD or HDD) and resumes if the launcher is closed. Map and character conversions are still being completed; failed steps appear in the log. The import needs your own copies of:
+**Install:** Open the **MULTIPLAYER** tab. Its first step is Update **1.02** (the campaigns play without it). Follow the remaining steps press **IMPORT** and follow the progress log: it takes about 5 minutes depending on the drive (SSD or HDD) and resumes if the launcher is closed. Map and character conversions are still being completed; failed steps appear in the log. The import needs your own copies of:
 
 - **PS4 Collection** **1.02**, **PS3 Uncharted 3** update **1.19** and **PS3 Uncharted 2** update **1.09** (BASE) or **1.10** (GOTY), each from any region.
 - **PS3 data:** The game folder and RPCS3's `dev_hdd0/game` folder with those updates, the game data install and DLC map packs.
