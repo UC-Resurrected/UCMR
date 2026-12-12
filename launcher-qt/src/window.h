@@ -99,7 +99,7 @@ private:
     // the side bar (the tabs, one under the other; LAUNCHER at the bottom) and the window's own title buttons
     QQuickRectangle *m_sidebar;
     QQuickColumn *m_navColumn, *m_navBottom;
-    QQuickText *m_heroSub, *m_heroTitle, *m_setupNote;
+    QQuickText *m_heroVersions, *m_heroSub, *m_heroTitle, *m_setupNote;
     QQuickRow *m_titleButtons;
     PaintedItem *m_maxIcon = nullptr;
     bool m_systemCorners = false;   // Windows 11 rounds the corners itself

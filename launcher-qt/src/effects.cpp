@@ -399,6 +399,7 @@ void GlassBlur::watch()
     if (m_backdrop) {
         m_watch << connect(m_backdrop, &QQuickItem::widthChanged, this, &GlassBlur::rebuild);
         m_watch << connect(m_backdrop, &QQuickItem::heightChanged, this, &GlassBlur::rebuild);
+        m_watch << connect(m_backdrop, &QQuickItem::xChanged, this, &GlassBlur::rebuild);
         m_watch << connect(m_backdrop, &QQuickItem::yChanged, this, &GlassBlur::rebuild);
         m_watch << connect(m_backdrop, SIGNAL(paintedGeometryChanged()), this, SLOT(rebuild()));
         m_watch << connect(m_backdrop, SIGNAL(sourceChanged(QUrl)), this, SLOT(rebuild()));
@@ -426,8 +427,9 @@ void GlassBlur::rebuild()
         if (!m_picture.isNull() && pw > 0 && ph > 0) {
             // where the glass lies on the backdrop's picture. The backdrop's own position counts too: the glass has
             // always shown the picture as if the backdrop sat at its parent's origin (the Hero's art is moved up by
-            // about 1 %; the cards showed the part 1 % lower), and that is kept.
-            const QPointF at = mapToItem(m_backdrop, QPointF(margin, margin)) + m_backdrop->position() -
+            // about 1 %; the cards showed the part 1 % lower), and that is kept. Across, the backdrop's own place counts
+            // once (mapToItem): the header's picture sits at the right end of a wide header.
+            const QPointF at = mapToItem(m_backdrop, QPointF(margin, margin)) + QPointF(0, m_backdrop->y()) -
                                QPointF((m_backdrop->width() - pw) / 2, (m_backdrop->height() - ph) / 2);
             const double k = m_picture.width() / pw;   // picture pixels per backdrop pixel
             const QRectF area(at.x() * k, at.y() * k, glass.width() * k, glass.height() * k);
