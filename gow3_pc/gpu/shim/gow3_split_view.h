@@ -14,6 +14,9 @@ extern "C" void gow3gpu_split_view(long long frame, int screen);   // screen 0 o
 namespace Gow3SplitView {
 // the screen of the frame with this number (-1: one full view, or a frame nobody named)
 int Of(long long frame);
+// whether the game draws the two screens on alternate frames now (the frame named last has a screen). The frame
+// before a frame is then the other player's view: nothing that blends frames may run (the temporal upscaler).
+bool Active();
 // the size of one screen's part of a width x height window: half of each, so a 16:9 view keeps its shape. Screen 0's
 // part is at the top left, screen 1's at the bottom right.
 constexpr std::pair<int, int> PartSize(int width, int height) {

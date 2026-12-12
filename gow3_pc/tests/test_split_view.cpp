@@ -140,9 +140,12 @@ void frame_numbers() {
 
 void flips() {
     assert(Gow3SplitView::Of(0) == -1 && Gow3SplitView::Of(77) == -1);   // nobody named them
+    assert(!Gow3SplitView::Active());
     gow3gpu_split_view(100, 0);
     gow3gpu_split_view(101, 1);
+    assert(Gow3SplitView::Active());   // the two screens take turns
     gow3gpu_split_view(102, -1);
+    assert(!Gow3SplitView::Active());  // one full view again
     assert(Gow3SplitView::Of(100) == 0 && Gow3SplitView::Of(101) == 1 && Gow3SplitView::Of(102) == -1);
     assert(Gow3SplitView::Of(100 + 32) == -1 && Gow3SplitView::Of(100 - 32) == -1);   // another frame, same place
     gow3gpu_split_view(133, 0);
