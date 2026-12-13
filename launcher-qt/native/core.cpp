@@ -2539,7 +2539,7 @@ void u3_server_list() {
         const std::string folder = join(u3_data(), "servers");
         const Value a = read_json(join(folder, "active.json"));
         if (text(a, "id") == id && text(a, "state") == "active")
-            from = read_file(join(join(join(join(join(join(folder, id), "data2"), "BCES01670DATA2"), "USRDIR"), "net18.bin")));
+            from = read_file(join(join(join(join(join(folder, id), "data2"), "BCES01670DATA2"), "USRDIR"), "net18.bin"));
     }
     if (from.empty()) {
         std::error_code gone;
