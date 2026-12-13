@@ -9,7 +9,6 @@
 #include <QGuiApplication>
 #include <QImageReader>
 #include <QKeyEvent>
-#include <QLinearGradient>
 #include <QPainter>
 #include <QScreen>
 #include <QSettings>
@@ -492,7 +491,7 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     fill(m_layout, root);
     m_layout->setFocus(true);
 
-    // header art carrying the title and one card per game: the picture fades out into the frosted background
+    // header carrying the title and one card per game, on the frosted background (no sharp picture or gradient over it)
     m_hero = item(m_layout);
     m_hero->setClip(true);
     m_hero->setProperty("navZone", 1);
@@ -500,47 +499,6 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
     artHolder->setClip(true);
     m_art = new ArtItem(artHolder);
     connect(m_hero, &QQuickItem::widthChanged, artHolder, [this, artHolder] { artHolder->setWidth(m_hero->width()); });
-    // what is drawn: the picture, erased along a smooth vertical gradient (solid at the top, fully transparent at the
-    // bottom), so it melts into the blurred background behind the window with no edge
-    m_picture = new PaintedItem(m_hero, [this](QPainter *p, qreal w, qreal h) {
-        if (m_art->image().isNull() || m_art->paintedHeight() <= 0)
-            return;
-        // as the window's Canvas drew it: scaled to whole pixels (nearest pixel), placed at a whole pixel
-        const QImage scaled = m_art->image().scaled(int(m_art->width()), int(m_art->paintedHeight()));
-        p->drawImage(int(m_art->x()), int(m_art->y()), scaled);
-        p->setCompositionMode(QPainter::CompositionMode_DestinationOut);
-        // full transparency before the very bottom, so no single pixel row survives as a thin line
-        QLinearGradient fade(0, h * 0.40, 0, h * 0.94);
-        fade.setColorAt(0.0, QColor(0, 0, 0, 0));
-        fade.setColorAt(0.55, QColor(0, 0, 0, 153));
-        fade.setColorAt(1.0, QColor(0, 0, 0, 255));
-        p->fillRect(QRectF(-2, -2, w + 4, h + 4), fade);
-    });
-    fill(m_picture, m_hero);
-    // a dark veil over the picture where text and buttons sit (the left with the game title, the top right with the
-    // title buttons), so they stay readable on a bright cover
-    auto *veil = new PaintedItem(m_hero, [](QPainter *p, qreal w, qreal h) {
-        QLinearGradient left(0, 0, w * 0.55, 0);
-        left.setColorAt(0.0, QColor(0, 0, 0, 170));
-        left.setColorAt(0.6, QColor(0, 0, 0, 90));
-        left.setColorAt(1.0, QColor(0, 0, 0, 0));
-        p->fillRect(QRectF(0, 0, w, h), left);
-        QRadialGradient corner(QPointF(w, 0), 260);
-        corner.setColorAt(0.0, QColor(0, 0, 0, 150));
-        corner.setColorAt(1.0, QColor(0, 0, 0, 0));
-        p->fillRect(QRectF(0, 0, w, h), corner);
-        // faded out toward the bottom, as the picture itself is: no edge where the header ends
-        p->setCompositionMode(QPainter::CompositionMode_DestinationIn);
-        QLinearGradient down(0, 0, 0, h);
-        down.setColorAt(0.0, QColor(0, 0, 0, 255));
-        down.setColorAt(0.45, QColor(0, 0, 0, 255));
-        down.setColorAt(0.92, QColor(0, 0, 0, 0));
-        p->fillRect(QRectF(0, 0, w, h), down);
-    });
-    fill(veil, m_hero);
-    connect(m_art, &ArtItem::paintedGeometryChanged, m_picture, [this] { m_picture->update(); });
-    connect(m_art, &QQuickItem::xChanged, m_picture, [this] { m_picture->update(); });
-    connect(m_art, &ArtItem::sourceChanged, m_picture, [this] { m_picture->update(); });
     // the empty part of the header moves the window (it has no system title bar); a double click maximizes it
     auto *drag = new WindowDragArea(m_hero);
     fill(drag, m_hero);

@@ -96,7 +96,6 @@ private:
     FrostedImage *m_background;
     QQuickItem *m_layout, *m_hero, *m_cards;
     ArtItem *m_art;
-    PaintedItem *m_picture;
     // the side bar (the tabs, one under the other; LAUNCHER at the bottom) and the window's own title buttons
     QQuickRectangle *m_sidebar;
     QQuickColumn *m_navColumn, *m_navBottom;
