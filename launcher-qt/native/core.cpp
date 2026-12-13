@@ -2543,12 +2543,12 @@ void u3_server_list() {
     }
     if (from.empty()) {
         std::error_code gone;
-        fs::remove(port::path_utf8(to), gone);
+        std::filesystem::remove(port::path_utf8(to), gone);
         return;
     }
     if (read_file(to) == from) return;
     std::error_code made;
-    fs::create_directories(port::path_utf8(join(g.user_dir, "data")), made);
+    std::filesystem::create_directories(port::path_utf8(join(g.user_dir, "data")), made);
     write_text_file(to, from);
 }
 
