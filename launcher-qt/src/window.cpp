@@ -470,22 +470,20 @@ LauncherWindow::LauncherWindow(Backend *backend, Navigator *navigator) : m_backe
         setMinimumSize(QSize(1180, 640));
     const int available = screen() ? screen()->availableVirtualGeometry().height() : 980;
     resize(theme::windowWidth, std::min(940, available - 40));
-    const QColor backgroundTint("#9a0b0b0d");   // over the frosted picture
+    const QColor backgroundTint(Qt::transparent);   // over the frosted picture: none, as bright at the bottom as at the top
     QQuickItem *root = contentItem();
 #ifndef _WIN32
     ownCorners(this, &m_cornerRadius);   // the window is transparent now: its colour is drawn here, under everything
     fill(rect(root, theme::bg), root);
 #endif
 
-    // Frosted background: the cover art across the whole window (cropped, top-aligned), blurred and darkened, so text on
-    // it stays readable (FrostedImage: effects.cpp). The page's rounded edges draw it again (PageView).
+    // Frosted background: the cover art across the whole window (cropped, top-aligned), blurred, at one brightness from
+    // top to bottom (FrostedImage: effects.cpp). The page's rounded edges draw it again (PageView).
     m_background = new FrostedImage(root);
     fill(m_background, root);
     m_background->setBlurMax(64);
     m_background->setBlur(0.85);
     m_background->setSaturation(-0.2);
-    auto *tint = rect(root, backgroundTint);
-    fill(tint, root);
 
     m_layout = new KeyItem(root);
     fill(m_layout, root);
