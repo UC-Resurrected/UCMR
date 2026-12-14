@@ -89,12 +89,13 @@ bool DepthFeedbackGeneral() {
     }();
     return enabled;
 }
-// gow3 test switch (GOW3_DEPTH_READ_SHARED=1): a depth image that a draw samples through a
-// depth-aspect view while it is the same draw's depth/stencil attachment with depth writes off and
-// the stencil test on stays in DepthReadOnlyStencilAttachmentOptimal for both uses, with one
-// access mask. Vulkan allows sampling the depth aspect in that layout; only the stencil aspect is
-// written. Consecutive such draws (Uncharted 3's deferred lights) then need no barrier between
-// them, so they stay in one render pass, and the descriptor names the layout the image is in.
+// gow3 (GOW3_DEPTH_READ_SHARED, see RenderPassMergeEnabled): a depth image that a draw samples
+// through a depth-aspect view while it is the same draw's depth/stencil attachment with depth
+// writes off and the stencil test on stays in DepthReadOnlyStencilAttachmentOptimal for both
+// uses, with one access mask. Vulkan allows sampling the depth aspect in that layout; only the
+// stencil aspect is written. Consecutive such draws (Uncharted 3's deferred lights) then need no
+// barrier between them, so they stay in one render pass, and the descriptor names the layout the
+// image is in.
 constexpr vk::PipelineStageFlags2 DepthReadSharedStages =
     vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests |
     vk::PipelineStageFlagBits2::eAllGraphics;
@@ -102,10 +103,7 @@ constexpr vk::AccessFlags2 DepthReadSharedAccess = vk::AccessFlagBits2::eShaderR
                                                    vk::AccessFlagBits2::eDepthStencilAttachmentRead |
                                                    vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
 bool DepthReadShared() {
-    static const bool enabled = [] {
-        const char* env = std::getenv("GOW3_DEPTH_READ_SHARED");
-        return env && env[0] == '1';
-    }();
+    static const bool enabled = RenderPassMergeEnabled("GOW3_DEPTH_READ_SHARED");
     return enabled;
 }
 // gow3 21 Oct 2026 (GOW3_CPU_TRIMS=1, low-end CPUs): small savings on the GPU command thread's
@@ -7516,7 +7514,7 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
 }
 
 bool Rasterizer::TryColorlessJoin(const GraphicsPipeline*& pipeline, RenderState& state) {
-    // gow3 test switch (GOW3_COLORLESS_JOIN=1): a draw that writes no colour (Uncharted's
+    // gow3 (GOW3_COLORLESS_JOIN): a draw that writes no colour (Uncharted's
     // deferred lights mark their volume in stencil first, with no colour target bound) joins
     // the render pass the draw before it opened on the same depth/stencil view, instead of
     // ending it and opening another: on a tile-based GPU each pass loads and stores all its

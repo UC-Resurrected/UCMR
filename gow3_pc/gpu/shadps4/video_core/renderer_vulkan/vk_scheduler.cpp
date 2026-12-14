@@ -29,6 +29,7 @@
 #include "common/thread.h"
 #include "imgui/renderer/texture_manager.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_render_pass_merges.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "gow3_threads.h"
 
@@ -147,15 +148,13 @@ static vk::PipelineStageFlags2 SharedAttachmentStages(const RenderState& a, cons
     return stages;
 }
 
-// gow3 14 Dec 2026 (test switch, GOW3_KEEP_CLEARED_PASS=1): a pass that began with a clear,
-// followed by the same attachments without the clear. Ending it there and beginning again stores
-// every attachment and loads it straight back (on a tile-based GPU, two full copies of each).
+// gow3 14 Dec 2026 (GOW3_KEEP_CLEARED_PASS, see RenderPassMergeEnabled): a pass that began with a
+// clear, followed by the same attachments without the clear. Ending it there and beginning again
+// stores every attachment and loads it straight back (on a tile-based GPU, two full copies of
+// each).
 // The open pass already holds the cleared contents the next draws expect, so it continues.
 static bool KeepClearedPass() {
-    static const bool on = [] {
-        const char* env = std::getenv("GOW3_KEEP_CLEARED_PASS");
-        return env && env[0] == '1';
-    }();
+    static const bool on = RenderPassMergeEnabled("GOW3_KEEP_CLEARED_PASS");
     return on;
 }
 
