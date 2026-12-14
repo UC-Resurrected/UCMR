@@ -13,6 +13,7 @@
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace ps3 {
 
@@ -54,8 +55,11 @@ bool decrypt_self(const std::string &self, const Keys &keys, const Key16 *licenc
 
 // Installs a PS3 game package into games/<title id>, with USRDIR/EBOOT.elf decrypted beside its EBOOT.BIN. A package is
 // installed only with its RAP: a file named <the package's content id>.rap whose licence key decrypts the package's
-// own USRDIR/EBOOT.BIN. Nothing is written when that check fails. title_id: the folder it went into.
+// own USRDIR/EBOOT.BIN. The one exception is a free (licence-free) update whose decrypted EBOOT is one of the builds in
+// free_updates (ELF sizes): it needs no RAP, and rap is not used. Nothing is written when these checks fail.
+// title_id: the folder it went into; update: it was such an update.
 bool install_pkg(const std::filesystem::path &pkg, const std::filesystem::path &rap, const std::filesystem::path &games,
-                 const Keys &keys, std::string &title_id, std::string &error);
+                 const Keys &keys, const std::vector<uint64_t> &free_updates, std::string &title_id, bool &update,
+                 std::string &error);
 
 }  // namespace ps3

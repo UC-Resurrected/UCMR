@@ -536,7 +536,8 @@ bool title_id_ok(const std::string &id) {
 }  // namespace
 
 bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games, const Keys &keys,
-                 std::string &title_id, std::string &error) {
+                 const std::vector<uint64_t> &free_updates, std::string &title_id, bool &update, std::string &error) {
+    update = false;
     Package p;
     if (!p.open(pkg, keys, error)) return false;
     const std::string &cid = p.content_id();
@@ -573,17 +574,8 @@ bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games
         entries.push_back(e);
     }
 
-    // the licence first: the RAP named after this package's content id must unlock its own EBOOT.BIN
-    const std::string rap_name = utf8(rap.filename()), rap_stem = utf8(rap.stem());
-    std::string rap_ext = utf8(rap.extension());
-    std::transform(rap_ext.begin(), rap_ext.end(), rap_ext.begin(), [](char c) { return char(std::tolower((unsigned char)c)); });
-    if (rap.empty() || rap_ext != ".rap" || rap_stem != cid) {
-        error = "A PS3 package is installed only with its licence: choose " + cid + ".rap" +
-                (rap.empty() ? std::string() : " (the chosen file is " + rap_name + ")");
-        return false;
-    }
-    Key16 licence;
-    if (!rap_licence(rap, keys, licence, error)) return false;
+    // the licence first: the package's own USRDIR/EBOOT.BIN must be unlocked by the RAP named after its content id, or
+    // be a free update of one of the builds in free_updates
     const auto eboot = std::find_if(entries.begin(), entries.end(), [](const Entry &e) {
         return !e.folder && e.name == "USRDIR/EBOOT.BIN";
     });
@@ -593,11 +585,33 @@ bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games
         return false;
     }
     SelfInfo info;
-    if (!self_info(self, info) || !info.npdrm || info.content_id != cid || (info.licence != 1 && info.licence != 2)) {
-        error = "This PS3 package's EBOOT.BIN is not licensed by a RAP for " + cid + ".";
-        return false;
+    const bool known = self_info(self, info) && info.npdrm && info.content_id == cid;
+    if (known && info.licence == 3) {   // free: only the update builds the import uses
+        if (!decrypt_self(self, keys, nullptr, elf, error)) return false;
+        if (std::find(free_updates.begin(), free_updates.end(), uint64_t(elf.size())) == free_updates.end()) {
+            error = "Only the game's own update packages (Uncharted 3 1.19, Uncharted 2 1.09 or 1.10) are installed "
+                    "without a RAP licence, and this package is not one of them.";
+            return false;
+        }
+        update = true;
+    } else {
+        const std::string rap_name = utf8(rap.filename()), rap_stem = utf8(rap.stem());
+        std::string rap_ext = utf8(rap.extension());
+        std::transform(rap_ext.begin(), rap_ext.end(), rap_ext.begin(),
+                       [](char c) { return char(std::tolower((unsigned char)c)); });
+        if (rap.empty() || rap_ext != ".rap" || rap_stem != cid) {
+            error = "A PS3 package is installed only with its licence: choose " + cid + ".rap" +
+                    (rap.empty() ? std::string() : " (the chosen file is " + rap_name + ")");
+            return false;
+        }
+        Key16 licence;
+        if (!rap_licence(rap, keys, licence, error)) return false;
+        if (!known || (info.licence != 1 && info.licence != 2)) {
+            error = "This PS3 package's EBOOT.BIN is not licensed by a RAP for " + cid + ".";
+            return false;
+        }
+        if (!decrypt_self(self, keys, &licence, elf, error)) return false;
     }
-    if (!decrypt_self(self, keys, &licence, elf, error)) return false;
 
     // then the files, into games/<title id>
     const fs::path root = games / title_id;

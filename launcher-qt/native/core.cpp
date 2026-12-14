@@ -3192,8 +3192,9 @@ std::string u2_elf_path(const std::string &chosen, const std::string &ps3) {
 
 // Step 1's other way (pages.cpp pkg_rows): the chosen PS3 package (<prefix>ps3_pkg) installed with its RAP
 // (<prefix>ps3_rap) into <data>/ps3/game, in the background (ps3::install_pkg: nothing is written unless the RAP unlocks
-// the package's own EBOOT). Then the import uses it: Uncharted 3 gets that folder in its list, Uncharted 2 the installed
-// title folder as its game folder. prefix: "u3mp_" or "u2mp_".
+// the package's own EBOOT). The game's own update packages (U3 1.19, U2 1.09 / 1.10: free, no licence) need no RAP,
+// as in RPCS3. Then the import uses it: Uncharted 3 gets that folder in its list, Uncharted 2 the installed game's
+// title folder as its game folder; an update's decrypted EBOOT becomes the chosen one. prefix: "u3mp_" or "u2mp_".
 void ps3_install(const std::string &prefix) {
     static std::atomic<bool> busy{false};
     if (busy) {
@@ -3205,11 +3206,6 @@ void ps3_install(const std::string &prefix) {
         tell("info", "Choose the PS3 package (.pkg) first.");
         return;
     }
-    if (rap.empty()) {
-        tell("info", "A PS3 package is installed only with its licence: choose its RAP file too. Without one, choose "
-                     "your folders as before.");
-        return;
-    }
     ps3::Keys keys;
     std::string error;
     if (!ps3_keys(keys, error)) {
@@ -3218,29 +3214,34 @@ void ps3_install(const std::string &prefix) {
     }
     busy = true;
     const std::string games = join(ps3_dir(), "game");
-    auto result = std::make_shared<std::pair<std::string, std::string>>();   // the title id, the error
+    const bool u3 = prefix == "u3mp_";
+    const std::vector<uint64_t> updates = u3 ? std::vector<uint64_t>{known_builds::U3_PS3_119_ELF}
+                                             : std::vector<uint64_t>{known_builds::U2_PS3_109_ELF, known_builds::U2_PS3_110_ELF};
+    struct Result { std::string title, error; bool update = false; };
+    auto result = std::make_shared<Result>();
     tell("info", "Installing the PS3 package into " + games + ". This takes a few minutes; you are told when it is done.");
     background(
         [=] {
-            if (!ps3::install_pkg(port::path_utf8(pkg), port::path_utf8(rap), port::path_utf8(games), keys, result->first,
-                                  result->second) && result->second.empty())
-                result->second = "unknown error";
+            if (!ps3::install_pkg(port::path_utf8(pkg), port::path_utf8(rap), port::path_utf8(games), keys, updates,
+                                  result->title, result->update, result->error) && result->error.empty())
+                result->error = "unknown error";
         },
         [=] {
             busy = false;
-            if (!result->second.empty()) {
-                tell("warning", "The PS3 package was not installed: " + result->second);
+            if (!result->error.empty()) {
+                tell("warning", "The PS3 package was not installed: " + result->error);
                 return;
             }
-            const std::string title = join(games, result->first);
-            if (prefix == "u3mp_") {
+            const std::string title = join(games, result->title);
+            if (result->update) change_config(prefix + "ps3_elf", Value::text(join(join(title, "USRDIR"), "EBOOT.elf")));
+            if (u3) {
                 const Value *old = g.config.get("u3mp_ps3_u3");
                 Value list = old && old->kind == Value::Array ? *old : array();
                 bool there = false;
                 for (auto &f : list.items) there = there || text(&f) == games;
                 if (!there) list.items.push_back(Value::text(games));
                 change_config("u3mp_ps3_u3", list);
-            } else change_config("u2mp_ps3", Value::text(title));
+            } else if (!result->update) change_config("u2mp_ps3", Value::text(title));   // an update keeps the game folder
             tell("info", "Installed into " + title + ", with its EBOOT decrypted. The import now uses it.");
         });
 }

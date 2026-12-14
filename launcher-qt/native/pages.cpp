@@ -3353,13 +3353,15 @@ Value mp_layout(const State &state, const std::string &p, const std::string &gam
 }
 
 // Step 1's other way: a PS3 package (.pkg) with its RAP licence, installed by the launcher (core.cpp ps3_install) with
-// the player's PS3 key file. A package is installed only with its RAP; without one the folders above stay the way.
-// prefix: "u3mp_" or "u2mp_" (config <prefix>ps3_pkg and <prefix>ps3_rap).
+// the player's PS3 key file. A package is installed only with its RAP, except the game's own update (no licence);
+// without a RAP the folders above stay the way. prefix: "u3mp_" or "u2mp_" (config <prefix>ps3_pkg and <prefix>ps3_rap).
 void pkg_rows(const State &state, const std::string &p, const std::string &prefix, std::vector<Value> &setup) {
     setup.push_back(row(p + "row:pkg", "Or install a PS3 package with its licence",
                         "A package (.pkg) of your own copy, installed together with its RAP licence file (named after "
-                        "the package's content id, e.g. UP9000-NPUA80698_00-UNCHARTED2PCKG01.rap). Needs your PS3 key "
-                        "file. The launcher installs it and decrypts its EBOOT. Without a RAP, use your folders as above.",
+                        "the package's content id, e.g. UP9000-NPUA80698_00-UNCHARTED2PCKG01.rap). The game's update " +
+                            std::string(prefix == "u3mp_" ? "1.19" : "1.09 or 1.10") +
+                            " needs no RAP. Needs your PS3 key file. The launcher installs it and decrypts its EBOOT. "
+                            "Without a RAP, use your folders as above.",
                         buttons_box(p, "pkg", {{"choose", "Choose PKG"}, {"rap", "Choose RAP"}, {"install", "Install"}})));
     const std::string pkg = config_set(state, prefix + "ps3_pkg"), rap = config_set(state, prefix + "ps3_rap");
     setup.push_back(label(p + "line:pkg", (pkg.empty() ? std::string("No package chosen.") : pkg) + "\n" +
