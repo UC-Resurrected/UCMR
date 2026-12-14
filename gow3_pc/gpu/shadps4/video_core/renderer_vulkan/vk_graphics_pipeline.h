@@ -24,6 +24,17 @@ namespace Vulkan {
 static constexpr u32 MaxShaderStages = static_cast<u32>(Shader::SwStage::NumLogicalStages);
 static constexpr u32 MaxVertexBufferCount = 32;
 
+/// gow3 test switch (GOW3_COLORLESS_JOIN=1): a draw that writes no colour joins the open render pass
+/// of the draw before it, with a pipeline variant that has that pass's colour formats and write
+/// mask 0 (Rasterizer::DrawRecord, PipelineCache::ColorJoinVariant).
+inline bool ColorlessJoinEnabled() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_COLORLESS_JOIN");
+        return env && env[0] == '1';
+    }();
+    return on;
+}
+
 class Instance;
 class Scheduler;
 class DescriptorHeap;
@@ -133,6 +144,11 @@ public:
 
 private:
     void BuildDescSetLayout(bool preloading);
+
+public:
+    /// gow3 (GOW3_COLORLESS_JOIN): what a variant with other colour formats is built from.
+    std::array<Shader::RuntimeInfo, MaxShaderStages> join_runtime_infos{};
+    std::array<vk::ShaderModule, MaxShaderStages> join_modules{};
 
 private:
     GraphicsPipelineKey key;
