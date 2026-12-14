@@ -1301,7 +1301,17 @@ const GraphicsPipeline* PipelineCache::ColorJoinVariant(const GraphicsPipeline& 
                 build->user_data[i].assign(stages[i]->user_data.begin(), stages[i]->user_data.end());
                 build->infos[i]->user_data = build->user_data[i];
                 s.infos[i] = build->infos[i].get();
-                build->fetch[i].Capture(*build->infos[i]);
+                // Not Capture(): it parses the fetch shader from guest memory, which this record
+                // thread can reach after the game has freed it (seen at the lobby -> match load).
+                // The base pipeline's parsed copy is the code this draw is bound with.
+                auto& snapshot = build->fetch[i];
+                snapshot.info = build->infos[i].get();
+                if (i == u32(SwStage::Vertex) && base.GetFetchShader()) {
+                    snapshot.fetch.emplace(*base.GetFetchShader());
+                    for (const auto& attribute : snapshot.fetch->attributes) {
+                        snapshot.buffers.push_back(attribute.GetSharp(*snapshot.info));
+                    }
+                }
             }
         }
         const bool queued = build->job.Start(*compiler, [this, build] {
