@@ -7267,6 +7267,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             }
 
             vk::ImageView view = *image_view.image_view;
+            // The layout the Transit above left the image in (GOW3_DEPTH_READ_SHARED relies on it).
             vk::ImageLayout layout = image.backing->state.layout;
             if (upscaler->Enabled()) {
                 // gow3: the display pass reads the upscaled frame (scaled presets).
@@ -7543,6 +7544,9 @@ bool Rasterizer::TryColorlessJoin(const GraphicsPipeline*& pipeline, RenderState
             if (!scheduler.IsRenderingWith(join_state)) {
                 ++counts[2];
             } else if (!state.depth_stencil_attachment.image_view ||
+                       // Its own clear would be lost (the joined state clears nothing).
+                       state.depth_stencil_attachment.depth_clear ||
+                       state.depth_stencil_attachment.stencil_clear ||
                        std::memcmp(&state.depth_stencil_attachment,
                                    &join_state.depth_stencil_attachment,
                                    sizeof(RenderAttachment)) != 0 ||
@@ -7570,12 +7574,13 @@ bool Rasterizer::TryColorlessJoin(const GraphicsPipeline*& pipeline, RenderState
             report = now;
             std::printf("Colorless join (5 s): %llu colourless draws with a pass open before, "
                         "%llu joined; not joined: pass closed %llu, other depth/area/samples "
-                        "%llu, samples a target %llu, no variant %llu; variants %u (%.1f ms)\n",
+                        "%llu, samples a target %llu, no variant yet %llu; variants %u (%.1f ms), "
+                        "refused for a pipeline without kept stage data %u (since start)\n",
                         (unsigned long long)counts[0], (unsigned long long)counts[1],
                         (unsigned long long)counts[2], (unsigned long long)counts[4],
                         (unsigned long long)counts[5], (unsigned long long)counts[6],
                         pipeline_cache.join_variants_built,
-                        double(pipeline_cache.join_variant_ns) / 1e6);
+                        double(pipeline_cache.join_variant_ns) / 1e6, pipeline_cache.join_no_stage_data);
             std::fflush(stdout);
             counts = {};
         }
@@ -7589,12 +7594,19 @@ void Rasterizer::NoteJoinSource(const GraphicsPipeline* pipeline, const RenderSt
     if (!ColorlessJoinEnabled() || joined) {
         return;
     }
-    // A pass with colour attachments that a following colourless draw may join.
-    bool has_color = false;
+    // A pass with colour attachments that a following colourless draw may join. Not one that
+    // began with a clear: if it ends before the joined draw records, BeginRendering(join_state)
+    // would open a new pass with that clear again and wipe what was drawn. join_pipeline stays
+    // valid: graphics pipelines are only destroyed with the cache (PipelineCache::ReplaceShader,
+    // which erases some, has no caller). Only the record path (DrawRecord, DrawIndirectRecord,
+    // on the draw pipe's thread with GOW3_DRAW_PIPE=1) touches join_state and join_pipeline.
+    bool has_color = false, clears = false;
     for (u32 i = 0; i < state.num_color_attachments; ++i) {
         has_color |= bool(state.color_attachments[i].image_view);
+        clears |= state.color_attachments[i].is_clear != 0;
     }
-    join_pipeline = has_color && !attachment_feedback_loop ? pipeline : nullptr;
+    clears |= state.depth_stencil_attachment.depth_clear || state.depth_stencil_attachment.stencil_clear;
+    join_pipeline = has_color && !clears && !attachment_feedback_loop ? pipeline : nullptr;
     if (join_pipeline) {
         join_state = state;
         for (u32 cb = 0; cb < join_color_ids.size(); ++cb) {

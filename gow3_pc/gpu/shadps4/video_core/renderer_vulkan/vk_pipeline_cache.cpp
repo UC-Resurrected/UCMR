@@ -1259,7 +1259,8 @@ const GraphicsPipeline* PipelineCache::ColorJoinVariant(const GraphicsPipeline& 
         return found->second && !found->second->Failed() ? found->second.get() : nullptr;
     }
     if (!base.join_modules[u32(SwStage::Vertex)]) {
-        return nullptr; // built before the switch kept its stage data
+        ++join_no_stage_data; // built before the switch kept its stage data (never joins)
+        return nullptr;
     }
     const auto stages = base.GetStages();
     if (AsyncCompilation()) {
@@ -1292,6 +1293,8 @@ const GraphicsPipeline* PipelineCache::ColorJoinVariant(const GraphicsPipeline& 
             s.fetch_shader.emplace(*base.GetFetchShader());
         }
         for (u32 i = 0; i < stages.size() && i < MaxShaderStages; ++i) {
+            // Copied with this draw's user data (its V# tables are in per-frame memory), on the
+            // record thread, which reads the same infos to bind this draw's resources.
             build->live_infos[i] = stages[i];
             if (stages[i]) {
                 build->infos[i] = std::make_unique<Shader::Info>(*stages[i]);

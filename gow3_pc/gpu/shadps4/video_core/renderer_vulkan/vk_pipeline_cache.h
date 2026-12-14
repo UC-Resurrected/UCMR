@@ -160,6 +160,7 @@ public:
     const GraphicsPipeline* ColorJoinVariant(const GraphicsPipeline& base,
                                              const GraphicsPipeline& colors);
     u32 join_variants_built = 0;
+    u32 join_no_stage_data = 0;
     u64 join_variant_ns = 0;
 
     /// gow3: worker side of draw preparation: selects the pipeline key for `sel.regs` without
