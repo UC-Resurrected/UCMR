@@ -2816,12 +2816,18 @@ Value mp_wizard(const State &state, const char *page, const std::string &game, c
         return false;
     };
     std::vector<Value> body;
-    for (auto &r : rows) {
-        const std::string id = str_or(r.get("id"), "");
-        bool mine = false;
-        if (step.ids.empty()) mine = std::string(step.check) == "import" && !claimed(id) && !id.empty();
-        else for (auto &k : step.ids) mine = mine || id == p + k;
-        if (!mine) continue;
+    std::vector<const Value *> mine;   // in the step's own order (the import step: the page's)
+    if (step.ids.empty()) {
+        for (auto &r : rows) {
+            const std::string id = str_or(r.get("id"), "");
+            if (std::string(step.check) == "import" && !claimed(id) && !id.empty()) mine.push_back(&r);
+        }
+    } else
+        for (auto &k : step.ids)
+            for (auto &r : rows)
+                if (str_or(r.get("id"), "") == p + k) mine.push_back(&r);
+    for (const Value *rp : mine) {
+        const Value &r = *rp;
         Value row_copy = r;   // the full page numbers its rows ("1b. ..."); the steps number themselves
         for (const char *field : {"title", "text"}) {
             const std::string t = str_or(r.get(field), "");
@@ -2831,8 +2837,9 @@ Value mp_wizard(const State &state, const char *page, const std::string &game, c
         }
         body.push_back(std::move(row_copy));
     }
-    // the step's check: the reason, green or red
-    const Value *check = checks && std::string(step.check) != "import" && step.check[0] ? checks->get(step.check) : nullptr;
+    // the step's check: the reason, green or red (the import step: its files folder's, "data")
+    const Value *check = !checks ? nullptr : std::string(step.check) == "import" ? checks->get("data")
+                         : step.check[0] ? checks->get(step.check) : nullptr;
     if (check) {
         const std::string st = str_or(check->get("state"), "none");
         Value line = array();
@@ -2913,12 +2920,11 @@ bool act_mp_wizard(const State &state, const char *page, const std::vector<MpSte
 const std::vector<MpStep> &u3_steps() {
     static const std::vector<MpStep> s = {
         {"PS4 update 1.02", "update", {"row:update", "line:update"}},   // update_rows; the campaigns play without it
-        // the game folder, then the update from Sony and the EBOOT by themselves (core.cpp ps3_prepare); a package
-        // with its RAP, or an EBOOT.elf of the player's own, are the other ways
+        // the game folder (its update from Sony and the EBOOT come at Import: core.cpp ps3_prepare); a package with its
+        // RAP, or an EBOOT.elf of the player's own, are the other ways
         {"Game folder", "disc", {"row:disc", "row:pkg", "line:pkg", "row:ps3_elf", "line:ps3_elf"}},
-        {"RPCS3 folder", "rpcs3", {"row:rpcs3"}},
-        {"Files", "data", {"row:data", "line:data"}},
-        {"Import", "import", {}},
+        {"RPCS3 folder", "rpcs3", {"row:rpcs3"}},   // the DLC map packs: optional
+        {"Import", "import", {}},   // where the files go (row:data), then the import
     };
     return s;
 }
@@ -2927,8 +2933,7 @@ const std::vector<MpStep> &u2_steps() {
         {"PS4 update 1.02", "update", {"row:update", "line:update"}},   // update_rows; the campaigns play without it
         {"Game folder", "ps3", {"row:ps3", "line:ps3", "row:pkg", "line:pkg", "row:ps3_elf", "line:ps3_elf"}},
         {"RPCS3 folder", "rdata", {"row:data", "line:data", "line:dlc"}},
-        {"Files", "data", {"row:dir", "line:dir"}},
-        {"Import", "import", {}},
+        {"Import", "import", {}},   // where the files go (row:dir), then the import
     };
     return s;
 }
@@ -3417,9 +3422,13 @@ Value page_u3mp(const State &state) {
     if (elf.empty()) elf = str_or(s.get("ps3_elf"), "");
     setup.push_back(label(p + "line:ps3_elf", elf.empty() ? "Not chosen: looked for in your PS3 folders." : elf, DIM, CARD, 9));
     setup.push_back(row(p + "row:data", "3. Choose where the files go",
-                        "The multiplayer data folder: the converted files (about 9 GB).",
+                        "The multiplayer data folder: the converted files (about 9 GB). The update from Sony and the "
+                        "decrypted EBOOT go into \"U3 Data\" beside it.",
                         buttons_box(p, "data", {{"change", "Change"}, {"open", "Open"}})));
-    setup.push_back(label(p + "line:data", mp.get("data") ? text_of(*mp.get("data")) : "", DIM, CARD, 9));
+    setup.push_back(label(p + "line:data", (mp.get("data") ? text_of(*mp.get("data")) : "") +
+                                               (mp.get("ps3_data") ? "\nThe update from Sony and the decrypted EBOOT: " +
+                                                                         text_of(*mp.get("ps3_data")) : ""),
+                          DIM, CARD, 9));
     setup.push_back(bold_label(p + "import_title", "4. Import", TEXT));
     setup.push_back(import_box(p, mp, status == "imported" || status == "partial" || status == "failed" ||
                                       status == "running" || status == "image-only"));
@@ -3479,13 +3488,13 @@ Value page_u3mp(const State &state) {
                 }), setup.end());
     setup.push_back(row(p + "row:disc", "Your PS3 game disc",
                         "Your own disc dump of Uncharted 3: its PS3_GAME/USRDIR folder (it holds "
-                        "build/main/pak23.psarc). A Game of the Year disc also holds the four DLC map packs. The "
-                        "launcher then downloads update 1.19 from Sony and decrypts its EBOOT itself.",
+                        "build/main/pak23.psarc). A Game of the Year disc also holds the four DLC map packs. At Import "
+                        "the launcher downloads update 1.19 from Sony and decrypts its EBOOT itself.",
                         buttons_box(p, "disc", {{"choose", "Choose folder"}})));
     setup.push_back(row(p + "row:rpcs3", "RPCS3's game folder",
-                        "RPCS3's dev_hdd0/game: it holds update 1.19 (e.g. BCES01670) and the DLC map packs you "
-                        "have, from any region's release. Map packs that are not there are left out: their maps "
-                        "stay off.",
+                        "Optional. RPCS3's dev_hdd0/game: the DLC map packs you have, from any region's release (the "
+                        "import looks in your game folder first). Map packs that are not there are left out: their "
+                        "maps stay off.",
                         buttons_box(p, "rpcs3", {{"choose", "Choose folder"}})));
     for (auto &r : update_rows(state, p)) setup.push_back(std::move(r));
     Value wizard = mp_wizard(state, "u3mp", "Uncharted 3", mp, setup, u3_steps(), ready, running, status == "failed");
@@ -3507,9 +3516,9 @@ Value page_u2mp(const State &state) {
     // the same steps as Uncharted 3's page (page_u3mp), for Uncharted 2's import
     std::vector<Value> setup;
     setup.push_back(row(p + "row:ps3", "1. Choose your PS3 Uncharted 2 folder",
-                        "Your Game of the Year copy (e.g. NPUA80698): the folder with USRDIR, or USRDIR itself. The "
-                        "launcher decrypts its EBOOT itself (a store copy with its RAP licence; a disc's update comes "
-                        "from Sony).",
+                        "Your Game of the Year copy (e.g. NPUA80698): the folder with USRDIR, or USRDIR itself. At "
+                        "Import the launcher decrypts its EBOOT itself (a store copy with its RAP licence; a disc's "
+                        "update 1.09 comes from Sony).",
                         buttons_box(p, "ps3", {{"choose", "Choose folder"}, {"clear", "Clear"}})));
     std::string ps3 = config_set(state, "u2mp_ps3");
     if (ps3.empty()) ps3 = config_set(state, "u3mp_ps3_u2");   // the folder chosen for Uncharted 3's import
@@ -3551,9 +3560,13 @@ Value page_u2mp(const State &state) {
                           DIM, CARD, 9));
     setup.push_back(row(p + "row:dir", "3. Choose where the files go",
                         "The U2 Multiplayer folder: the converted files and the import's caches (about 1.1 GB, "
-                        "2.2 GB with the DLC map packs).",
+                        "2.2 GB with the DLC map packs). The update from Sony and the decrypted EBOOT go into \"U2 Data\" "
+                        "beside it.",
                         buttons_box(p, "dir", {{"change", "Change"}, {"open", "Open"}})));
-    setup.push_back(label(p + "line:dir", mp.get("dir") ? text_of(*mp.get("dir")) : "", DIM, CARD, 9));
+    setup.push_back(label(p + "line:dir", (mp.get("dir") ? text_of(*mp.get("dir")) : "") +
+                                              (mp.get("ps3_data") ? "\nThe update from Sony and the decrypted EBOOT: " +
+                                                                        text_of(*mp.get("ps3_data")) : ""),
+                          DIM, CARD, 9));
     setup.push_back(bold_label(p + "import_title", "4. Import", TEXT));
     setup.push_back(import_box(p, mp, imported || status == "failed" || status == "running"));
     setup.push_back(progress_bar(p + "bar", mp));

@@ -68,7 +68,7 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 3. Press **IMPORT** and follow the progress log: it takes about 5 minutes depending on the drive (SSD or HDD) and resumes if the launcher is closed. Map and character conversions are still being completed; failed steps appear in the log. The import needs your own copies of:
 
 - **PS4 Collection** **1.02**, **PS3 Uncharted 3** update **1.19** and **PS3 Uncharted 2** update **1.09** (BASE) or **1.10** (GOTY), each from any region.
-- **PS3 data:** Your game folder (disc dump or store copy). When you choose it, the launcher downloads the game's update from Sony's PS3 update server and installs it. RPCS3's `dev_hdd0/game` folder adds the DLC map packs (and the game data install).
+- **PS3 data:** Your game folder (disc dump or store copy). RPCS3's `dev_hdd0/game` folder is optional and adds the DLC map packs (the game folder is looked at first). When you press **Import**, the launcher downloads the game's newest update from Sony's PS3 update server, installs it and decrypts its EBOOT, into `U3 Data` / `U2 Data` beside the `U3 Multiplayer` / `U2 Multiplayer` folder you chose.
 - **Executable:** The launcher decrypts the Uncharted 2 (1.09 or 1.10) and Uncharted 3 (1.19) `EBOOT` itself, a store copy's with its RAP licence (found in RPCS3's `dev_hdd0/home/<user>/exdata`). The keys are read from RPCS3's own key files, downloaded from RPCS3's repository and checked by their SHA-256. Instead of the folders, you can install a PS3 package together with its RAP licence. Or choose an `EBOOT.elf` you decrypted yourself.
 - **Storage:** About **10 GB free**.
 
