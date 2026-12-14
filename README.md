@@ -68,15 +68,15 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 3. Press **IMPORT** and follow the progress log: it takes about 5 minutes depending on the drive (SSD or HDD) and resumes if the launcher is closed. Map and character conversions are still being completed; failed steps appear in the log. The import needs your own copies of:
 
 - **PS4 Collection** **1.02**, **PS3 Uncharted 3** update **1.19** and **PS3 Uncharted 2** update **1.09** (BASE) or **1.10** (GOTY), each from any region.
-- **PS3 data:** The game folder and RPCS3's `dev_hdd0/game` folder with those updates, the game data install and DLC map packs.
-- **Executable:** Your decrypted Uncharted 2 `EBOOT.elf` (1.09 or 1.10) and Uncharted 3 `EBOOT.elf` (1.19). With your own PS3 key file at `ps3/keys.txt` in the launcher's folder, the launcher decrypts the `EBOOT.BIN` in your folders itself (a store copy's with its RAP licence), and can install a PS3 package together with its RAP licence instead of the folders (the game's own update packages 1.19, 1.09 and 1.10 need no RAP).
+- **PS3 data:** Your game folder (disc dump or store copy). When you choose it, the launcher downloads the game's update from Sony's PS3 update server and installs it. RPCS3's `dev_hdd0/game` folder adds the DLC map packs (and the game data install).
+- **Executable:** The launcher decrypts the Uncharted 2 (1.09 or 1.10) and Uncharted 3 (1.19) `EBOOT` itself, a store copy's with its RAP licence (found in RPCS3's `dev_hdd0/home/<user>/exdata`). The keys are read from RPCS3's own key files, downloaded from RPCS3's repository and checked by their SHA-256. Instead of the folders, you can install a PS3 package together with its RAP licence. Or choose an `EBOOT.elf` you decrypted yourself.
 - **Storage:** About **10 GB free**.
 
 ## Legal status
 
-- **No game content distributed:** The repository and releases contain no game files, game code or game-derived data. The launcher and importer download none; they use local files only.
+- **No game content distributed:** The repository and releases contain no game files, game code or game-derived data. The importer uses local files only; the launcher downloads only the games' free PS3 updates from Sony's own update server, checked against the SHA-1 Sony lists for them.
 - **Your copies, local processing:** You need a legally obtained PS4 copy and, for multiplayer, PS3 copies. Converted files and patched game images are generated directly on your own PC and never shared by the project.
-- **No piracy:** The project does not obtain games or help bypass protection on games you do not own. It uses your own dumps. It decrypts your own copy's executables only with a PS3 key file you provide (none is included), and installs a PS3 package only together with its RAP licence (except the game's own free update packages): a package whose licence the RAP does not unlock is refused.
+- **No piracy:** The project does not obtain games or help bypass protection on games you do not own. It uses your own dumps. It decrypts only your own copy's executables, with the keys from RPCS3's key files (none is part of this project), and installs a PS3 package only together with its RAP licence (except the games' own free updates): a package whose licence the RAP does not unlock is refused.
 - **Restoration code:** Multiplayer code was written from scratch to reproduce PS3 behaviour. Apart from short instruction patterns used to locate and verify patches, it contains no code from either game.
 - **No bundled game keys or secrets:** Online-profile values are read locally from your own decrypted PS3 executable and placed only in your locally built game image. They never leave your PC.
 - **Online service:** Community RPCN servers, with no connection to PlayStation Network, which no longer hosts these games' multiplayer.

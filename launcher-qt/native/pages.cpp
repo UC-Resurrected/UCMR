@@ -2913,9 +2913,10 @@ bool act_mp_wizard(const State &state, const char *page, const std::vector<MpSte
 const std::vector<MpStep> &u3_steps() {
     static const std::vector<MpStep> s = {
         {"PS4 update 1.02", "update", {"row:update", "line:update"}},   // update_rows; the campaigns play without it
-        {"Game folder", "disc", {"row:disc"}},
+        // the game folder, then the update from Sony and the EBOOT by themselves (core.cpp ps3_prepare); a package
+        // with its RAP, or an EBOOT.elf of the player's own, are the other ways
+        {"Game folder", "disc", {"row:disc", "row:pkg", "line:pkg", "row:ps3_elf", "line:ps3_elf"}},
         {"RPCS3 folder", "rpcs3", {"row:rpcs3"}},
-        {"EBOOT", "elf", {"row:ps3_elf", "line:ps3_elf"}},
         {"Files", "data", {"row:data", "line:data"}},
         {"Import", "import", {}},
     };
@@ -2924,9 +2925,8 @@ const std::vector<MpStep> &u3_steps() {
 const std::vector<MpStep> &u2_steps() {
     static const std::vector<MpStep> s = {
         {"PS4 update 1.02", "update", {"row:update", "line:update"}},   // update_rows; the campaigns play without it
-        {"Game folder", "ps3", {"row:ps3", "line:ps3"}},
+        {"Game folder", "ps3", {"row:ps3", "line:ps3", "row:pkg", "line:pkg", "row:ps3_elf", "line:ps3_elf"}},
         {"RPCS3 folder", "rdata", {"row:data", "line:data", "line:dlc"}},
-        {"EBOOT", "elf", {"row:ps3_elf", "line:ps3_elf"}},
         {"Files", "data", {"row:dir", "line:dir"}},
         {"Import", "import", {}},
     };
@@ -3353,14 +3353,14 @@ Value mp_layout(const State &state, const std::string &p, const std::string &gam
 }
 
 // Step 1's other way: a PS3 package (.pkg) with its RAP licence, installed by the launcher (core.cpp ps3_install) with
-// the player's PS3 key file. A package is installed only with its RAP, except the game's own update (no licence);
+// the keys from RPCS3's key files. A package is installed only with its RAP, except the game's own update (no licence);
 // without a RAP the folders above stay the way. prefix: "u3mp_" or "u2mp_" (config <prefix>ps3_pkg and <prefix>ps3_rap).
 void pkg_rows(const State &state, const std::string &p, const std::string &prefix, std::vector<Value> &setup) {
     setup.push_back(row(p + "row:pkg", "Or install a PS3 package with its licence",
                         "A package (.pkg) of your own copy, installed together with its RAP licence file (named after "
                         "the package's content id, e.g. UP9000-NPUA80698_00-UNCHARTED2PCKG01.rap). The game's update " +
                             std::string(prefix == "u3mp_" ? "1.19" : "1.09 or 1.10") +
-                            " needs no RAP. Needs your PS3 key file. The launcher installs it and decrypts its EBOOT. "
+                            " needs no RAP. The launcher installs it and decrypts its EBOOT. "
                             "Without a RAP, use your folders as above.",
                         buttons_box(p, "pkg", {{"choose", "Choose PKG"}, {"rap", "Choose RAP"}, {"install", "Install"}})));
     const std::string pkg = config_set(state, prefix + "ps3_pkg"), rap = config_set(state, prefix + "ps3_rap");
@@ -3409,8 +3409,9 @@ Value page_u3mp(const State &state) {
                           : looks_ipv4(dns_clean) ? "Set: the import downloads the game data when your folders don't have it."
                                                   : "Not an IPv4 address (four numbers with dots, e.g. 10.0.0.1).",
                           DIM, CARD, 9));
-    setup.push_back(row(p + "row:ps3_elf", "2. Choose the decrypted EBOOT (update 1.19)",
-                        "Required: the decrypted EBOOT.elf of your own copy of the game.",
+    setup.push_back(row(p + "row:ps3_elf", "Or choose a decrypted EBOOT yourself",
+                        "Not needed when the launcher decrypts it: only the decrypted EBOOT.elf (update 1.19) of your "
+                        "own copy, if it cannot.",
                         buttons_box(p, "ps3_elf", {{"choose", "Choose file"}, {"clear", "Clear"}})));
     std::string elf = config_set(state, "u3mp_ps3_elf");
     if (elf.empty()) elf = str_or(s.get("ps3_elf"), "");
@@ -3478,7 +3479,8 @@ Value page_u3mp(const State &state) {
                 }), setup.end());
     setup.push_back(row(p + "row:disc", "Your PS3 game disc",
                         "Your own disc dump of Uncharted 3: its PS3_GAME/USRDIR folder (it holds "
-                        "build/main/pak23.psarc). A Game of the Year disc also holds the four DLC map packs.",
+                        "build/main/pak23.psarc). A Game of the Year disc also holds the four DLC map packs. The "
+                        "launcher then downloads update 1.19 from Sony and decrypts its EBOOT itself.",
                         buttons_box(p, "disc", {{"choose", "Choose folder"}})));
     setup.push_back(row(p + "row:rpcs3", "RPCS3's game folder",
                         "RPCS3's dev_hdd0/game: it holds update 1.19 (e.g. BCES01670) and the DLC map packs you "
@@ -3505,7 +3507,9 @@ Value page_u2mp(const State &state) {
     // the same steps as Uncharted 3's page (page_u3mp), for Uncharted 2's import
     std::vector<Value> setup;
     setup.push_back(row(p + "row:ps3", "1. Choose your PS3 Uncharted 2 folder",
-                        "Your Game of the Year copy (e.g. NPUA80698): the folder with USRDIR, or USRDIR itself.",
+                        "Your Game of the Year copy (e.g. NPUA80698): the folder with USRDIR, or USRDIR itself. The "
+                        "launcher decrypts its EBOOT itself (a store copy with its RAP licence; a disc's update comes "
+                        "from Sony).",
                         buttons_box(p, "ps3", {{"choose", "Choose folder"}, {"clear", "Clear"}})));
     std::string ps3 = config_set(state, "u2mp_ps3");
     if (ps3.empty()) ps3 = config_set(state, "u3mp_ps3_u2");   // the folder chosen for Uncharted 3's import
@@ -3538,8 +3542,9 @@ Value page_u2mp(const State &state) {
     const std::string dlc = mp.get("dlc") ? text_of(*mp.get("dlc")) : "";
     setup.push_back(label(p + "line:dlc", dlc.empty() ? "DLC map packs: not found." : "DLC map packs: found in " + dlc + ".",
                           DIM, CARD, 9));
-    setup.push_back(row(p + "row:ps3_elf", "2. Choose the decrypted EBOOT",
-                        "Required: the decrypted EBOOT.elf of your own copy of the game.",
+    setup.push_back(row(p + "row:ps3_elf", "Or choose a decrypted EBOOT yourself",
+                        "Not needed when the launcher decrypts it: only the decrypted EBOOT.elf of your own copy, if it "
+                        "cannot (a store copy without its RAP licence).",
                         buttons_box(p, "ps3_elf", {{"choose", "Choose file"}, {"clear", "Clear"}})));
     const std::string elf = config_set(state, "u2mp_ps3_elf");
     setup.push_back(label(p + "line:ps3_elf", elf.empty() ? "Not chosen: looked for as EBOOT.elf in your PS3 folder's USRDIR." : elf,

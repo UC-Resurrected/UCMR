@@ -3,13 +3,15 @@
 // game package (.pkg) installed into a folder laid out like RPCS3's dev_hdd0/game. Part of uncharted_native.dll;
 // Windows, Linux and macOS.
 //
-// No key is part of this source: the decryption keys come from a text file the player provides (load_keys). Without it
-// the launcher works as before, with the folders and the EBOOT.elf the player made in RPCS3.
+// No key is part of this source: the launcher reads the keys out of RPCS3's own key files, fetched from RPCS3's
+// repository at a fixed version and checked by their SHA-256 (keys_from_rpcs3, core.cpp ps3_keys), or from a key file
+// the player puts in place (load_keys).
 #pragma once
 
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <utility>
@@ -36,6 +38,10 @@ struct Keys {
 // Reads a key file. False with a reason when it cannot be read or a line is not understood.
 bool load_keys(const std::filesystem::path &file, Keys &keys, std::string &error);
 
+// Reads the keys out of RPCS3's own key files (rpcs3/Crypto/key_vault.h and key_vault.cpp, as text): the APP and NPDRM
+// executable keys, and the klicensee, RAP and package keys. False when they are not laid out as expected.
+bool keys_from_rpcs3(const std::string &header, const std::string &source, Keys &keys, std::string &error);
+
 // The licence key a RAP file (16 bytes, named <content id>.rap) stands for.
 bool rap_licence(const std::filesystem::path &rap, const Keys &keys, Key16 &licence, std::string &error);
 
@@ -47,6 +53,9 @@ struct SelfInfo {
     std::string content_id;
 };
 
+// A text value of a PARAM.SFO file (e.g. TITLE_ID, APP_VER); empty when the file or the key is not there.
+std::string sfo_value(const std::filesystem::path &file, const std::string &key);
+
 // Reads the NPDRM header of a SELF without decrypting it. False when the file is not a SELF.
 bool self_info(const std::string &self, SelfInfo &info);
 
@@ -55,11 +64,11 @@ bool decrypt_self(const std::string &self, const Keys &keys, const Key16 *licenc
 
 // Installs a PS3 game package into games/<title id>, with USRDIR/EBOOT.elf decrypted beside its EBOOT.BIN. A package is
 // installed only with its RAP: a file named <the package's content id>.rap whose licence key decrypts the package's
-// own USRDIR/EBOOT.BIN. The one exception is a free (licence-free) update whose decrypted EBOOT is one of the builds in
-// free_updates (ELF sizes): it needs no RAP, and rap is not used. Nothing is written when these checks fail.
-// title_id: the folder it went into; update: it was such an update.
+// own USRDIR/EBOOT.BIN. The one exception is a free (licence-free) update that free_ok accepts (it is given the decrypted
+// EBOOT): it needs no RAP, and rap is not used. Nothing is written when these checks fail. title_id: the folder it went
+// into; update: it was such an update.
 bool install_pkg(const std::filesystem::path &pkg, const std::filesystem::path &rap, const std::filesystem::path &games,
-                 const Keys &keys, const std::vector<uint64_t> &free_updates, std::string &title_id, bool &update,
-                 std::string &error);
+                 const Keys &keys, const std::function<bool(const std::string &elf)> &free_ok, std::string &title_id,
+                 bool &update, std::string &error);
 
 }  // namespace ps3

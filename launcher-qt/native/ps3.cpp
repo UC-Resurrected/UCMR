@@ -265,6 +265,80 @@ bool load_keys(const fs::path &file, Keys &keys, std::string &error) {
     return true;
 }
 
+// PARAM.SFO: "\0PSF", the key table's and the data table's offsets at 8 and 12, the entry count at 16, then 16 bytes per
+// entry: key offset (2), format (2), length (4), maximum length (4), data offset (4); all little-endian
+std::string sfo_value(const fs::path &file, const std::string &key) {
+    std::string d;
+    if (!read_file(file, d) || d.size() < 20 || d.compare(0, 4, std::string("\0PSF", 4)) != 0) return "";
+    const auto le = [&](size_t at, int n) {
+        uint32_t v = 0;
+        for (int i = n - 1; i >= 0; --i) v = v << 8 | uint8_t(d[at + i]);
+        return v;
+    };
+    const uint32_t keys_at = le(8, 4), data_at = le(12, 4), count = le(16, 4);
+    for (uint32_t i = 0; i < count && 20 + i * 16 + 16 <= d.size(); ++i) {
+        const size_t e = 20 + size_t(i) * 16;
+        const size_t name_at = size_t(keys_at) + le(e, 2), value_at = size_t(data_at) + le(e + 12, 4), length = le(e + 4, 4);
+        if (name_at >= d.size() || value_at + length > d.size()) return "";
+        if (std::string(d.c_str() + name_at) != key) continue;
+        std::string value = d.substr(value_at, length);
+        return value.substr(0, value.find('\0'));
+    }
+    return "";
+}
+
+bool keys_from_rpcs3(const std::string &header, const std::string &source, Keys &keys, std::string &error) {
+    keys = Keys{};
+    error = "RPCS3's key files are not laid out as expected";
+    // key_vault.cpp: sk_APP_arr / sk_NPDRM_arr.emplace_back(version, version, revision, type, "erk", "riv", ...);
+    for (const auto &[list, type] : {std::pair<const char *, uint32_t>{"sk_APP_arr.emplace_back(", TYPE_APP},
+                                     std::pair<const char *, uint32_t>{"sk_NPDRM_arr.emplace_back(", TYPE_NPDRM}}) {
+        size_t found = 0;
+        for (size_t at = source.find(list); at != std::string::npos; at = source.find(list, at + 1)) {
+            const size_t start = at + std::strlen(list), end = source.find(");", start);
+            if (end == std::string::npos) return false;
+            std::vector<std::string> args;
+            std::string a;
+            for (char c : source.substr(start, end - start)) {
+                if (c == ',') {
+                    args.push_back(a);
+                    a.clear();
+                } else if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '"')
+                    a += c;
+            }
+            args.push_back(a);
+            if (args.size() < 6 || args[2].compare(0, 2, "0x") != 0 || args[2].size() > 6) return false;
+            std::string r = args[2].substr(2);
+            while (r.size() < 4) r = "0" + r;
+            uint8_t rev[2];
+            Keys::Self k;
+            if (!hex_bytes(r, rev, 2) || !hex_bytes(args[4], k.erk.data(), 32) || !hex_bytes(args[5], k.riv.data(), 16))
+                return false;
+            keys.self[{type, uint32_t(rev[0] << 8 | rev[1])}] = k;
+            ++found;
+        }
+        if (!found) return false;
+    }
+    // key_vault.h: constexpr u8 NAME[0x10] = { 0x.., ... };
+    const std::pair<const char *, Key16 *> named[] = {
+        {"PKG_AES_KEY", &keys.pkg_key}, {"NP_KLIC_FREE", &keys.klic_free}, {"NP_KLIC_KEY", &keys.klic_key},
+        {"RAP_KEY", &keys.rap_key},     {"RAP_PBOX", &keys.rap_pbox},      {"RAP_E1", &keys.rap_e1},
+        {"RAP_E2", &keys.rap_e2}};
+    for (const auto &[name, key] : named) {
+        const std::string head = std::string("constexpr u8 ") + name + "[";
+        const size_t at = header.find(head);
+        const size_t open = at == std::string::npos ? at : header.find('{', at), close = open == std::string::npos ? open : header.find('}', open);
+        if (close == std::string::npos) return false;
+        std::string hex;
+        const std::string body = header.substr(open + 1, close - open - 1);
+        for (size_t p = body.find("0x"); p != std::string::npos; p = body.find("0x", p + 2)) hex += body.substr(p + 2, 2);
+        if (hex.size() != 32 || !hex_bytes(hex, key->data(), 16)) return false;
+    }
+    keys.has_klic_free = keys.has_klic_key = keys.has_rap = keys.has_pkg_key = true;
+    error.clear();
+    return true;
+}
+
 bool rap_licence(const fs::path &rap, const Keys &keys, Key16 &licence, std::string &error) {
     std::string data;
     if (!read_file(rap, data) || data.size() != 16) {
@@ -536,7 +610,8 @@ bool title_id_ok(const std::string &id) {
 }  // namespace
 
 bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games, const Keys &keys,
-                 const std::vector<uint64_t> &free_updates, std::string &title_id, bool &update, std::string &error) {
+                 const std::function<bool(const std::string &elf)> &free_ok, std::string &title_id, bool &update,
+                 std::string &error) {
     update = false;
     Package p;
     if (!p.open(pkg, keys, error)) return false;
@@ -575,7 +650,7 @@ bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games
     }
 
     // the licence first: the package's own USRDIR/EBOOT.BIN must be unlocked by the RAP named after its content id, or
-    // be a free update of one of the builds in free_updates
+    // be a free update that free_ok accepts
     const auto eboot = std::find_if(entries.begin(), entries.end(), [](const Entry &e) {
         return !e.folder && e.name == "USRDIR/EBOOT.BIN";
     });
@@ -586,9 +661,9 @@ bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games
     }
     SelfInfo info;
     const bool known = self_info(self, info) && info.npdrm && info.content_id == cid;
-    if (known && info.licence == 3) {   // free: only the update builds the import uses
+    if (known && info.licence == 3) {   // free: only the updates the caller accepts
         if (!decrypt_self(self, keys, nullptr, elf, error)) return false;
-        if (std::find(free_updates.begin(), free_updates.end(), uint64_t(elf.size())) == free_updates.end()) {
+        if (!free_ok || !free_ok(elf)) {
             error = "Only the game's own update packages (Uncharted 3 1.19, Uncharted 2 1.09 or 1.10) are installed "
                     "without a RAP licence, and this package is not one of them.";
             return false;
