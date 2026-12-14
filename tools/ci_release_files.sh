@@ -35,7 +35,8 @@ fi
 draft=$(gh release view "$TAG" --json isDraft --jq .isDraft) ||
     { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
 [[ $draft == true ]] || { echo "::error::the release $TAG is public already: nothing is added to it"; exit 1; }
-gh release upload "$TAG" "$@"
+# a re-run job replaces what its earlier attempt uploaded (a draft's files are not public yet)
+gh release upload "$TAG" --clobber "$@"
 # only files whose upload has finished count (another job may be in the middle of its own)
 left=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded") | .name' | missing)
 if [[ -n $left ]]; then
