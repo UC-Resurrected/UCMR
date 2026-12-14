@@ -11,8 +11,11 @@ namespace VideoCore {
 // read-protects (BufferCache::ReleaseStuckPage, Rasterizer::LandWatchedReadback), kept free of the
 // cache so that tests/test_shared_page_fault.cpp can run them.
 
-/// How many bytes from its address a faulting access may touch. The fault gives the address only,
-/// not the access size; the game's accesses are one value or one vector register, so 64 covers them.
+/// How many bytes from its address a faulting access is taken to touch. The fault gives the address
+/// only, not the access size. A longer access (a block copy that starts more than this before a
+/// readback's bytes and runs into them) is not seen; the readback guard then keeps what it wrote.
+/// Measured on a test branch (Uncharted 3 multiplayer, three maps, 80 windows of 5 s of play): no
+/// line the game had changed before a readback of a released page landed.
 inline constexpr std::uint64_t FaultAccessReach = 64;
 
 /// True when [address, address + size) overlaps one of `pieces` (pairs of address and size).

@@ -171,9 +171,10 @@ public:
     /// gow3 13 Dec 2026: an access at `address` may touch bytes of a pending readback that
     /// read-protects `page` (FaultAccessReach bytes from the address: the fault gives no size).
     [[nodiscard]] bool TouchesWatchedPiece(VAddr page, VAddr address) const;
-    /// gow3 13 Dec 2026: `page` stops being read-protected, now and for the readbacks of the next
-    /// 10 seconds, as after a read that only shared it (noisy_pages). The readbacks still land;
-    /// their landing keeps the lines the game changed meanwhile (the readback guard).
+    /// gow3 13 Dec 2026: `page` stops being read-protected, as after a read that only shared it:
+    /// now, and for 10 seconds for the readbacks that follow noisy_pages (end-of-pipe readbacks
+    /// protect their pages every time, so they protect it again). The readbacks still land; their
+    /// landing keeps the lines the game changed meanwhile (the readback guard).
     void StopWatchingSharedPage(VAddr page);
 
     /// Flushes any GPU modified buffer in the logical page range back to CPU memory.
