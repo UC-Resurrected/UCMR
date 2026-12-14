@@ -3352,6 +3352,21 @@ Value mp_layout(const State &state, const std::string &p, const std::string &gam
     return page;
 }
 
+// Step 1's other way: a PS3 package (.pkg) with its RAP licence, installed by the launcher (core.cpp ps3_install) with
+// the player's PS3 key file. A package is installed only with its RAP; without one the folders above stay the way.
+// prefix: "u3mp_" or "u2mp_" (config <prefix>ps3_pkg and <prefix>ps3_rap).
+void pkg_rows(const State &state, const std::string &p, const std::string &prefix, std::vector<Value> &setup) {
+    setup.push_back(row(p + "row:pkg", "Or install a PS3 package with its licence",
+                        "A package (.pkg) of your own copy, installed together with its RAP licence file (named after "
+                        "the package's content id, e.g. UP9000-NPUA80698_00-UNCHARTED2PCKG01.rap). Needs your PS3 key "
+                        "file. The launcher installs it and decrypts its EBOOT. Without a RAP, use your folders as above.",
+                        buttons_box(p, "pkg", {{"choose", "Choose PKG"}, {"rap", "Choose RAP"}, {"install", "Install"}})));
+    const std::string pkg = config_set(state, prefix + "ps3_pkg"), rap = config_set(state, prefix + "ps3_rap");
+    setup.push_back(label(p + "line:pkg", (pkg.empty() ? std::string("No package chosen.") : pkg) + "\n" +
+                                               (rap.empty() ? std::string("No RAP chosen.") : rap),
+                          DIM, CARD, 9));
+}
+
 Value page_u3mp(const State &state) {
     const std::string p = "native:u3mp:";
     const Value &mp = mp_of(state, "u3");
@@ -3378,6 +3393,7 @@ Value page_u3mp(const State &state) {
     const Value *folders = state.config.get("u3mp_ps3_u3");
     const std::string folder_text = folders && !folders->items.empty() ? joined(folders, (size_t)-1, "\n") : "None chosen yet.";
     setup.push_back(label(p + "line:ps3_u3", folder_text, DIM, CARD, 9));
+    pkg_rows(state, p, "u3mp_", setup);
     // 1b: the community server DNS (config u3mp_dns, the same setting as the DNS box of RPCN online play)
     const std::string dns = config_set(state, "u3mp_dns");
     setup.push_back(row(p + "row:dns", "1b. Enter the community server DNS",
@@ -3492,6 +3508,7 @@ Value page_u2mp(const State &state) {
     std::string ps3 = config_set(state, "u2mp_ps3");
     if (ps3.empty()) ps3 = config_set(state, "u3mp_ps3_u2");   // the folder chosen for Uncharted 3's import
     setup.push_back(label(p + "line:ps3", ps3.empty() ? "None chosen yet." : ps3, DIM, CARD, 9));
+    pkg_rows(state, p, "u2mp_", setup);
     // 1b: the Uncharted 2 community server DNS (config u2mp_dns; Uncharted 3's page has its own, u3mp_dns)
     const std::string dns = config_set(state, "u2mp_dns");
     const std::string dns_clean = strip_spaces(dns);
@@ -3636,8 +3653,10 @@ bool act_mp(const State &state, const char *page, const std::vector<std::string>
 }
 
 const std::vector<std::string> U3MP_BUTTONS = {"ps3_u3:add", "ps3_u3:clear", "disc:choose", "rpcs3:choose", "ps3_elf:choose", "ps3_elf:clear",
+                                               "pkg:choose", "pkg:rap", "pkg:install",
                                                "data:change", "data:open", "import", "cancel", "log"};
 const std::vector<std::string> U2MP_BUTTONS = {"ps3:choose", "ps3:clear", "data:choose", "data:clear", "ps3_elf:choose", "ps3_elf:clear",
+                                               "pkg:choose", "pkg:rap", "pkg:install",
                                                "dir:change", "dir:open",
                                                "import", "cancel", "log"};
 

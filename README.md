@@ -69,14 +69,14 @@ Four CPU cores can hold 60 FPS in Drake's Fortune and Uncharted 3. On Ryzen 7000
 
 - **PS4 Collection** **1.02**, **PS3 Uncharted 3** update **1.19** and **PS3 Uncharted 2** update **1.09** (BASE) or **1.10** (GOTY), each from any region.
 - **PS3 data:** The game folder and RPCS3's `dev_hdd0/game` folder with those updates, the game data install and DLC map packs.
-- **Executable:** Your decrypted Uncharted 2 `EBOOT.elf` (1.09 or 1.10) and Uncharted 3 `EBOOT.elf` (1.19).
+- **Executable:** Your decrypted Uncharted 2 `EBOOT.elf` (1.09 or 1.10) and Uncharted 3 `EBOOT.elf` (1.19). With your own PS3 key file at `ps3/keys.txt` in the launcher's folder, the launcher decrypts the `EBOOT.BIN` in your folders itself (a store copy's with its RAP licence), and can install a PS3 package together with its RAP licence instead of the folders.
 - **Storage:** About **10 GB free**.
 
 ## Legal status
 
 - **No game content distributed:** The repository and releases contain no game files, game code or game-derived data. The launcher and importer download none; they use local files only.
 - **Your copies, local processing:** You need a legally obtained PS4 copy and, for multiplayer, PS3 copies. Converted files and patched game images are generated directly on your own PC and never shared by the project.
-- **No piracy or decryption:** The project does not obtain games, decrypt them or help bypass protection on games you do not own. It uses your own dumps and rejects encrypted store PKGs.
+- **No piracy:** The project does not obtain games or help bypass protection on games you do not own. It uses your own dumps. It decrypts your own copy's executables only with a PS3 key file you provide (none is included), and installs a PS3 package only together with its RAP licence: a package whose licence the RAP does not unlock is refused.
 - **Restoration code:** Multiplayer code was written from scratch to reproduce PS3 behaviour. Apart from short instruction patterns used to locate and verify patches, it contains no code from either game.
 - **No bundled game keys or secrets:** Online-profile values are read locally from your own decrypted PS3 executable and placed only in your locally built game image. They never leave your PC.
 - **Online service:** Community RPCN servers, with no connection to PlayStation Network, which no longer hosts these games' multiplayer.

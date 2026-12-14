@@ -22,6 +22,7 @@
 #include "port.h"
 #include "ps3titles.h"   // the PS3 releases' installs in dev_hdd0/game (Uncharted 2 and 3 DLC)
 #include "known_builds.h"   // the game builds by their executables' byte counts (other regions)
+#include "ps3.h"   // EBOOT.BIN decrypted and PS3 packages installed by the launcher itself (with the player's key file)
 #include "sha256.h"   // the server set id of the DNS (u3_server_list)
 
 #ifdef _WIN32
@@ -1457,6 +1458,9 @@ std::vector<std::string> u3_import_folders(const std::vector<std::string> &roots
 // server phase Uncharted 3 runs itself). Only the server phase gets the community server DNS: the import (first import,
 // update, repair, image) contacts no server and reads only the player's own copies; whatever comes from the server is
 // downloaded and converted in the game when the player plays online.
+std::string ps3_dir();
+std::string u3_elf_path(const std::string &chosen, const std::vector<std::string> &folders);
+std::string u2_elf_path(const std::string &chosen, const std::string &ps3);
 std::vector<std::string> u3_import_args(const std::string &game, const std::vector<std::string> &folders, const std::string &data,
                                         bool server = false) {
     std::vector<std::string> cmd = {u3import_exe(), "--ps4", game, "--data", data, "--port", g.root};
@@ -1464,7 +1468,12 @@ std::vector<std::string> u3_import_args(const std::string &game, const std::vect
     if (!update.empty()) { cmd.push_back("--ps4-update"); cmd.push_back(update); }
     for (auto &f : u3_import_folders(folders)) { cmd.push_back("--ps3-u3"); cmd.push_back(f); }   // GOTY disc first
     if (!text(g.config, "u3mp_ps3_u2").empty()) { cmd.push_back("--ps3-u2"); cmd.push_back(text(g.config, "u3mp_ps3_u2")); }
-    if (!text(g.config, "u3mp_ps3_elf").empty()) { cmd.push_back("--ps3-elf"); cmd.push_back(text(g.config, "u3mp_ps3_elf")); }
+    std::string elf = text(g.config, "u3mp_ps3_elf");
+    if (elf.empty()) {   // else one the launcher decrypted itself (the import finds the player's own EBOOT.elf by itself)
+        const std::string own = u3_elf_path("", folders);
+        if (own.rfind(ps3_dir(), 0) == 0) elf = own;
+    }
+    if (!elf.empty()) { cmd.push_back("--ps3-elf"); cmd.push_back(elf); }
     if (server && !u3_dns().empty()) { cmd.push_back("--dns"); cmd.push_back(u3_dns()); }
     return cmd;
 }
@@ -1918,7 +1927,11 @@ std::vector<std::string> u2_import_args(const std::string &ps3, bool server = fa
     // (u2mp_dns, the one under Uncharted 2's RPCN online play)
     const std::string dns = server ? u2_dns() : std::string();
     if (!dns.empty()) { cmd.push_back("--dns"); cmd.push_back(dns); }
-    const std::string elf = text(g.config, "u2mp_ps3_elf");   // else the import looks for USRDIR/EBOOT.elf
+    std::string elf = text(g.config, "u2mp_ps3_elf");   // else the import looks for USRDIR/EBOOT.elf
+    if (elf.empty()) {   // or the one the launcher decrypted itself
+        const std::string own = u2_elf_path("", ps3);
+        if (own.rfind(ps3_dir(), 0) == 0) elf = own;
+    }
     if (!elf.empty()) { cmd.push_back("--ps3-elf"); cmd.push_back(elf); }
     return cmd;
 }
@@ -3035,8 +3048,99 @@ bool title_of(const std::string &title_folder, const std::vector<std::string> &i
         if (k == id || k.find("[" + id + "]") != std::string::npos) return true;
     return false;
 }
-// the decrypted EBOOT the import reads: the chosen one, else EBOOT.elf in the folders and their title folders' USRDIR
-std::string elf_path(const std::string &chosen, const std::vector<std::string> &folders) {
+// The PS3 files the launcher prepares itself (ps3.h), in <data>/ps3: keys.txt (the player's PS3 key file; without it
+// nothing here is done), elf/<title folder>/EBOOT.elf (EBOOTs it decrypted), game/<title id> (packages installed with
+// their RAP, laid out like RPCS3's dev_hdd0/game) and rap/ (those packages' RAPs).
+std::string ps3_dir() { return join(g.data, "ps3"); }
+std::string ps3_keys_file() { return join(ps3_dir(), "keys.txt"); }
+bool ps3_keys(ps3::Keys &keys, std::string &error) {
+    if (!is_file(ps3_keys_file())) {
+        error = "No PS3 key file: put it at " + ps3_keys_file();
+        return false;
+    }
+    return ps3::load_keys(port::path_utf8(ps3_keys_file()), keys, error);
+}
+
+// a content id's RAP (<content id>.rap): in <data>/ps3/rap, in a folder or the folders above it, or in the RPCS3 install
+// a folder is part of (dev_hdd0/home/<user>/exdata, found from dev_hdd0/game or one of its title folders). The folders:
+// the given ones and every PS3 folder the player chose for either import. Empty: none.
+std::string ps3_rap(const std::string &content_id, const std::vector<std::string> &given) {
+    const std::string name = content_id + ".rap";
+    std::vector<std::string> dirs = {join(ps3_dir(), "rap")}, folders = given;
+    for (const char *key : {"u2mp_ps3", "u2mp_ps3_data", "u3mp_ps3_u2"})
+        if (!text(g.config, key).empty()) folders.push_back(text(g.config, key));
+    if (const Value *list = g.config.get("u3mp_ps3_u3"))
+        for (auto &f : list->items) if (!text(&f).empty()) folders.push_back(text(&f));
+    for (const std::string &f : folders) {
+        std::string d = f;
+        for (int up = 0; up < 4 && !d.empty(); ++up) {
+            dirs.push_back(d);
+            std::error_code ec;
+            for (auto &user : port::fs::directory_iterator(port::path_utf8(join(d, "home")), ec))
+                dirs.push_back(join(port::utf8(user.path()), "exdata"));
+            const std::string parent = port::utf8(port::path_utf8(d).parent_path());
+            if (parent == d) break;
+            d = parent;
+        }
+    }
+    for (const std::string &d : dirs)
+        if (is_file(join(d, name))) return join(d, name);
+    return "";
+}
+
+// The EBOOT.elf the launcher decrypts itself from a title folder's USRDIR/EBOOT.BIN (one of the game's title ids `ids`,
+// or a folder the player chose as the game: `own`), kept as <data>/ps3/elf/<title folder>/EBOOT.elf. Only with the
+// player's key file, and only a build of one of `sizes` (the version the import reads): an EBOOT of another version is
+// skipped. Empty when there is none. An EBOOT.BIN that gave no such build is not tried again while the launcher runs.
+std::string auto_elf(const std::vector<std::string> &folders, const std::vector<std::string> &own,
+                     const std::vector<std::string> &ids, std::initializer_list<uint64_t> sizes) {
+    static std::set<std::string> tried;
+    const auto wanted = [&](uint64_t n) { return std::find(sizes.begin(), sizes.end(), n) != sizes.end(); };
+    std::vector<std::string> titles;
+    for (int chosen = 1; chosen >= 0; --chosen)   // the player's own game folders first, any title id
+        for (const std::string &f : chosen ? own : folders)
+            for (const std::string &t : ps3_titles(f))
+                if ((chosen || title_of(t, ids)) && std::find(titles.begin(), titles.end(), t) == titles.end())
+                    titles.push_back(t);
+    const auto kept = [](const std::string &t) {
+        return join(join(join(ps3_dir(), "elf"), port::utf8(port::path_utf8(t).filename())), "EBOOT.elf");
+    };
+    for (const std::string &t : titles)
+        if (wanted(known_builds::bytes_of(port::path_utf8(kept(t))))) return kept(t);
+    if (!is_file(ps3_keys_file())) return "";
+    ps3::Keys keys;
+    std::string error;
+    bool loaded = false;
+    std::vector<std::string> rap_folders = folders;
+    rap_folders.insert(rap_folders.end(), own.begin(), own.end());
+    for (const std::string &t : titles) {
+        const std::string bin = join(join(t, "USRDIR"), "EBOOT.BIN");
+        const std::string seen = bin + "|" + std::to_string(known_builds::bytes_of(port::path_utf8(bin)));
+        if (!is_file(bin) || tried.count(seen)) continue;
+        if (!loaded && !(loaded = ps3_keys(keys, error))) return "";
+        tried.insert(seen);
+        std::string self, elf;
+        if (!port::read(port::path_utf8(bin), self, 256ull << 20)) continue;
+        ps3::SelfInfo info;
+        ps3::Key16 licence;
+        const ps3::Key16 *with = nullptr;
+        if (ps3::self_info(self, info) && info.npdrm && info.licence != 3) {   // a paid licence: its RAP
+            const std::string rap = ps3_rap(info.content_id, rap_folders);
+            if (rap.empty() || !ps3::rap_licence(port::path_utf8(rap), keys, licence, error)) continue;
+            with = &licence;
+        }
+        if (!ps3::decrypt_self(self, keys, with, elf, error) || !wanted(elf.size())) continue;
+        std::error_code ec;
+        std::filesystem::create_directories(port::path_utf8(kept(t)).parent_path(), ec);
+        if (write_text_file(kept(t), elf)) return kept(t);
+    }
+    return "";
+}
+
+// the decrypted EBOOT the import reads: the chosen one, else EBOOT.elf in the folders and their title folders' USRDIR,
+// else the one the launcher decrypts itself (auto_elf: with the player's PS3 key file)
+std::string elf_path(const std::string &chosen, const std::vector<std::string> &folders, const std::vector<std::string> &own,
+                     const std::vector<std::string> &ids, std::initializer_list<uint64_t> sizes) {
     std::string path = chosen;
     if (path.empty())
         for (auto &f : folders) {
@@ -3045,15 +3149,16 @@ std::string elf_path(const std::string &chosen, const std::vector<std::string> &
             for (auto &t : ps3_titles(f))
                 if (path.empty() && is_file(join(join(t, "USRDIR"), "EBOOT.elf"))) path = join(join(t, "USRDIR"), "EBOOT.elf");
         }
+    if (path.empty()) path = auto_elf(folders, own, ids, sizes);
     return path;
 }
-StepCheck elf_check(const std::string &chosen, const std::vector<std::string> &folders, const char *game) {
+StepCheck elf_check(const std::string &path, const std::string &chosen, const char *game) {
     StepCheck c;
-    const std::string path = elf_path(chosen, folders);
     if (path.empty()) {
         c.state = "bad";
-        c.reason = std::string("No decrypted EBOOT found. In RPCS3: Utilities > Decrypt PS3 Binaries, pick ") + game +
-                   "'s USRDIR/EBOOT.BIN (of the update), then choose the EBOOT.elf it writes.";
+        c.reason = std::string("No decrypted EBOOT found. With a PS3 key file at ") + ps3_keys_file() +
+                   " the launcher decrypts " + game + "'s USRDIR/EBOOT.BIN (of the update) itself. Or in RPCS3: Utilities > "
+                   "Decrypt PS3 Binaries, pick that EBOOT.BIN, then choose the EBOOT.elf it writes.";
         return c;
     }
     // the first 4 bytes only (port::read refuses a file bigger than its limit: an 18 MB EBOOT read as "unreadable")
@@ -3067,13 +3172,77 @@ StepCheck elf_check(const std::string &chosen, const std::vector<std::string> &f
         c.reason = "Decrypted EBOOT: " + path + (chosen.empty() ? " (found by itself)" : "");
     } else if (head.compare(0, 3, "SCE") == 0) {
         c.state = "bad";
-        c.reason = "This EBOOT is still encrypted. Decrypt it in RPCS3 (Utilities > Decrypt PS3 Binaries) and choose the "
-                   ".elf it writes.";
+        c.reason = "This EBOOT is still encrypted. Clear the chosen file: with a PS3 key file at " + ps3_keys_file() +
+                   " the launcher decrypts the EBOOT.BIN in your folders itself. Or decrypt it in RPCS3 (Utilities > "
+                   "Decrypt PS3 Binaries) and choose the .elf it writes.";
     } else {
         c.state = "bad";
         c.reason = "This is not an EBOOT (no ELF header): " + path;
     }
     return c;
+}
+// the EBOOT each import reads: elf_path with that game's title ids and the version its import is made for
+std::string u3_elf_path(const std::string &chosen, const std::vector<std::string> &folders) {
+    return elf_path(chosen, folders, {}, ps3titles::u3_ids(), {known_builds::U3_PS3_119_ELF});
+}
+std::string u2_elf_path(const std::string &chosen, const std::string &ps3) {
+    if (ps3.empty()) return elf_path(chosen, {}, {}, {}, {});
+    return elf_path(chosen, {ps3}, {ps3}, ps3titles::u2_ids(), {known_builds::U2_PS3_110_ELF, known_builds::U2_PS3_109_ELF});
+}
+
+// Step 1's other way (pages.cpp pkg_rows): the chosen PS3 package (<prefix>ps3_pkg) installed with its RAP
+// (<prefix>ps3_rap) into <data>/ps3/game, in the background (ps3::install_pkg: nothing is written unless the RAP unlocks
+// the package's own EBOOT). Then the import uses it: Uncharted 3 gets that folder in its list, Uncharted 2 the installed
+// title folder as its game folder. prefix: "u3mp_" or "u2mp_".
+void ps3_install(const std::string &prefix) {
+    static std::atomic<bool> busy{false};
+    if (busy) {
+        tell("info", "A PS3 package is being installed: wait until it has finished.");
+        return;
+    }
+    const std::string pkg = text(g.config, (prefix + "ps3_pkg").c_str()), rap = text(g.config, (prefix + "ps3_rap").c_str());
+    if (pkg.empty()) {
+        tell("info", "Choose the PS3 package (.pkg) first.");
+        return;
+    }
+    if (rap.empty()) {
+        tell("info", "A PS3 package is installed only with its licence: choose its RAP file too. Without one, choose "
+                     "your folders as before.");
+        return;
+    }
+    ps3::Keys keys;
+    std::string error;
+    if (!ps3_keys(keys, error)) {
+        tell("warning", error);
+        return;
+    }
+    busy = true;
+    const std::string games = join(ps3_dir(), "game");
+    auto result = std::make_shared<std::pair<std::string, std::string>>();   // the title id, the error
+    tell("info", "Installing the PS3 package into " + games + ". This takes a few minutes; you are told when it is done.");
+    background(
+        [=] {
+            if (!ps3::install_pkg(port::path_utf8(pkg), port::path_utf8(rap), port::path_utf8(games), keys, result->first,
+                                  result->second) && result->second.empty())
+                result->second = "unknown error";
+        },
+        [=] {
+            busy = false;
+            if (!result->second.empty()) {
+                tell("warning", "The PS3 package was not installed: " + result->second);
+                return;
+            }
+            const std::string title = join(games, result->first);
+            if (prefix == "u3mp_") {
+                const Value *old = g.config.get("u3mp_ps3_u3");
+                Value list = old && old->kind == Value::Array ? *old : array();
+                bool there = false;
+                for (auto &f : list.items) there = there || text(&f) == games;
+                if (!there) list.items.push_back(Value::text(games));
+                change_config("u3mp_ps3_u3", list);
+            } else change_config("u2mp_ps3", Value::text(title));
+            tell("info", "Installed into " + title + ", with its EBOOT decrypted. The import now uses it.");
+        });
 }
 StepCheck space_check(const std::string &folder, double need_gb) {
     StepCheck c;
@@ -3142,7 +3311,7 @@ Value u3_checks(const Value &state) {
     if (chosen_elf.empty()) chosen_elf = text(state, "ps3_elf");
     // a release the launcher does not list counts when its update install holds update 1.19 (dlc-patch18.psarc) and the
     // decrypted EBOOT has 1.19's exact size (known_builds.h)
-    const bool elf_119 = known_builds::bytes_of(port::path_utf8(elf_path(chosen_elf, folders))) == known_builds::U3_PS3_119_ELF;
+    const bool elf_119 = known_builds::bytes_of(port::path_utf8(u3_elf_path(chosen_elf, folders))) == known_builds::U3_PS3_119_ELF;
     for (auto &f : folders) {
         if (!exists(f)) { missing = f; continue; }
         if (u3_disc_folder(f) && disc_at.empty()) disc_at = f;
@@ -3178,7 +3347,7 @@ Value u3_checks(const Value &state) {
     c.set("dns", step_value(dns_check("u3mp_dns", data2)));
     std::string elf = text(g.config, "u3mp_ps3_elf");
     if (elf.empty()) elf = text(state, "ps3_elf");
-    StepCheck elf_step = elf_check(elf, folders, "Uncharted 3");
+    StepCheck elf_step = elf_check(u3_elf_path(elf, folders), elf, "Uncharted 3");
     kept_ok(disc, state);
     kept_ok(rpcs3, state);
     kept_ok(elf_step, state);
@@ -3195,7 +3364,7 @@ Value u2_checks() {
     const std::vector<std::string> titles = ps3_titles(ps3);   // Uncharted 2's own install folders count, no other game's
     // a listed release, or one whose decrypted EBOOT has the exact size of 1.10 or 1.09 (known_builds.h: another
     // region's copy)
-    const uint64_t u2_elf = known_builds::bytes_of(port::path_utf8(elf_path(text(g.config, "u2mp_ps3_elf"), {ps3})));
+    const uint64_t u2_elf = known_builds::bytes_of(port::path_utf8(u2_elf_path(text(g.config, "u2mp_ps3_elf"), ps3)));
     const bool u2_title =
         std::any_of(titles.begin(), titles.end(), [](const std::string &t) { return title_of(t, ps3titles::u2_ids()); }) ||
         (!titles.empty() && (u2_elf == known_builds::U2_PS3_110_ELF || u2_elf == known_builds::U2_PS3_109_ELF));
@@ -3217,7 +3386,7 @@ Value u2_checks() {
     c.set("ps3", step_value(folder));
     c.set("rdata", step_value(rdata));
     c.set("dns", step_value(dns_check("u2mp_dns", !found.empty())));
-    StepCheck elf_step = elf_check(text(g.config, "u2mp_ps3_elf"), {ps3}, "Uncharted 2");
+    StepCheck elf_step = elf_check(u2_elf_path(text(g.config, "u2mp_ps3_elf"), ps3), text(g.config, "u2mp_ps3_elf"), "Uncharted 2");
     const Value kept_state = u2_state();
     kept_ok(folder, kept_state);
     kept_ok(elf_step, kept_state);
@@ -4013,6 +4182,17 @@ void call(const std::string &name, const Value *value) {
             if (!text(&a).empty()) change_config("u2mp_ps3_elf", a);
         });
     } else if (name == "u2mp_ps3_elf_clear") change_config("u2mp_ps3_elf", Value::text(""));
+    // step 1's other way, both games: a PS3 package and its RAP licence (ps3_install)
+    else if (name == "u3mp_pkg_choose" || name == "u2mp_pkg_choose" || name == "u3mp_pkg_rap" || name == "u2mp_pkg_rap") {
+        const std::string prefix = name.substr(0, 5);
+        const bool pkg = name.compare(name.size() - 6, 6, "choose") == 0;
+        Value types = array();
+        types.items = {pkg ? pair("PS3 package", "*.pkg") : pair("RAP licence", "*.rap"), pair("All files", "*.*")};
+        ask_path("open", pkg ? "Pick the PS3 package (.pkg)" : "Pick the package's RAP licence (<content id>.rap)", "", types,
+                 [prefix, pkg](const Value &a) {
+                     if (!text(&a).empty()) change_config(prefix + (pkg ? "ps3_pkg" : "ps3_rap"), a);
+                 });
+    } else if (name == "u3mp_pkg_install" || name == "u2mp_pkg_install") ps3_install(name.substr(0, 5));
     else if (name == "u2mp_dir_change") {
         if (u2_running()) tell("info", "The import is running: change the folder when it has finished.");
         else

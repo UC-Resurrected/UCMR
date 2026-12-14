@@ -1,0 +1,61 @@
+// ps3.h - the PS3 file formats the launcher reads by itself, so a player no longer needs RPCS3 to prepare the import:
+// a SELF (EBOOT.BIN, .sprx, .self) decrypted into its ELF, a RAP licence file turned into its licence key, and a PS3
+// game package (.pkg) installed into a folder laid out like RPCS3's dev_hdd0/game. Part of uncharted_native.dll;
+// Windows, Linux and macOS.
+//
+// No key is part of this source: the decryption keys come from a text file the player provides (load_keys). Without it
+// the launcher works as before, with the folders and the EBOOT.elf the player made in RPCS3.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <utility>
+
+namespace ps3 {
+
+using Key16 = std::array<uint8_t, 16>;
+
+// The keys from the player's key file. One line per key, "#" starts a comment, values in hex:
+//   self app <revision> <erk: 32 bytes> <riv: 16 bytes>     keys of a game executable (program type APP)
+//   self npdrm <revision> <erk> <riv>                       keys of an NPDRM executable (store and update builds)
+//   klic-free / klic-key / rap-key / rap-pbox / rap-e1 / rap-e2 / pkg-key <16 bytes>
+struct Keys {
+    struct Self {
+        std::array<uint8_t, 32> erk{};
+        Key16 riv{};
+    };
+    std::map<std::pair<uint32_t, uint32_t>, Self> self;   // (program type: 4 APP, 8 NPDRM; key revision) -> keys
+    Key16 klic_free{}, klic_key{}, rap_key{}, rap_pbox{}, rap_e1{}, rap_e2{}, pkg_key{};
+    bool has_klic_free = false, has_klic_key = false, has_rap = false, has_pkg_key = false;
+};
+
+// Reads a key file. False with a reason when it cannot be read or a line is not understood.
+bool load_keys(const std::filesystem::path &file, Keys &keys, std::string &error);
+
+// The licence key a RAP file (16 bytes, named <content id>.rap) stands for.
+bool rap_licence(const std::filesystem::path &rap, const Keys &keys, Key16 &licence, std::string &error);
+
+// What a SELF says about its licence: the content id and the licence type of its NPDRM header (1 network, 2 local:
+// both need the RAP; 3 free: needs none). npdrm is false for a SELF without that header (a disc executable).
+struct SelfInfo {
+    bool npdrm = false;
+    int licence = 0;
+    std::string content_id;
+};
+
+// Reads the NPDRM header of a SELF without decrypting it. False when the file is not a SELF.
+bool self_info(const std::string &self, SelfInfo &info);
+
+// Decrypts a SELF into its ELF. licence: the RAP's key, needed for a paid (network or local) licence, else null.
+bool decrypt_self(const std::string &self, const Keys &keys, const Key16 *licence, std::string &elf, std::string &error);
+
+// Installs a PS3 game package into games/<title id>, with USRDIR/EBOOT.elf decrypted beside its EBOOT.BIN. A package is
+// installed only with its RAP: a file named <the package's content id>.rap whose licence key decrypts the package's
+// own USRDIR/EBOOT.BIN. Nothing is written when that check fails. title_id: the folder it went into.
+bool install_pkg(const std::filesystem::path &pkg, const std::filesystem::path &rap, const std::filesystem::path &games,
+                 const Keys &keys, std::string &title_id, std::string &error);
+
+}  // namespace ps3
