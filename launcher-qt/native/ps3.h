@@ -24,15 +24,15 @@ using Key16 = std::array<uint8_t, 16>;
 // The keys from the player's key file. One line per key, "#" starts a comment, values in hex:
 //   self app <revision> <erk: 32 bytes> <riv: 16 bytes>     keys of a game executable (program type APP)
 //   self npdrm <revision> <erk> <riv>                       keys of an NPDRM executable (store and update builds)
-//   klic-free / klic-key / rap-key / rap-pbox / rap-e1 / rap-e2 / pkg-key <16 bytes>
+//   klic-free / klic-key / rap-key / rap-pbox / rap-e1 / rap-e2 / pkg-key / edat-key-0 / edat-key-1 / edat-iv <16 bytes>
 struct Keys {
     struct Self {
         std::array<uint8_t, 32> erk{};
         Key16 riv{};
     };
     std::map<std::pair<uint32_t, uint32_t>, Self> self;   // (program type: 4 APP, 8 NPDRM; key revision) -> keys
-    Key16 klic_free{}, klic_key{}, rap_key{}, rap_pbox{}, rap_e1{}, rap_e2{}, pkg_key{};
-    bool has_klic_free = false, has_klic_key = false, has_rap = false, has_pkg_key = false;
+    Key16 klic_free{}, klic_key{}, rap_key{}, rap_pbox{}, rap_e1{}, rap_e2{}, pkg_key{}, edat_key0{}, edat_key1{}, edat_iv{};
+    bool has_klic_free = false, has_klic_key = false, has_rap = false, has_pkg_key = false, has_edat = false;
 };
 
 // Reads a key file. False with a reason when it cannot be read or a line is not understood.
@@ -65,8 +65,10 @@ bool decrypt_self(const std::string &self, const Keys &keys, const Key16 *licenc
 // Installs a PS3 game package into games/<title id>, with USRDIR/EBOOT.elf decrypted beside its EBOOT.BIN. A package is
 // installed only with its RAP: a file named <the package's content id>.rap whose licence key decrypts the package's
 // own USRDIR/EBOOT.BIN. The one exception is a free (licence-free) update that free_ok accepts (it is given the decrypted
-// EBOOT): it needs no RAP, and rap is not used. A package without an EBOOT (DLC) is installed only with a readable RAP
-// named after its content id and a paid licence file (NPD header) of that content id among its files; its files are
+// EBOOT): it needs no RAP, and rap is not used. A package without an EBOOT (DLC) is installed only with the RAP named
+// after its content id, whose licence key opens the package's paid licence files (EDAT) of that content id, as RPCS3
+// checks it: there must be at least one. A licence file without data (Uncharted's DLC licences hold none) has nothing
+// the key could open, so there, as in RPCS3, the RAP is found by its name alone. Its files are
 // added to the title's folder without replacing the title's own top-level files (PARAM.SFO and the like). Nothing is
 // written when these checks fail. title_id: the folder it went into; update: it was such an update; dlc: it was DLC.
 bool install_pkg(const std::filesystem::path &pkg, const std::filesystem::path &rap, const std::filesystem::path &games,

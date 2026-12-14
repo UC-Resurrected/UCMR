@@ -3,6 +3,7 @@
 #include "ps3.h"
 
 #include "inflate.h"
+#include "sha1.h"
 
 #include <algorithm>
 #include <cctype>
@@ -249,13 +250,15 @@ bool load_keys(const fs::path &file, Keys &keys, std::string &error) {
             const std::pair<const char *, Key16 *> named[] = {
                 {"klic-free", &keys.klic_free}, {"klic-key", &keys.klic_key}, {"rap-key", &keys.rap_key},
                 {"rap-pbox", &keys.rap_pbox}, {"rap-e1", &keys.rap_e1}, {"rap-e2", &keys.rap_e2},
-                {"pkg-key", &keys.pkg_key}};
+                {"pkg-key", &keys.pkg_key}, {"edat-key-0", &keys.edat_key0}, {"edat-key-1", &keys.edat_key1},
+                {"edat-iv", &keys.edat_iv}};
             for (auto &n : named)
                 if (w[0] == n.first) ok = hex_bytes(w[1], n.second->data(), 16);
             if (ok && w[0] == "klic-free") keys.has_klic_free = true;
             if (ok && w[0] == "klic-key") keys.has_klic_key = true;
             if (ok && w[0] == "pkg-key") keys.has_pkg_key = true;
             if (ok && w[0].compare(0, 4, "rap-") == 0) keys.has_rap = true;   // checked as a set in rap_licence
+            if (ok && w[0].compare(0, 5, "edat-") == 0) keys.has_edat = true;
         }
         if (!ok) {
             error = "Line " + std::to_string(number) + " of the PS3 key file is not understood: " + utf8(file);
@@ -323,7 +326,8 @@ bool keys_from_rpcs3(const std::string &header, const std::string &source, Keys 
     const std::pair<const char *, Key16 *> named[] = {
         {"PKG_AES_KEY", &keys.pkg_key}, {"NP_KLIC_FREE", &keys.klic_free}, {"NP_KLIC_KEY", &keys.klic_key},
         {"RAP_KEY", &keys.rap_key},     {"RAP_PBOX", &keys.rap_pbox},      {"RAP_E1", &keys.rap_e1},
-        {"RAP_E2", &keys.rap_e2}};
+        {"RAP_E2", &keys.rap_e2},       {"EDAT_KEY_0", &keys.edat_key0},   {"EDAT_KEY_1", &keys.edat_key1},
+        {"EDAT_IV", &keys.edat_iv}};
     for (const auto &[name, key] : named) {
         const std::string head = std::string("constexpr u8 ") + name + "[";
         const size_t at = header.find(head);
@@ -334,7 +338,7 @@ bool keys_from_rpcs3(const std::string &header, const std::string &source, Keys 
         for (size_t p = body.find("0x"); p != std::string::npos; p = body.find("0x", p + 2)) hex += body.substr(p + 2, 2);
         if (hex.size() != 32 || !hex_bytes(hex, key->data(), 16)) return false;
     }
-    keys.has_klic_free = keys.has_klic_key = keys.has_rap = keys.has_pkg_key = true;
+    keys.has_klic_free = keys.has_klic_key = keys.has_rap = keys.has_pkg_key = keys.has_edat = true;
     error.clear();
     return true;
 }
@@ -600,6 +604,128 @@ bool safe_name(const std::string &name) {
     return true;
 }
 
+// AES-CMAC (RFC 4493) of data under a 16-byte key
+Key16 aes_cmac(const uint8_t *key, const uint8_t *data, size_t n) {
+    const Aes aes(key, 128);
+    uint8_t l[16] = {}, k1[16], k2[16];
+    aes.encrypt(l, l);
+    const auto twice = [](const uint8_t *in, uint8_t *out) {   // doubling in GF(2^128)
+        for (int i = 0; i < 16; ++i) out[i] = uint8_t(in[i] << 1 | (i < 15 ? in[i + 1] >> 7 : 0));
+        if (in[0] & 0x80) out[15] ^= 0x87;
+    };
+    twice(l, k1);
+    twice(k1, k2);
+    const size_t blocks = n ? (n + 15) / 16 : 1;
+    uint8_t x[16] = {};
+    for (size_t b = 0; b < blocks; ++b) {
+        uint8_t m[16] = {};
+        const size_t take = std::min<size_t>(16, n - std::min(n, b * 16));
+        if (take) std::memcpy(m, data + b * 16, take);
+        if (b + 1 == blocks) {
+            if (take < 16) m[take] = 0x80;
+            for (int i = 0; i < 16; ++i) m[i] ^= take == 16 ? k1[i] : k2[i];
+        }
+        for (int i = 0; i < 16; ++i) x[i] ^= m[i];
+        aes.encrypt(x, x);
+    }
+    Key16 out;
+    std::memcpy(out.data(), x, 16);
+    return out;
+}
+
+// HMAC-SHA1 (RFC 2104) of data under a key of key_n bytes (at most 64)
+std::array<uint8_t, 20> hmac_sha1(const uint8_t *key, size_t key_n, const uint8_t *data, size_t n) {
+    uint8_t pad[64] = {};
+    std::memcpy(pad, key, std::min<size_t>(key_n, 64));
+    sha1::Hash h;
+    std::array<uint8_t, 20> inner, out;
+    for (uint8_t &c : pad) c ^= 0x36;
+    h.update(pad, 64);
+    h.update(data, n);
+    h.finish(inner.data());
+    for (uint8_t &c : pad) c ^= 0x36 ^ 0x5c;
+    h.update(pad, 64);
+    h.update(inner.data(), 20);
+    h.finish(out.data());
+    return out;
+}
+
+// Whether the licence key `rif` (from the RAP: rap_licence) opens an NPDRM data file (EDAT): its first data block's
+// keyed hash must match, the check RPCS3 makes when it opens such a file with a RAP. The file layout: an 0x80-byte NPD
+// header (version at 4, digest at 0x40, dev hash at 0x60), then flags, block size and file size, then the blocks'
+// metadata from 0x100 (per block a hash; with flag 0x20 it precedes each block, with flag 1 (compressed) it also names
+// where the block is). The block's hash key is the block's own key (the dev hash's first 12 bytes, zero in NPD version 0
+// and 1, then the block number) encrypted under the licence key, once more with flag 0x10; with flag 8 it is decrypted
+// with the EDAT key (the second one for NPD version 4). The hash is AES-CMAC, or HMAC-SHA1 with flag 0x10 (the full 20
+// bytes with flag 0x20 as well), over the block as stored, padded to 16 bytes.
+bool edat_opens(const std::string &edat, const Key16 &rif, const Keys &keys, std::string &error) {
+    Bytes b{edat};
+    const uint64_t version = b.be(4, 4), flags = b.be(0x80, 4), block_size = b.be(0x84, 4), file_size = b.be(0x88, 8);
+    if (!b.ok || block_size == 0 || block_size > (64u << 20)) {
+        error = "The package's licence file is damaged.";
+        return false;
+    }
+    if (flags & 0x80000000u) {
+        error = "The package's licence file is a debug one, not a retail licence.";
+        return false;
+    }
+    if (file_size == 0) return true;   // nothing to decrypt (RPCS3 accepts it as well)
+    const uint64_t blocks = (file_size + block_size - 1) / block_size;
+    const bool compressed = flags & 1, inline_meta = flags & 0x20, twice = flags & 0x10;
+    uint8_t want[20] = {};
+    uint64_t at = 0, length = 0;
+    if (compressed) {
+        const uint8_t *m = b.ptr(0x100, 0x20);
+        if (!m) { error = "The package's licence file is damaged."; return false; }
+        uint8_t place[16];   // where the block is: plain in NPD version 0 and 1, else mixed with the metadata's other bytes
+        for (int i = 0; i < 16; ++i) {
+            const int g = i / 4, j = i % 4;
+            const int first[4] = {0x0c, 0x04, 0x0c, 0x04}, second[4] = {0x08, 0x08, 0x00, 0x00};
+            place[i] = version <= 1 ? m[0x10 + i] : uint8_t(m[first[g] + j] ^ m[second[g] + j] ^ m[0x10 + i]);
+        }
+        Bytes p{std::string(reinterpret_cast<const char *>(place), 16)};
+        at = p.be(0, 8);
+        length = p.be(8, 4);
+        std::memcpy(want, m, 16);
+    } else if (inline_meta) {
+        const uint8_t *m = b.ptr(0x100, 0x20);
+        if (!m) { error = "The package's licence file is damaged."; return false; }
+        for (int i = 0; i < 20; ++i) want[i] = i < 16 ? uint8_t(m[i] ^ m[i + 16]) : m[i];
+        at = 0x100 + 0x20;
+        length = blocks == 1 && file_size % block_size ? file_size % block_size : block_size;
+    } else {
+        const uint8_t *m = b.ptr(0x100, 0x10);
+        if (!m) { error = "The package's licence file is damaged."; return false; }
+        std::memcpy(want, m, 16);
+        at = 0x100 + blocks * 0x10;
+        length = blocks == 1 && file_size % block_size ? file_size % block_size : block_size;
+    }
+    if (length > (64u << 20)) { error = "The package's licence file is damaged."; return false; }
+    std::string block(size_t((length + 15) & ~uint64_t(15)), '\0');   // padded to 16 bytes with zeros past the file's end
+    if (at < edat.size()) edat.copy(&block[0], std::min<size_t>(block.size(), edat.size() - size_t(at)), size_t(at));
+
+    // the block's hash key
+    uint8_t key[16] = {}, hash_key[20] = {};
+    if (version > 1)
+        if (const uint8_t *dev = b.ptr(0x60, 12)) std::memcpy(key, dev, 12);
+    key[15] = 0;   // block 0
+    const Aes lic(rif.data(), 128);
+    lic.encrypt(key, key);
+    if (twice) lic.encrypt(key, key);
+    std::memcpy(hash_key, key, 16);
+    if (flags & 8) {   // the hash key is stored encrypted under the EDAT key
+        if (!keys.has_edat) { error = "RPCS3's key files have no EDAT keys."; return false; }
+        cbc_decrypt(Aes((version == 4 ? keys.edat_key1 : keys.edat_key0).data(), 128), keys.edat_iv.data(), hash_key, 16);
+    }
+    const auto *data = reinterpret_cast<const uint8_t *>(block.data());
+    bool ok;
+    if (!twice) ok = std::memcmp(aes_cmac(hash_key, data, block.size()).data(), want, 16) == 0;
+    else if (!inline_meta) ok = std::memcmp(hmac_sha1(hash_key, 16, data, block.size()).data(), want, 16) == 0;
+    else ok = std::memcmp(hmac_sha1(hash_key, 20, data, block.size()).data(), want, 20) == 0;
+    if (!ok) error = "This RAP licence does not open the package's licence file.";
+    return ok;
+}
+
 bool title_id_ok(const std::string &id) {
     if (id.size() != 9) return false;
     for (size_t k = 0; k < 9; ++k)
@@ -663,23 +789,34 @@ bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games
         return false;
     };
     std::string self, elf;
-    if (eboot == entries.end()) {   // DLC: its paid licence file, and the RAP of its content id
-        bool licensed = false;
+    if (eboot == entries.end()) {   // DLC: the RAP of its content id must open its paid licence files (EDAT)
+        std::vector<const Entry *> licences;
         for (const Entry &e : entries) {
             std::string npd;
-            if (e.folder || e.size < 0x40 || !p.read(e.offset, 0x40, npd) || npd.compare(0, 4, std::string("NPD\0", 4)) != 0)
+            if (e.folder || e.size < 0x90 || !p.read(e.offset, 0x40, npd) || npd.compare(0, 4, std::string("NPD\0", 4)) != 0)
                 continue;
             Bytes n{npd};
             const std::string id = npd.substr(0x10, 0x30);
             const uint64_t licence = n.be(8, 4) & 3;
-            licensed = licensed || (id.substr(0, id.find('\0')) == cid && (licence == 1 || licence == 2));
+            if (id.substr(0, id.find('\0')) == cid && (licence == 1 || licence == 2)) licences.push_back(&e);
         }
-        if (!licensed) {
+        if (licences.empty()) {
             error = "This PS3 package has no EBOOT and no licence file of its own (" + cid + "), so it is not installed.";
             return false;
         }
         Key16 licence;
         if (!rap_named() || !rap_licence(rap, keys, licence, error)) return false;
+        for (const Entry *e : licences) {
+            std::string edat;
+            if (!p.read(e->offset, std::min<uint64_t>(e->size, 64u << 20), edat)) {
+                error = "This PS3 package's licence file cannot be read: " + e->name;
+                return false;
+            }
+            if (!edat_opens(edat, licence, keys, error)) {
+                error += " (" + e->name + ")";
+                return false;
+            }
+        }
         dlc = true;
     } else if (!p.read(eboot->offset, eboot->size, self)) {
         error = "This PS3 package's EBOOT.BIN cannot be read.";
