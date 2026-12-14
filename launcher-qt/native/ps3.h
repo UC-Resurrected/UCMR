@@ -65,10 +65,12 @@ bool decrypt_self(const std::string &self, const Keys &keys, const Key16 *licenc
 // Installs a PS3 game package into games/<title id>, with USRDIR/EBOOT.elf decrypted beside its EBOOT.BIN. A package is
 // installed only with its RAP: a file named <the package's content id>.rap whose licence key decrypts the package's
 // own USRDIR/EBOOT.BIN. The one exception is a free (licence-free) update that free_ok accepts (it is given the decrypted
-// EBOOT): it needs no RAP, and rap is not used. Nothing is written when these checks fail. title_id: the folder it went
-// into; update: it was such an update.
+// EBOOT): it needs no RAP, and rap is not used. A package without an EBOOT (DLC) is installed only with a readable RAP
+// named after its content id and a paid licence file (NPD header) of that content id among its files; its files are
+// added to the title's folder without replacing the title's own top-level files (PARAM.SFO and the like). Nothing is
+// written when these checks fail. title_id: the folder it went into; update: it was such an update; dlc: it was DLC.
 bool install_pkg(const std::filesystem::path &pkg, const std::filesystem::path &rap, const std::filesystem::path &games,
                  const Keys &keys, const std::function<bool(const std::string &elf)> &free_ok, std::string &title_id,
-                 bool &update, std::string &error);
+                 bool &update, bool &dlc, std::string &error);
 
 }  // namespace ps3

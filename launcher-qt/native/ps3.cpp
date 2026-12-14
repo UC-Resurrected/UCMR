@@ -611,8 +611,8 @@ bool title_id_ok(const std::string &id) {
 
 bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games, const Keys &keys,
                  const std::function<bool(const std::string &elf)> &free_ok, std::string &title_id, bool &update,
-                 std::string &error) {
-    update = false;
+                 bool &dlc, std::string &error) {
+    update = dlc = false;
     Package p;
     if (!p.open(pkg, keys, error)) return false;
     const std::string &cid = p.content_id();
@@ -654,14 +654,41 @@ bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games
     const auto eboot = std::find_if(entries.begin(), entries.end(), [](const Entry &e) {
         return !e.folder && e.name == "USRDIR/EBOOT.BIN";
     });
+    const auto rap_named = [&] {   // the RAP chosen is <content id>.rap
+        std::string ext = utf8(rap.extension());
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](char c) { return char(std::tolower((unsigned char)c)); });
+        if (!rap.empty() && ext == ".rap" && utf8(rap.stem()) == cid) return true;
+        error = "A PS3 package is installed only with its licence: choose " + cid + ".rap" +
+                (rap.empty() ? std::string() : " (the chosen file is " + utf8(rap.filename()) + ")");
+        return false;
+    };
     std::string self, elf;
-    if (eboot == entries.end() || !p.read(eboot->offset, eboot->size, self)) {
-        error = "This PS3 package has no USRDIR/EBOOT.BIN, so its licence cannot be checked.";
+    if (eboot == entries.end()) {   // DLC: its paid licence file, and the RAP of its content id
+        bool licensed = false;
+        for (const Entry &e : entries) {
+            std::string npd;
+            if (e.folder || e.size < 0x40 || !p.read(e.offset, 0x40, npd) || npd.compare(0, 4, std::string("NPD\0", 4)) != 0)
+                continue;
+            Bytes n{npd};
+            const std::string id = npd.substr(0x10, 0x30);
+            const uint64_t licence = n.be(8, 4) & 3;
+            licensed = licensed || (id.substr(0, id.find('\0')) == cid && (licence == 1 || licence == 2));
+        }
+        if (!licensed) {
+            error = "This PS3 package has no EBOOT and no licence file of its own (" + cid + "), so it is not installed.";
+            return false;
+        }
+        Key16 licence;
+        if (!rap_named() || !rap_licence(rap, keys, licence, error)) return false;
+        dlc = true;
+    } else if (!p.read(eboot->offset, eboot->size, self)) {
+        error = "This PS3 package's EBOOT.BIN cannot be read.";
         return false;
     }
     SelfInfo info;
-    const bool known = self_info(self, info) && info.npdrm && info.content_id == cid;
-    if (known && info.licence == 3) {   // free: only the updates the caller accepts
+    const bool known = !dlc && self_info(self, info) && info.npdrm && info.content_id == cid;
+    if (dlc) {
+    } else if (known && info.licence == 3) {   // free: only the updates the caller accepts
         if (!decrypt_self(self, keys, nullptr, elf, error)) return false;
         if (!free_ok || !free_ok(elf)) {
             error = "Only the game's own update packages (Uncharted 3 1.19, Uncharted 2 1.09 or 1.10) are installed "
@@ -670,15 +697,7 @@ bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games
         }
         update = true;
     } else {
-        const std::string rap_name = utf8(rap.filename()), rap_stem = utf8(rap.stem());
-        std::string rap_ext = utf8(rap.extension());
-        std::transform(rap_ext.begin(), rap_ext.end(), rap_ext.begin(),
-                       [](char c) { return char(std::tolower((unsigned char)c)); });
-        if (rap.empty() || rap_ext != ".rap" || rap_stem != cid) {
-            error = "A PS3 package is installed only with its licence: choose " + cid + ".rap" +
-                    (rap.empty() ? std::string() : " (the chosen file is " + rap_name + ")");
-            return false;
-        }
+        if (!rap_named()) return false;
         Key16 licence;
         if (!rap_licence(rap, keys, licence, error)) return false;
         if (!known || (info.licence != 1 && info.licence != 2)) {
@@ -698,6 +717,7 @@ bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games
             fs::create_directories(out, ec);
             continue;
         }
+        if (dlc && e.name.find('/') == std::string::npos && fs::exists(out, ec)) continue;   // the title's own
         fs::create_directories(out.parent_path(), ec);
         std::ofstream o(out, std::ios::binary | std::ios::trunc);
         std::string chunk;
@@ -713,6 +733,7 @@ bool install_pkg(const fs::path &pkg, const fs::path &rap, const fs::path &games
             return false;
         }
     }
+    if (dlc) return true;
     std::ofstream o(root / "USRDIR" / "EBOOT.elf", std::ios::binary | std::ios::trunc);
     if (!o.write(elf.data(), std::streamsize(elf.size()))) {
         error = "The decrypted EBOOT cannot be written into " + utf8(root);

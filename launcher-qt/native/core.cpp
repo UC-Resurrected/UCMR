@@ -1889,6 +1889,7 @@ U2Dlc u2_dlc_source() {
     if (const Value *f = g.config.get("u3mp_ps3_u3"))
         for (auto &x : f->items)
             if (!text(&x).empty()) roots.push_back(port::path_utf8(as_path(text(&x))));
+    roots.push_back(port::path_utf8(ps3_games("u2")));   // the packages the launcher installed (ps3_install)
     auto packs = [](const std::string &folder) {   // 0 none, 1 or 2 = one of them, 3 = both
         const std::string main = join(join(join(folder, "USRDIR"), "build"), "main");
         int n = 0;
@@ -3471,9 +3472,9 @@ void ps3_prepare(const std::string &game, std::function<void()> then) {
                 std::error_code ec;
                 std::filesystem::remove_all(staging, ec);
                 std::string title;
-                bool update = false;
+                bool update = false, dlc = false;
                 if (!ps3::install_pkg(port::path_utf8(file), {}, staging, keys, [](const std::string &) { return true; },
-                                      title, update, error) ||
+                                      title, update, dlc, error) ||
                     !move_into(staging / port::path_utf8(title), port::path_utf8(join(plan.games, title)), error)) {
                     *failed = "Installing " + what + " failed: " + error;
                     return;
@@ -3549,18 +3550,20 @@ std::string u2_elf_path(const std::string &chosen, const std::string &ps3) {
                      ps3.empty() ? std::vector<std::string>{} : ps3_found({ps3}).elves);
 }
 
-// Step 1's other way (pages.cpp pkg_rows): the chosen PS3 package (<prefix>ps3_pkg) installed with its RAP
-// (<prefix>ps3_rap) into the game's ps3_data, in its game/ folder, in the background (ps3::install_pkg: nothing is written unless the RAP unlocks
-// the package's own EBOOT). The game's own update packages (U3 1.19, U2 1.09 / 1.10: free, no licence) need no RAP,
-// as in RPCS3. Then the import uses it: Uncharted 3 gets that folder in its list, Uncharted 2 the installed game's
-// title folder as its game folder; an update's decrypted EBOOT becomes the chosen one. prefix: "u3mp_" or "u2mp_".
-void ps3_install(const std::string &prefix) {
+// A PS3 package chosen in step 2 (which "ps3": the game, config <prefix>ps3_pkg / <prefix>ps3_rap) or step 3 ("dlc":
+// a DLC map pack, <prefix>dlc_pkg / <prefix>dlc_rap; pages.cpp game_buttons), installed with its RAP into the game's
+// ps3_data, in its game/ folder, in the background (ps3::install_pkg: nothing is written unless the RAP unlocks the
+// package's own EBOOT, or for DLC is the one named after its content id). The game's own update packages (U3 1.19,
+// U2 1.09 / 1.10: free, no licence) need no RAP, as in RPCS3. Then the import uses it: Uncharted 3 gets that folder in
+// its list, Uncharted 2 an installed game's title folder as its game folder (its DLC search looks in that folder by
+// itself: u2_dlc_source). prefix: "u3mp_" or "u2mp_".
+void ps3_install(const std::string &prefix, const std::string &which) {
     static std::atomic<bool> busy{false};
     if (busy) {
         tell("info", "A PS3 package is being installed: wait until it has finished.");
         return;
     }
-    const std::string pkg = text(g.config, (prefix + "ps3_pkg").c_str()), rap = text(g.config, (prefix + "ps3_rap").c_str());
+    const std::string pkg = text(g.config, (prefix + which + "_pkg").c_str()), rap = text(g.config, (prefix + which + "_rap").c_str());
     if (pkg.empty()) {
         tell("info", "Choose the PS3 package (.pkg) first.");
         return;
@@ -3570,7 +3573,7 @@ void ps3_install(const std::string &prefix) {
     const std::string data = ps3_data(u3 ? "u3" : "u2"), games = join(data, "game");
     const std::vector<uint64_t> updates = u3 ? std::vector<uint64_t>{known_builds::U3_PS3_119_ELF}
                                              : std::vector<uint64_t>{known_builds::U2_PS3_109_ELF, known_builds::U2_PS3_110_ELF};
-    struct Result { std::string title, error; bool update = false; };
+    struct Result { std::string title, error; bool update = false, dlc = false; };
     auto result = std::make_shared<Result>();
     tell("info", "Installing the PS3 package into " + games + ". This takes a few minutes; you are told when it is done.");
     background(
@@ -3581,7 +3584,7 @@ void ps3_install(const std::string &prefix) {
                 return std::find(updates.begin(), updates.end(), uint64_t(elf.size())) != updates.end();
             };
             if (!ps3::install_pkg(port::path_utf8(pkg), port::path_utf8(rap), port::path_utf8(games), keys, free_ok,
-                                  result->title, result->update, result->error) && result->error.empty())
+                                  result->title, result->update, result->dlc, result->error) && result->error.empty())
                 result->error = "unknown error";
         },
         [=] {
@@ -3598,8 +3601,10 @@ void ps3_install(const std::string &prefix) {
                 for (auto &f : list.items) there = there || text(&f) == games;
                 if (!there) list.items.push_back(Value::text(games));
                 change_config("u3mp_ps3_u3", list);
-            } else if (!result->update) change_config("u2mp_ps3", Value::text(title));   // an update keeps the game folder
-            tell("info", "Installed into " + title + ", with its EBOOT decrypted. The import now uses it.");
+            } else if (!result->update && !result->dlc) change_config("u2mp_ps3", Value::text(title));   // the game folder
+            g_cache.clear();
+            tell("info", result->dlc ? "DLC installed into " + title + ". The import now uses its map packs."
+                                     : "Installed into " + title + ", with its EBOOT decrypted. The import now uses it.");
         });
 }
 StepCheck space_check(const std::string &folder, double need_gb) {
@@ -3723,12 +3728,11 @@ Value u3_checks(const Value &state) {
         rpcs3.reason = "Update found in " + update_at + ". The server's game data is downloaded in the game when you play online.";
     } else if (folders.size() > (disc_at.empty() ? 0u : 1u)) {
         rpcs3.state = "ok";
-        rpcs3.reason = "RPCS3 folder chosen: the import uses the DLC map packs it holds. Update 1.19 is downloaded from "
-                       "Sony at Import.";
+        rpcs3.reason = "DLC folder chosen: the import uses the DLC map packs it holds.";
     } else {
         rpcs3.state = "ok";
-        rpcs3.reason = "Optional: choose RPCS3's dev_hdd0/game for your DLC map packs (the import looks in your game "
-                       "folder first). Without DLC the import runs without the map packs.";
+        rpcs3.reason = "Optional: choose RPCS3's dev_hdd0/game, or install a DLC package with its RAP, for your DLC map "
+                       "packs (the import looks in your game folder first). Without DLC the import runs without the map packs.";
     }
     Value c = Value::object();
     c.set("disc", step_value(disc));
@@ -4562,17 +4566,20 @@ void call(const std::string &name, const Value *value) {
             if (!text(&a).empty()) change_config("u2mp_ps3_data", a);
         });
     else if (name == "u2mp_data_clear") change_config("u2mp_ps3_data", Value::text(""));
-    // step 1's other way, both games: a PS3 package and its RAP licence (ps3_install)
-    else if (name == "u3mp_pkg_choose" || name == "u2mp_pkg_choose" || name == "u3mp_pkg_rap" || name == "u2mp_pkg_rap") {
-        const std::string prefix = name.substr(0, 5);
+    // steps 2 and 3, both games: a PS3 package and its RAP licence (ps3_install), the game's ("pkg" buttons, config
+    // ps3_pkg / ps3_rap) or a DLC's ("dlc" buttons, config dlc_pkg / dlc_rap)
+    else if (name == "u3mp_pkg_choose" || name == "u2mp_pkg_choose" || name == "u3mp_pkg_rap" || name == "u2mp_pkg_rap" ||
+             name == "u3mp_dlc_choose" || name == "u2mp_dlc_choose" || name == "u3mp_dlc_rap" || name == "u2mp_dlc_rap") {
+        const std::string prefix = name.substr(0, 5) + (name.compare(5, 3, "dlc") == 0 ? "dlc_" : "ps3_");
         const bool pkg = name.compare(name.size() - 6, 6, "choose") == 0;
         Value types = array();
         types.items = {pkg ? pair("PS3 package", "*.pkg") : pair("RAP licence", "*.rap"), pair("All files", "*.*")};
         ask_path("open", pkg ? "Pick the PS3 package (.pkg)" : "Pick the package's RAP licence (<content id>.rap)", "", types,
                  [prefix, pkg](const Value &a) {
-                     if (!text(&a).empty()) change_config(prefix + (pkg ? "ps3_pkg" : "ps3_rap"), a);
+                     if (!text(&a).empty()) change_config(prefix + (pkg ? "pkg" : "rap"), a);
                  });
-    } else if (name == "u3mp_pkg_install" || name == "u2mp_pkg_install") ps3_install(name.substr(0, 5));
+    } else if (name == "u3mp_pkg_install" || name == "u2mp_pkg_install") ps3_install(name.substr(0, 5), "ps3");
+    else if (name == "u3mp_dlc_install" || name == "u2mp_dlc_install") ps3_install(name.substr(0, 5), "dlc");
     else if (name == "u2mp_dir_change") {
         if (u2_running()) tell("info", "The import is running: change the folder when it has finished.");
         else
