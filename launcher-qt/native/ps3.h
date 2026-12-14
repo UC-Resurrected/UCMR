@@ -1,7 +1,10 @@
 // ps3.h - the PS3 file formats the launcher reads by itself, so a player no longer needs RPCS3 to prepare the import:
-// a SELF (EBOOT.BIN, .sprx, .self) decrypted into its ELF, a RAP licence file turned into its licence key, and a PS3
-// game package (.pkg) installed into a folder laid out like RPCS3's dev_hdd0/game. Part of uncharted_native.dll;
-// Windows, Linux and macOS.
+// a SELF (EBOOT.BIN, .sprx, .self) decrypted into its ELF, a RAP licence file turned into its licence key, a PS3
+// package (.pkg) installed into a folder laid out like RPCS3's dev_hdd0/game, and an EDAT licence check. Part of
+// uncharted_native.dll; Windows, Linux and macOS.
+//
+// Credits: this follows how RPCS3 (https://github.com/RPCS3/rpcs3, GPL v2, by the RPCS3 team) handles these formats,
+// and the keys come from RPCS3's key files. Thanks to the RPCS3 team; this project is not endorsed by RPCS3.
 //
 // No key is part of this source: the launcher reads the keys out of RPCS3's own key files, fetched from RPCS3's
 // repository at a fixed version and checked by their SHA-256 (keys_from_rpcs3, core.cpp ps3_keys), or from a key file

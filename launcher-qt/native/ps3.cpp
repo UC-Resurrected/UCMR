@@ -1,5 +1,6 @@
-// ps3.cpp - see ps3.h. Written from the public descriptions of the PS3 file formats (SELF, NPDRM, RAP, PKG); the
-// keys are read from the player's key file, none is part of this source.
+// ps3.cpp - see ps3.h. Written in C++ from the public descriptions of the PS3 file formats (SELF, NPDRM, RAP, PKG,
+// EDAT) and following RPCS3's handling of them (https://github.com/RPCS3/rpcs3, GPL v2; credits in ps3.h). The keys
+// are read from RPCS3's key files (or the player's keys.txt); none is part of this source.
 #include "ps3.h"
 
 #include "inflate.h"

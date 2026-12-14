@@ -1782,7 +1782,9 @@ const char *const CREDITS = "An unofficial, non-commercial fan project, not affi
                             "Entertainment LLC; PlayStation, PS3 and PS4 are trademarks of Sony Interactive Entertainment Inc. "
                             "Credits: DLSS and DLAA are powered by NVIDIA DLSS technology; NVIDIA, RTX and DLSS are "
                             "trademarks of NVIDIA Corporation. FSR 3.1 is AMD FidelityFX Super Resolution, made by AMD. The "
-                            "camera motion data used for anti-aliasing follows SuperMedo's Uncharted port.";
+                            "camera motion data used for anti-aliasing follows SuperMedo's Uncharted port. The PS3 package "
+                            "install, RAP licences, EBOOT decryption and DLC licence check follow RPCS3 (GPL v2, "
+                            "github.com/RPCS3/rpcs3), whose key files the launcher uses; thanks to the RPCS3 team.";
 
 // TOOLS' buttons: the launcher action each one runs (the Python side's calls(), by name), and its label
 struct ToolButton { const char *action, *label; };

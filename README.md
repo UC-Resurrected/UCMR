@@ -108,6 +108,7 @@ Comment on an issue and wait for a reply before starting. Submit one small fix p
 - [**Eska**](https://github.com/eskatore): macOS build fixes, and the Mac performance work: testing, GPU traces and the analysis that found the cause of the low frame rate on Apple silicon.
 - [**BilalReloaded**](https://github.com/bc160201983) and [**FelipePrado0**](https://github.com/FelipePrado0): the [original runtime](https://github.com/FelipePrado0/gow3_pc) and the [shadPS4](https://github.com/shadps4-emu/shadPS4) video core. Both have already been rewritten in new C++ code.
 - **Online:** [RPCN](https://github.com/RipleyTom/rpcn) by RipleyTom and [RPCS3](https://github.com/RPCS3/rpcs3); this project is independent and not endorsed by either.
+- **PS3 install and decryption:** the launcher's PS3 package install, RAP licences, EBOOT decryption and DLC licence check follow [RPCS3](https://github.com/RPCS3/rpcs3) (GPL v2), and its keys come from RPCS3's own key files, downloaded from RPCS3's repository. Thanks to the RPCS3 team; this project is independent and not endorsed by RPCS3.
 - **Anti-aliasing:** camera motion follows [SuperMedo's Uncharted port](https://github.com/Supermedo/uncharted_pc) (GPL v2).
 - **DLSS / DLAA:** NVIDIA DLSS SDK 310.9.16; bridge adapted from [IFreemz](https://github.com/IFreemz/shadPS4-Bloodborne-DLSS-FSR) (MIT). NVIDIA, RTX and DLSS are NVIDIA trademarks.
 - **Libraries:** FSR, imgui, magic_enum, miniz, xbyak, LibAtrac9, FFmpeg, SDL3, Qt 6 (LGPL v3), Python, Pillow, NumPy, Opus, BearSSL.
