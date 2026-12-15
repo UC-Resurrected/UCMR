@@ -94,7 +94,7 @@ game/round-over checks).
    and a stubbed cinema menu callback remain.
 4. **Online progression back end.** Leaderboards (`sceNpScoreInit`, `RecordScore`,
    `GetRanking*` are not imported on PS4), NetPlayerData publish/fetch over TUS
-   (`0x4c6298`, `0x4c65f8`, `0x4c6e18`, encrypt/decrypt `0x4c4df0/0x4c4cd8`) and the PS3
+   (`0x4c6298`, `0x4c65f8`, `0x4c6e18`, the packet coding pair `0x4c4df0/0x4c4cd8`) and the PS3
    TrophyManager (`0x1735b8`, replaced by a PS4 trophy manager at `b894a8`) are absent. The
    match-side stat code (NetStatGame, money tallies, skill rating, medals) is present but merged
    into a few large PS4 functions (`66d8c0`, `66cb70`), and its log-only PS3 entry points
@@ -300,7 +300,7 @@ is log-only on PS3 and unresolved; the pickup events (types 19..25, 75) are inta
 | leaderboards get rankings | 0x4aa170 | absent | absent | needed PS4 API not imported | sceNpScoreGetRanking* not imported on PS4 |
 | leaderboards record score (sceNpScoreRecordScore) | 0x4ab6d0 | absent | absent | needed PS4 API not imported | sceNpScoreRecordScore is not imported by the PS4 executable |
 | leaderboards init (sceNpScoreInit, title ctx) | 0x4ab854 | absent | absent | needed PS4 API not imported | sceNpScoreInit/CreateTitleCtx are not imported on PS4 (it imports only sceNpScorePollAsync/DeleteRequest) |
-| NetPlayerData::Data::Decrypt | 0x4c4cd8 | - | unresolved | no static pairing (log-only on PS3) |  |
+| NetPlayerData::Data (packet read) | 0x4c4cd8 | - | unresolved | no static pairing (log-only on PS3) |  |
 | NetPlayerData::Data::Encrypt | 0x4c4df0 | - | unresolved | no static pairing (log-only on PS3) |  |
 | NetPlayerData trophy stat counter (kNpdTrophyStatCount*) | 0x4c5268 | 0x661a50 | inlined | inlined (features 67% inside); host alive |  |
 | NetPlayerData::Publish (Save Game Stats thread, TUS) | 0x4c6298 | absent | absent | identifying strings missing on PS4 ("NetPlayerData") | PS4 TUS code lives in d5bb28 (collection-wide) |
