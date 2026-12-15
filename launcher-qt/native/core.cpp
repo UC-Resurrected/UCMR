@@ -3063,10 +3063,15 @@ std::string config_key(std::initializer_list<const char *> keys) {
 bool ps3_has_disc(const std::string &folder) {   // a disc dump's PS3_GAME/USRDIR (Uncharted 3: build/main/pak23.psarc)
     return is_file(join(join(join(folder, "build"), "main"), "pak23.psarc")) || is_file(join(folder, "EBOOT.BIN"));
 }
-// the PS3 title folders in an RPCS3 dev_hdd0/game (or the folder itself when it is one): those with USRDIR
+// the PS3 title folders in an RPCS3 dev_hdd0/game (or the folder itself when it is one): those with USRDIR; for a
+// chosen USRDIR (a title folder's or a disc dump's PS3_GAME/USRDIR) the folder above it
 std::vector<std::string> ps3_titles(const std::string &folder) {
     std::vector<std::string> found;
     if (is_dir(join(folder, "USRDIR"))) found.push_back(folder);
+    const auto self = port::path_utf8(as_path(folder)).lexically_normal();
+    const auto named = self.filename().empty() ? self.parent_path() : self;   // a trailing separator
+    if (lower(port::utf8(named.filename())) == "usrdir" && named.has_parent_path() && named.parent_path() != named)
+        found.push_back(port::utf8(named.parent_path()));
     std::error_code ec;
     for (auto &e : port::fs::directory_iterator(port::path_utf8(folder), ec)) {
         const std::string p = port::utf8(e.path());
@@ -3267,6 +3272,9 @@ struct Ps3Plan {
     std::string data, games, chosen_elf, elf;   // elf: the EBOOT.elf there now (elf_found)
     std::vector<std::string> chosen, folders, own, raps;
     std::vector<const ps3updates::Package *> todo;
+    // Sony's free update, for when the game folder's own EBOOT cannot be decrypted (a store copy without its RAP
+    // licence): its EBOOT needs none
+    std::vector<const ps3updates::Package *> fallback;
     std::vector<uint64_t> sizes;   // the EBOOT builds the import reads (known_builds.h)
     Ps3Found found;                // in the game folders' dumps
 };
@@ -3320,7 +3328,16 @@ Ps3Plan ps3_plan(const std::string &game) {
         for (const auto &pkg : ps3updates::PACKAGES)
             if (pkg.title == id) newest = &pkg;   // the table lists each title's packages oldest first
         if (newest && std::string(newest->version) > have) p.todo.push_back(newest);
+        else if (newest) p.fallback.push_back(newest);   // installed already: only if that install's EBOOT is locked
     }
+    // a title with no update on Sony's server (Uncharted 2's store copies, 1.10 from the start): the first Uncharted 2
+    // release that has one (the order of ps3titles.h, US first); its EBOOT (1.09) is a build the import reads
+    if (!p.u3 && p.todo.empty() && p.fallback.empty())
+        for (const std::string &id : ps3titles::u2_ids()) {
+            for (const auto &pkg : ps3updates::PACKAGES)
+                if (pkg.title == id) p.fallback.assign(1, &pkg);
+            if (!p.fallback.empty()) break;
+        }
     if (!p.u3 && wanted_size(p.elf, p.sizes)) p.todo.clear();   // Uncharted 2's import reads only the EBOOT
     return p;
 }
@@ -3443,7 +3460,9 @@ void ps3_prepare(const std::string &game, std::function<void()> then) {
             ps3::Keys keys;
             if (!ps3_fetch_keys(plan.data, error) || !ps3_keys(plan.data, keys, error)) { *failed = error; return; }
             const std::string downloads = join(plan.data, "downloads");
-            for (const ps3updates::Package *pkg : plan.todo) {
+            // downloads (unless the dump holds it), checks and installs each update of the list; false: *failed says why
+            const auto install = [&](const std::vector<const ps3updates::Package *> &list) {
+            for (const ps3updates::Package *pkg : list) {
                 const ps3updates::Package &p = *pkg;
                 const std::string name = std::string(p.path).substr(std::string(p.path).rfind('/') + 1);
                 const auto local = plan.found.pkgs.find(name);   // in the game folder's dump: the player's, kept
@@ -3460,7 +3479,7 @@ void ps3_prepare(const std::string &game, std::function<void()> then) {
                                        },
                                        error)) {
                         *failed = "The download of " + what + " failed: " + error;
-                        return;
+                        return false;
                     }
                 }
                 say("Checking " + what + "...");
@@ -3469,7 +3488,7 @@ void ps3_prepare(const std::string &game, std::function<void()> then) {
                     if (local == plan.found.pkgs.end()) std::filesystem::remove(port::path_utf8(file), ec);
                     *failed = "The package of " + what + " (" + file + ") is not Sony's file (its SHA-1 differs), so it "
                               "was not installed.";
-                    return;
+                    return false;
                 }
                 // installed into <data>/installing first, moved into game/ when complete: an install that stopped
                 // halfway never counts as installed
@@ -3483,18 +3502,24 @@ void ps3_prepare(const std::string &game, std::function<void()> then) {
                                       title, update, dlc, error) ||
                     !move_into(staging / port::path_utf8(title), port::path_utf8(join(plan.games, title)), error)) {
                     *failed = "Installing " + what + " failed: " + error;
-                    return;
+                    return false;
                 }
                 std::filesystem::remove_all(staging, ec);
                 if (local == plan.found.pkgs.end())
                     std::filesystem::remove(port::path_utf8(file), ec);   // installed: the download is not needed any more
             }
+            return true;
+            };
+            if (!install(plan.todo)) return;
+            const auto have_elf = [&] { return !elf_found(plan.folders, plan.data, plan.sizes, plan.found.elves).empty(); };
             if (need_elf && !wanted_size(elf_found(plan.folders, plan.data, plan.sizes, plan.found.elves), plan.sizes)) {
                 say("Decrypting the EBOOT...");
-                if (auto_elf(plan, keys).empty() && elf_found(plan.folders, plan.data, plan.sizes, plan.found.elves).empty())
-                    *failed = "No EBOOT of the version the import needs could be decrypted from your game folder. A store "
-                              "copy needs its RAP licence (e.g. in RPCS3's dev_hdd0/home/<user>/exdata), or put a "
-                              "decrypted EBOOT.elf in your game folder's USRDIR.";
+                // the game folder's own EBOOT (a store copy's with its RAP licence when it is there), else Sony's free
+                // update, whose EBOOT needs no licence
+                if (auto_elf(plan, keys).empty() && !have_elf() && !plan.fallback.empty() && !install(plan.fallback)) return;
+                if (!have_elf())
+                    *failed = "No EBOOT of the version the import needs could be decrypted from your game folder or "
+                              "Sony's free update.";
             }
         },
         [&prep, game, then, failed] {
@@ -3517,8 +3542,8 @@ StepCheck elf_check(const std::string &path, const std::string &chosen, const ch
     StepCheck c;
     if (path.empty()) {
         c.state = "none";
-        c.reason = std::string("At Import, the launcher gets ") + game + "'s update from Sony and decrypts its EBOOT (a "
-                   "store copy needs its RAP licence, e.g. in RPCS3's dev_hdd0/home/<user>/exdata).";
+        c.reason = std::string("At Import, the launcher decrypts ") + game + "'s EBOOT from your game folder or from the "
+                   "game's free update, which it gets from Sony.";
         return c;
     }
     // the first 4 bytes only (port::read refuses a file bigger than its limit: an 18 MB EBOOT read as "unreadable")
@@ -3690,8 +3715,8 @@ void with_eboot(StepCheck &folder, const StepCheck &elf, const std::string &game
         return;
     }
     if (elf.state == "none") {
-        folder.reason += "\nAt Import, the launcher decrypts your game's EBOOT (a store copy needs its RAP licence, e.g. "
-                         "in RPCS3's dev_hdd0/home/<user>/exdata).";
+        folder.reason += "\nAt Import, the launcher decrypts your game's EBOOT, or the EBOOT of the game's free update "
+                         "from Sony.";
         return;
     }
     folder.reason += "\n" + elf.reason;
