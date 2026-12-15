@@ -1909,7 +1909,7 @@ Value page_launcher(const State &state) {
     backup.push_back(row(p + "row:settings", "Save or load your settings",
                          "Export saves all your launcher settings (folders, game, graphics, controls and audio settings, "
                          "servers, DNS and account names) to a file; passwords stay on this PC. Import loads such a file "
-                         "and replaces your current settings.",
+                         "and replaces your current settings when the launcher starts again.",
                          box(p + "buttons:settings", "h", std::move(buttons))));
     page.items.push_back(section(p + "settings", "Settings", with_separators(std::move(backup))));
     std::vector<Value> logs;   // ADVANCED's Performance log (its id still goes to act_advanced)

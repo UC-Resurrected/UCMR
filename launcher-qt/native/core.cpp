@@ -1466,6 +1466,7 @@ std::string ps3_data(const std::string &game);
 std::string ps3_games(const std::string &game);
 void settings_export();   // LAUNCHER: Settings (below)
 void settings_import();
+void settings_pending();
 bool ps3_preparing(const std::string &game);
 std::string ps3_prep_status(const std::string &game);
 void ps3_prepare(const std::string &game, std::function<void()> then);
@@ -4903,6 +4904,8 @@ void settings_export() {
     record_settings();
     Value out = g.config;
     strip_secrets(out);
+    // what this PC found out (its graphics card, the game folder's check, Wine's path), not a choice: it stays here
+    for (const char *k : {"gpu", "setup_verified", "auto_setup_pending", "game_dir_unix"}) out.remove(k);
     out.set("ucmr_settings", Value::integer(1));   // marks a settings file (an import checks it)
     ask_path("save", "Save your launcher settings", "", settings_types(), [out](const Value &a) {
         std::string path = text(&a);
@@ -4912,7 +4915,20 @@ void settings_export() {
         else tell("error", "The settings could not be saved in " + path + ".");
     });
 }
-void settings_apply(Value imported, const std::string &from) {
+// An import waits for the next start (settings_pending), because the running online section keeps its settings in
+// memory and would write them over the imported ones: the file is copied beside launcher.json until then.
+std::string settings_pending_file() { return join(g.data, "settings-import.json"); }
+// At a start, before anything reads the settings: the imported launcher settings over launcher.json (settings the
+// file lacks stay as they are), each game's settings file from its record, and the online settings with this PC's
+// passwords and tokens kept. The start then reads them as usual (defaults, migrations).
+void settings_pending() {
+    const std::string pending = settings_pending_file();
+    if (!is_file(pending)) return;
+    Value imported;
+    const bool ok = json::parse(read_file(pending), imported) && imported.is_object();
+    std::error_code gone;
+    port::fs::remove(port::path_utf8(pending), gone);
+    if (!ok) return;
     imported.remove("ucmr_settings");
     if (Value *online = imported.get("online"); online && online->is_object()) {
         Value mine;   // this PC's online settings: their passwords and tokens stay
@@ -4925,22 +4941,10 @@ void settings_apply(Value imported, const std::string &from) {
             const Value *runtime = entry && entry->is_object() ? entry->get("runtime") : nullptr;
             if (runtime && runtime->is_object() && !runtime->fields.empty()) write_ini(game, *runtime);
         }
-    for (auto &f : imported.fields) g.config.set(f.first, f.second);
-    write_config();
-    {   // read back like at a start: defaults for settings the file lacks, migrations for an older file
-        const port::arg_string cf = port::arg(g.config_file), pf = port::arg(g.prefix_file), ud = port::arg(g.user_dir);
-        auto t = text_call([&](char *o, int c) { return un_config_read(cf.c_str(), pf.c_str(), ud.c_str(), g.wine ? 1 : 0, o, c); });
-        Value cfg;
-        if (json::parse(t.second, cfg) && cfg.is_object()) g.config = cfg;
-    }
-    if (!game_entry(game_key())) g.config.set("game", Value::text("u1"));
-    reload_ini();
-    write_config();
-    g_record_seen = -2;
-    record_settings();
-    g_cache.clear();
-    select_game(game_key(), false);
-    tell("info", "Settings imported from " + from + ". Restart the launcher to sign in with the imported servers and accounts.");
+    Value config;
+    if (!is_file(g.config_file) || !json::parse(read_file(g.config_file), config) || !config.is_object()) config = Value::object();
+    for (auto &f : imported.fields) config.set(f.first, f.second);
+    write_text_file(g.config_file, json::dump(config, true));
 }
 void settings_import() {
     ask_path("open", "Pick a launcher settings file", "", settings_types(), [](const Value &a) {
@@ -4951,9 +4955,18 @@ void settings_import() {
             tell("error", path + " is not a launcher settings file.");
             return;
         }
-        ask("yesno", "Import the settings in " + path + "? They replace your current launcher, game and online settings.",
-            [imported, path](const Value &yes) {
-                if (yes.truthy()) settings_apply(imported, path);
+        ask("yesno", "Import the settings in " + path + "? They replace your current launcher, game and online settings "
+                     "when the launcher starts again.",
+            [imported](const Value &yes) {
+                if (!yes.truthy()) return;
+                if (!write_text_file(settings_pending_file(), json::dump(imported, true))) {
+                    tell("error", "The settings could not be imported: " + settings_pending_file() + " cannot be written.");
+                    return;
+                }
+                ask("yesno", "The imported settings are used from the next start. Close the launcher now? Then start it again.",
+                    [](const Value &close) {
+                        if (close.truthy()) close_launcher();
+                    });
             });
     });
 }
@@ -5072,6 +5085,7 @@ void start(const std::string &root, const Value &args) {
             if (tab != std::string::npos) g.ini_defaults.set(line.substr(0, tab), Value::text(line.substr(tab + 1)));
         }
     }
+    settings_pending();   // settings imported on LAUNCHER: in place before anything reads them
     {
         const port::arg_string cf = port::arg(g.config_file), pf = port::arg(g.prefix_file), ud = port::arg(g.user_dir);
         auto t = text_call([&](char *o, int c) { return un_config_read(cf.c_str(), pf.c_str(), ud.c_str(), g.wine ? 1 : 0, o, c); });
