@@ -3501,7 +3501,7 @@ void ps3_prepare(const std::string &game, std::function<void()> then) {
                 }
                 // installed into <data>/installing first, moved into game/ when complete: an install that stopped
                 // halfway never counts as installed
-                say("Installing " + what + " and decrypting its EBOOT...");
+                say("Installing " + what + " and preparing its EBOOT...");
                 const auto staging = port::path_utf8(join(plan.data, "installing"));
                 std::error_code ec;
                 std::filesystem::remove_all(staging, ec);
@@ -3523,12 +3523,12 @@ void ps3_prepare(const std::string &game, std::function<void()> then) {
             // an EBOOT.elf of a version the import reads (one of another version does not count)
             const auto have_elf = [&] { return wanted_size(elf_found(plan.folders, plan.data, plan.sizes, plan.found.elves), plan.sizes); };
             if (need_elf && !have_elf()) {
-                say("Decrypting the EBOOT...");
+                say("Preparing the EBOOT...");
                 // the game folder's own EBOOT (a store copy's with its RAP licence when it is there), else Sony's free
                 // update, whose EBOOT needs no licence
                 if (auto_elf(plan, keys).empty() && !have_elf() && !plan.fallback.empty() && !install(plan.fallback)) return;
                 if (!have_elf())
-                    *failed = "No EBOOT of the version the import needs could be decrypted from your game folder or "
+                    *failed = "No EBOOT of the version the import needs could be prepared from your game folder or "
                               "Sony's free update.";
             }
         },
@@ -3552,7 +3552,7 @@ StepCheck elf_check(const std::string &path, const std::string &chosen, const ch
     StepCheck c;
     if (path.empty()) {
         c.state = "none";
-        c.reason = std::string("At Import, the launcher decrypts ") + game + "'s EBOOT from your game folder or from the "
+        c.reason = std::string("At Import, the launcher prepares ") + game + "'s EBOOT from your game folder or from the "
                    "game's free update, which it gets from Sony.";
         return c;
     }
@@ -3564,10 +3564,10 @@ StepCheck elf_check(const std::string &path, const std::string &chosen, const ch
         c.reason = "This file cannot be read: " + path;
     } else if (head.compare(0, 4, "\x7f" "ELF") == 0) {
         c.state = "ok";
-        c.reason = "Decrypted EBOOT: " + path + (chosen.empty() ? " (found by itself)" : "");
+        c.reason = "EBOOT ready: " + path + (chosen.empty() ? " (found by itself)" : "");
     } else if (head.compare(0, 3, "SCE") == 0) {
         c.state = "bad";
-        c.reason = "This EBOOT is still encrypted: " + path + ". The launcher decrypts the EBOOT.BIN in your folders "
+        c.reason = "This EBOOT cannot be read as it is: " + path + ". The launcher prepares the EBOOT.BIN in your folders "
                    "itself at Import.";
     } else {
         c.state = "bad";
@@ -3647,7 +3647,7 @@ void ps3_install(const std::string &prefix, const std::string &which) {
             } else if (!result->update && !result->dlc) change_config("u2mp_ps3", Value::text(title));   // the game folder
             g_cache.clear();
             tell("info", result->dlc ? "DLC installed into " + title + ". The import now uses its map packs."
-                                     : "Installed into " + title + ", with its EBOOT decrypted. The import now uses it.");
+                                     : "Installed into " + title + ", with its EBOOT prepared. The import now uses it.");
         });
 }
 StepCheck space_check(const std::string &folder, double need_gb) {
@@ -3722,12 +3722,12 @@ void with_eboot(StepCheck &folder, const StepCheck &elf, const std::string &game
     }
     if (plan.chosen_elf.empty() && !what.empty()) {   // an EBOOT.elf found now is not the one Import makes
         folder.reason += "\nAt Import, update " + what +
-                         (wanted_size(plan.elf, plan.sizes) ? ". The decrypted EBOOT is there: " + plan.elf + "."
-                                                            : ", and its EBOOT decrypted.");
+                         (wanted_size(plan.elf, plan.sizes) ? ". The prepared EBOOT is there: " + plan.elf + "."
+                                                            : ", and its EBOOT prepared.");
         return;
     }
     if (elf.state == "none") {
-        folder.reason += "\nAt Import, the launcher decrypts your game's EBOOT, or the EBOOT of the game's free update "
+        folder.reason += "\nAt Import, the launcher prepares your game's EBOOT, or the EBOOT of the game's free update "
                          "from Sony.";
         return;
     }
@@ -4188,8 +4188,8 @@ void ps4pkg_input(const std::string &key, bool choose) {
     };
     if (key == "ps3_elf") {
         Value types = array();
-        types.items = {pair("Decrypted PS3 executable", "*.elf"), pair("All files", "*.*")};
-        return ask_path("open", "Pick the decrypted EBOOT.elf (Uncharted 3 update 1.19)", "", types, set);
+        types.items = {pair("PS3 executable (ELF)", "*.elf"), pair("All files", "*.*")};
+        return ask_path("open", "Pick the EBOOT.elf (Uncharted 3 update 1.19)", "", types, set);
     }
     const char *title = key == "ps4_game"     ? "Pick the dumped PS4 game folder"
                         : key == "ps4_update" ? "Pick the dumped PS4 update 1.02 folder"
@@ -4270,7 +4270,7 @@ void ps4pkg_make() {
         if (!values.empty()) write_text_file(join(files, "u3-ps3-values.bin"), values);
     }
     if (!is_file(join(files, "u3-session.key")))
-        return tell("error", "The session value could not be read from the decrypted PS3 EBOOT (update 1.19). Choose it "
+        return tell("error", "The session value could not be read from the PS3 EBOOT.elf (update 1.19). Choose it "
                              "under \"PS4 update: what it is made from\".");
     std::string error;
     close_process(r.run.proc);
@@ -4392,8 +4392,8 @@ void ps3pkg_input(const std::string &game, const std::string &key, bool choose) 
     };
     if (key == "elf") {
         Value types = array();
-        types.items = {pair("Decrypted PS3 executable", "*.elf"), pair("All files", "*.*")};
-        return ask_path("open", "Pick the decrypted EBOOT.elf of " + ps3pkg_title(game) + "'s installed update", "", types, set);
+        types.items = {pair("PS3 executable (ELF)", "*.elf"), pair("All files", "*.*")};
+        return ask_path("open", "Pick the EBOOT.elf of " + ps3pkg_title(game) + "'s installed update", "", types, set);
     }
     ask_path("directory",
              key == "update" ? "Pick " + ps3pkg_title(game) + "'s installed update folder (the one with PARAM.SFO)"
@@ -4428,7 +4428,7 @@ void ps3pkg_make(const std::string &game) {
     if (!is_file(exe) || !is_file(ps3pkg_layer())) return tell("info", "The PS3 package maker is not in this launcher package.");
     const std::string elf = ps3pkg_elf(game), update = ps3pkg_update(game);
     if (elf.empty() || !is_file(elf))
-        return tell("error", "Choose the decrypted EBOOT (ELF) of " + title + "'s installed update under \"PS3 package (" + title +
+        return tell("error", "Choose the EBOOT.elf of " + title + "'s installed update under \"PS3 package (" + title +
                              "): what it is made from\".");
     if (update.empty() || !is_file(join(update, "PARAM.SFO")))
         return tell("error", "Choose " + title + "'s installed update folder (the one with PARAM.SFO, e.g. RPCS3's "

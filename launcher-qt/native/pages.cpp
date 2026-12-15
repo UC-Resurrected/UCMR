@@ -1787,7 +1787,7 @@ const char *const CREDITS = "An unofficial, non-commercial fan project, not affi
                             "Credits: DLSS and DLAA are powered by NVIDIA DLSS technology; NVIDIA, RTX and DLSS are "
                             "trademarks of NVIDIA Corporation. FSR 3.1 is AMD FidelityFX Super Resolution, made by AMD. The "
                             "camera motion data used for anti-aliasing follows SuperMedo's Uncharted port. The PS3 package "
-                            "install, RAP licences, EBOOT decryption and DLC licence check follow RPCS3 (GPL v2, "
+                            "install, RAP licences, EBOOT reading and DLC licence check follow RPCS3 (GPL v2, "
                             "github.com/RPCS3/rpcs3), whose key files the launcher uses; thanks to the RPCS3 team.";
 
 // TOOLS' buttons: the launcher action each one runs (the Python side's calls(), by name), and its label
@@ -1801,7 +1801,7 @@ const std::vector<ToolSection> &tool_sections() {
          {{"add_to_steam", "Add to Steam"}, {"add_games_to_steam", "Add games to Steam"}}},
         // GitHub #111: a save from the player's own PS4 or PS5, decrypted there, for the selected game (actions.cpp)
         {"PS4 saves", "Continue on PC where you left off on your PS4 or PS5: pick a save of the selected game that you "
-                      "decrypted with your own console. A save it replaces is kept as a backup.",
+                      "exported with your own console. A save it replaces is kept as a backup.",
          {{"import_ps4_save", "Import PS4 save"}}},
         // the game folder and the game update moved to SETUP's steps (their buttons still run these actions)
         {"Troubleshooting", "Logs for a bug report, your saves, a fresh shader cache or a clean start.",
@@ -2697,7 +2697,7 @@ void import_step(const std::string &p, const Value &mp, std::vector<Value> &setu
 // the files folder and, beside it, U3 Data / U2 Data (the update from Sony and the decrypted EBOOT)
 std::string import_folders(const Value &mp, const char *key) {
     return (mp.get(key) ? text_of(*mp.get(key)) : "") +
-           (mp.get("ps3_data") ? "\nThe update from Sony and the decrypted EBOOT: " + text_of(*mp.get("ps3_data")) : "");
+           (mp.get("ps3_data") ? "\nThe update from Sony and the prepared EBOOT: " + text_of(*mp.get("ps3_data")) : "");
 }
 
 std::string joined(const Value *list, size_t first, const char *sep) {
@@ -2723,14 +2723,14 @@ const PkgInput PS4PKG_INPUTS[] = {
      "Not chosen: the multiplayer import's PS3 folders."},
     {"ps3_update", "PS3 update 1.19", "The PS3 update 1.19 folder (e.g. BCES01670 in RPCS3's dev_hdd0/game).",
      "Not chosen: the multiplayer import's PS3 folders."},
-    {"ps3_elf", "Decrypted PS3 EBOOT (1.19)", "The decrypted EBOOT.elf of update 1.19.", "Not chosen: the multiplayer import's EBOOT."},
+    {"ps3_elf", "PS3 EBOOT.elf (1.19)", "The EBOOT.elf of update 1.19.", "Not chosen: the multiplayer import's EBOOT."},
     {"out", "Where the update goes", "The folder the update's files and project.gp4 are written to.",
      "Not chosen: the multiplayer data folder."},
 };
 // What a PS3 package is made from (core.cpp ps3pkg_*: launcher.json "ps3pkg_<game>_<key>"; unset = the launcher's
 // choice, which the model says)
 const PkgInput PS3PKG_INPUTS[] = {
-    {"elf", "Decrypted PS3 EBOOT (ELF)", "The decrypted EBOOT.elf of the installed update below.", "the multiplayer import's EBOOT"},
+    {"elf", "PS3 EBOOT (ELF)", "The EBOOT.elf of the installed update below.", "the multiplayer import's EBOOT"},
     {"update", "Installed update folder", "The folder with PARAM.SFO, e.g. RPCS3's dev_hdd0/game/", "found by itself"},
     {"out", "Where the package goes", "The folder the package's files are written to.", "the multiplayer data folder"},
 };
@@ -2755,7 +2755,7 @@ void ps3pkg_rows(const State &state, const std::string &p, const std::string &ga
     const std::string title = game == "u2" ? "Uncharted 2" : "Uncharted 3", id = game == "u2" ? "NPUA80698" : "BCES01670";
     rows.push_back(row(p + "row:crossplay_ps3", "PS3 package maker",
                        "Makes an update package of " + title + " for a PS3 (or RPCS3) that plays online through RPCN, so "
-                       "PS3 players can play with you. It is made from your own PS3 game: its decrypted EBOOT and "
+                       "PS3 players can play with you. It is made from your own PS3 game: its EBOOT and "
                        "installed update.",
                        button(p + "crossplay:ps3_" + game, "MAKE", "primary")));
     const Value &m = pkg_of(state, "ps3_" + game);
@@ -3495,7 +3495,7 @@ Value page_u3mp(const State &state) {
                                status == "imported" || status == "partial" || status == "failed" || status == "running" ||
                                    status == "image-only",
                                "data", "Import converts your copy: the files (about 9 GB) go into the first folder below, the update from Sony and "
-                                       "the decrypted EBOOT into the second."));
+                                       "the prepared EBOOT into the second."));
     setup.push_back(label(p + "line:data", import_folders(mp, "data"), DIM, CARD, 9));
     import_step(p, mp, setup);
     setup.push_back(progress_bar(p + "bar", mp));
@@ -3583,7 +3583,7 @@ Value page_u2mp(const State &state) {
     setup.push_back(row(p + "row:data", "Your DLC", DLC_HINT, game_buttons(p, {{"data:choose", "Choose folder"}}, "dlc")));
     setup.push_back(import_row(p, mp, imported || status == "failed" || status == "running", "dir",
                                "Import converts your copy: the files (about 1.1 GB, 2.2 GB with the DLC map packs) go into the "
-                               "first folder below, the update from Sony and the decrypted EBOOT into the second."));
+                               "first folder below, the update from Sony and the prepared EBOOT into the second."));
     setup.push_back(label(p + "line:dir", import_folders(mp, "dir"), DIM, CARD, 9));
     import_step(p, mp, setup);
     setup.push_back(progress_bar(p + "bar", mp));
