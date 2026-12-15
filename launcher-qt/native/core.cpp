@@ -3511,8 +3511,9 @@ void ps3_prepare(const std::string &game, std::function<void()> then) {
             return true;
             };
             if (!install(plan.todo)) return;
-            const auto have_elf = [&] { return !elf_found(plan.folders, plan.data, plan.sizes, plan.found.elves).empty(); };
-            if (need_elf && !wanted_size(elf_found(plan.folders, plan.data, plan.sizes, plan.found.elves), plan.sizes)) {
+            // an EBOOT.elf of a version the import reads (one of another version does not count)
+            const auto have_elf = [&] { return wanted_size(elf_found(plan.folders, plan.data, plan.sizes, plan.found.elves), plan.sizes); };
+            if (need_elf && !have_elf()) {
                 say("Decrypting the EBOOT...");
                 // the game folder's own EBOOT (a store copy's with its RAP licence when it is there), else Sony's free
                 // update, whose EBOOT needs no licence
