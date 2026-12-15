@@ -12,13 +12,21 @@
 // Outside net games (the campaign, with the remaster's own presets) the distance is the game's.
 // Uncharted 2's runtime installs this only for multiplayer (u2mp), where it applies always.
 //
+// The device rule (owner, 8 Dec 2026): aim assist is the game's own with a controller and does not exist with the
+// mouse and keyboard. Uncharted 3 skips it at its "aim assist off" option (aim_assist.cpp). In Uncharted 2 multiplayer
+// (one local player) the distance is put past the cone while the player aims with the mouse and keyboard
+// (gpu/shim/gow3_aim_device.h): every character then weighs nothing, so aim assist has no target and lets go as it does
+// when none is near the sight.
+//
 // Found by their bytes (the same in both games): the weight's projection, whose lea names the size block, and the call
 // of the distance function after it; all or nothing. UNCHARTED_AIM_PS3_SCREEN=0 leaves the game alone.
 #include "u3fix.h"
 #include "u3fix_hook.h"
 
+#include "../../gpu/shim/gow3_aim_device.h"
 #include "../../gpu/shim/gow3_netgame.h"
 
+#include <cfloat>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -45,11 +53,15 @@ constexpr unsigned kDistance = 2;   // the result's distance, a float at +8
 using Distance = void(__attribute__((sysv_abi)) *)(float *result, const float *a, const float *b);
 Distance g_distance = nullptr;
 const unsigned char *g_size = nullptr;   // the game's size block
-bool g_always = false;                   // Uncharted 2 multiplayer: every game is a net game
+bool g_always = false;   // Uncharted 2 multiplayer: every game is a net game, and the device rule is applied here
 
 __attribute__((sysv_abi)) void distance(float *result, const float *a, const float *b) {
     g_distance(result, a, b);
     if (!g_always && !Gow3NetGame::Active()) return;
+    if (g_always && Gow3AimDevice::Get(0)) {   // the mouse and keyboard: past every cone
+        result[kDistance] = FLT_MAX;
+        return;
+    }
     int32_t height;
     std::memcpy(&height, g_size + 12, 4);
     if (height > 0) result[kDistance] *= kPs3Lines / static_cast<float>(height);
@@ -97,7 +109,7 @@ bool install_aim_screen(unsigned char *image, uint64_t size, const char *game, b
     const int32_t rel = static_cast<int32_t>(delta);
     std::memcpy(image + call + 1, &rel, 4);
     std::printf("%s: aim assist measures its cone in PS3 screen pixels (720 lines)%s (%#llx)\n", game,
-                always ? "" : " in net games", static_cast<unsigned long long>(call));
+                always ? ", none with the mouse and keyboard" : " in net games", static_cast<unsigned long long>(call));
     std::fflush(stdout);
     return true;
 }

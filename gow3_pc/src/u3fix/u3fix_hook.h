@@ -62,7 +62,8 @@ bool install_tie_team(unsigned char *image, uint64_t size);
 // mouse and keyboard (aim_assist.cpp)
 bool install_aim_assist(unsigned char *image, uint64_t size);
 // aim assist screen (Uncharted 2 and 3): the aim-assist weight measures its cone in PS3 screen pixels (720 lines) in net
-// games, or always (Uncharted 2 multiplayer); game names the game in the log (aim_screen.cpp)
+// games, or always (Uncharted 2 multiplayer, where it also has no aim assist with the mouse and keyboard); game names
+// the game in the log (aim_screen.cpp)
 bool install_aim_screen(unsigned char *image, uint64_t size, const char *game, bool always);
 // the level sync takes the server level registry's changes into the running game's level table (level_defs.cpp)
 bool install_level_defs(unsigned char *image, uint64_t size);
