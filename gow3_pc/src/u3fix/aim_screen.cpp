@@ -8,8 +8,8 @@
 // made for PS3 multiplayer's 720 lines; measured in 1080 render lines the cone was two thirds of PS3's as an angle, in
 // 2160 lines one third, so aim assist caught and held fewer targets. In net games the weight's call of the distance
 // function now goes through distance(): it calls the game's function, then scales the distance by 720 / render height,
-// so a pixel is the same angle as on PS3 at any resolution (the hard-coded cone the game also passes stays in PS3
-// pixels too). Outside net games (the campaign, with the remaster's own presets) the distance is the game's.
+// so a pixel is the same angle as on PS3 at any resolution.
+// Outside net games (the campaign, with the remaster's own presets) the distance is the game's.
 // Uncharted 2's runtime installs this only for multiplayer (u2mp), where it applies always.
 //
 // Found by their bytes (the same in both games): the weight's projection, whose lea names the size block, and the call
