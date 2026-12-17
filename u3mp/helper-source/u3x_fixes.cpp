@@ -38595,7 +38595,17 @@ U3X_FN uint32_t at_most_one(uint32_t x) { return u3x_k26_fsel(f_sub(x, F_ONE), F
 U3X_FN uint32_t blend(uint32_t a, uint32_t b, uint32_t t) { return f_madd(f_sub(F_ONE, t), a, f_mul(t, b)); }
 
 // does the game function at this image offset start with the expected four bytes?
-U3X_FN bool starts_with(uintptr_t base, uintptr_t function, uint32_t word) { return at<uint32_t>(base + function) == word; }
+// True when the function starts as expected, or with a jmp rel32 into the image: another helper fix hooked it there
+// (sprite, text lookup, panel make / draw are), and a call still reaches the function through that hook, as the
+// game's own calls do. Without this the bar was never drawn once those hooks were in.
+U3X_FN bool starts_with(uintptr_t base, uintptr_t function, uint32_t word) {
+    const uint32_t start = at<uint32_t>(base + function);
+    if (start == word) return true;
+    if ((start & 0xffu) != 0xe9u) return false;
+    const int32_t jump = static_cast<int32_t>(at<uint32_t>(base + function + 1));
+    const uintptr_t target = base + function + 5 + static_cast<uintptr_t>(static_cast<intptr_t>(jump));
+    return target - base < 0x4000000u;   // inside the image and its helper code
+}
 
 // Index of the first class-1 UI image with this id, or NOT_FOUND.
 U3X_FN uint32_t image_index(uintptr_t base, uint32_t id) {
