@@ -880,6 +880,13 @@ u32 WallEmblemDraw(const Shader::Info* fs, u32* overlay, u32* wall) {
                     u32(emblem.height) + 1, u32(emblem.GetNumberFmt()), wall_text.c_str());
         std::fflush(stdout);
     }
+    static const bool paint = [] {
+        const char* value = std::getenv("GOW3_WALL_EMBLEM_BLEND");
+        return value && value[0] == '3';
+    }();
+    if (!paint) {
+        *wall = 0;
+    }
     return *wall != 0 ? 3 : 1;
 }
 
