@@ -340,10 +340,10 @@ ImVec4 Vec(u32 argb) {
 ImU32 Col(u32 argb) {
     return ImGui::ColorConvertFloat4ToU32(Vec(argb));
 }
-constexpr float MenuZoom = 1.55f; // the menu's text and sizes against the 760 x 680 window it was before
+constexpr float MenuZoom = 1.24f; // the menu's text and sizes against the 760 x 680 window it was before
 // text sizes at 1080p (the UI scale multiplies them)
-constexpr float BodySize = 18.0f * MenuZoom, NavSize = 30.0f, TitleSize = 36.0f, HeadingSize = 46.0f,
-                SmallSize = 22.0f;
+constexpr float BodySize = 18.0f * MenuZoom, NavSize = 24.0f, TitleSize = 29.0f, HeadingSize = 37.0f,
+                SmallSize = 18.0f;
 } // namespace look
 
 void Checkbox(const char* label, std::atomic<bool>& value) {
@@ -1437,7 +1437,7 @@ void PushMenuStyle() {
     };
     const std::pair<ImGuiStyleVar, ImVec2> pairs[] = {
         {ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f)},
-        {ImGuiStyleVar_FramePadding, ImVec2(16.0f * s, 9.0f * s)},
+        {ImGuiStyleVar_FramePadding, ImVec2(13.0f * s, 7.0f * s)},
         {ImGuiStyleVar_ItemSpacing, ImVec2(14.0f * s, 12.0f * s)},
         {ImGuiStyleVar_ItemInnerSpacing, ImVec2(10.0f * s, 8.0f * s)},
         {ImGuiStyleVar_CellPadding, ImVec2(8.0f * s, 6.0f * s)},
@@ -1620,7 +1620,7 @@ bool SectionButton(const char* label, bool selected, bool top_button = false) {
     using namespace look;
     const float s = base_scale;
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    const ImVec2 size(ImGui::GetContentRegionAvail().x, 66.0f * s);
+    const ImVec2 size(ImGui::GetContentRegionAvail().x, 53.0f * s);
     ImGui::PushStyleColor(ImGuiCol_NavCursor, 0u); // no outer frame: the button draws its own focus ring below
     const bool pressed = ImGui::InvisibleButton(label, size, ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
@@ -1724,29 +1724,25 @@ void Menu() {
     }
     const int tab = std::clamp(s.menu_tab.load(), 0, TabCount - 1);
 
-    const float margin = 56.0f * sc, gap = 28.0f * sc, side_width = 400.0f * sc;
-    const float height = viewport->Size.y - margin * 2.0f;
-    ImGui::SetCursorScreenPos(ImVec2(viewport->Pos.x + margin, viewport->Pos.y + margin));
+    // One box over the whole screen: the side bar at the left, the chosen section filling the rest, a line between.
+    const float gap = 0.0f, side_width = 360.0f * sc;
+    ImGui::SetCursorScreenPos(viewport->Pos);
 
     // The side bar: the game, the menu's shortcut, the sections, and Close at the foot.
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(26.0f * sc, 30.0f * sc));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(34.0f * sc, 44.0f * sc));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f); // square: it meets the screen's edges
     ImGui::PushStyleColor(ImGuiCol_ChildBg, Vec(Panel));
-    if (ImGui::BeginChild("##side", ImVec2(side_width, height),
+    if (ImGui::BeginChild("##side", ImVec2(side_width, viewport->Size.y),
                           ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
                           ImGuiWindowFlags_NoScrollbar)) {
         side_window = ImGui::GetCurrentWindow();
-        // gow3: the game's own title (param.sfo), not a fixed one.
-        static const std::string heading = [] {
-            const std::string_view title = Common::ElfInfo::Instance().Title();
-            return std::string(title.empty() ? "UCMR" : title);
-        }();
         ImGui::PushFont(nullptr, TitleSize);
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(heading.c_str());
-        ImGui::PopTextWrapPos();
+        ImGui::TextUnformatted("UCMR");
         ImGui::PopFont();
         ImGui::PushFont(nullptr, SmallSize);
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("Menu: %s", ShortcutText().c_str());
+        ImGui::PopTextWrapPos();
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(0.0f, 22.0f * sc));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 8.0f * sc));
@@ -1773,7 +1769,7 @@ void Menu() {
         ImGui::PushFont(nullptr, SmallSize);
         const float hint_height = ImGui::CalcTextSize(hint, nullptr, false, ImGui::GetContentRegionAvail().x).y;
         ImGui::PopFont();
-        const float close_height = 62.0f * sc;
+        const float close_height = 50.0f * sc;
         const float foot = hint_height + ImGui::GetStyle().ItemSpacing.y + close_height;
         ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(),
                                       ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - foot));
@@ -1788,12 +1784,19 @@ void Menu() {
     }
     ImGui::EndChild();
     ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
 
-    // The chosen section in a card.
-    ImGui::SameLine(0.0f, gap);
-    if (ImGui::BeginChild("##section", ImVec2(viewport->Size.x - margin * 2.0f - side_width - gap, height),
-                          ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
-                          ImGuiWindowFlags_NoScrollbar)) {
+    // The chosen section, a box like the side bar.
+    ImGui::SetCursorScreenPos(ImVec2(viewport->Pos.x + side_width + gap, viewport->Pos.y));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(48.0f * sc, 44.0f * sc));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f); // square like the side bar (its own panels stay round)
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Vec(Panel));    // the same box as the side bar
+    const bool section_open = ImGui::BeginChild("##section", ImVec2(viewport->Size.x - side_width - gap, viewport->Size.y),
+                                                ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
+                                                ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleVar(); // the rounding
+    ImGui::PopStyleColor();
+    if (section_open) {
         section_window = ImGui::GetCurrentWindow();
         ImGui::PushFont(nullptr, HeadingSize);
         ImGui::TextUnformatted(tabs[tab]);
