@@ -87,7 +87,7 @@ const char TEXT_FILE[] = "build/main/text1/7.networking";
 const char UPGRADES_FILE[] = "upgrades.txt.crypt";
 // the seal keys in the decrypted 1.19 EBOOT.elf (file offsets, eboot_keys.py) and the first 16 hex digits of their sha256
 const KeySpec U3_KEYS = {0xdde3d0, 20, 0xdde388, 64, "9ad07ad07564fdef", "8ed14a1765bb9307", 0x1000000,
-                         "the EBOOT.elf is not the decrypted Uncharted 3 1.19 EBOOT (seal keys not found)"};
+                         "the EBOOT.elf is not the prepared Uncharted 3 1.19 EBOOT (seal keys not found)"};
 
 // ---- net18.bin (DC00) ----
 bool dc_cstr(const std::string &dc, uint32_t off, std::string &s) {
@@ -188,7 +188,7 @@ bool split_url(const std::string &url, std::string &host, std::string &path) {
 
 int fetch_game_data(int argc, wchar_t **argv, fetchc::Sink sink, void *ctx) {
     set_sink(sink, ctx);
-    if (argc < 4) { say("error usage: --fetch-game-data <DNS server IPv4> <output folder> <decrypted PS3 1.19 EBOOT.elf> [--same-as <USRDIR>]"); return 2; }
+    if (argc < 4) { say("error usage: --fetch-game-data <DNS server IPv4> <output folder> <prepared PS3 1.19 EBOOT.elf> [--same-as <USRDIR>]"); return 2; }
     WSADATA wd;
     if (WSAStartup(MAKEWORD(2, 2), &wd) != 0) { say("error no network (Winsock)"); return 2; }
     Net net;

@@ -161,7 +161,7 @@ bool write_file(const std::wstring &root, const std::string &rel, const std::str
 bool load_keys(const std::wstring &elf_path, const KeySpec &spec, Keys &k, std::string &err) {
     std::string e;
     if (!read_file(elf_path, e)) { err = "the EBOOT.elf can't be read"; return false; }
-    if (e.size() < spec.min_size || e.compare(0, 4, "\x7f" "ELF") != 0) { err = "the EBOOT.elf is not a decrypted PS3 ELF"; return false; }
+    if (e.size() < spec.min_size || e.compare(0, 4, "\x7f" "ELF") != 0) { err = "the EBOOT.elf is not a prepared PS3 ELF"; return false; }
     auto key_at = [&](size_t off, size_t len, const char *want) -> std::string {
         if (off + len >= e.size() || e[off + len] != '\0') return std::string();
         std::string v = e.substr(off, len);
