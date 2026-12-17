@@ -2360,6 +2360,11 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr; // window positions are not kept
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    // gow3: no window switcher (holding Square / X, or Ctrl + Tab): the menu is one window, and the switcher only
+    // showed its unnamed panels.
+    ImGuiContext& nav_context = *ImGui::GetCurrentContext();
+    nav_context.ConfigNavWindowingWithGamepad = false;
+    nav_context.ConfigNavWindowingKeyNext = nav_context.ConfigNavWindowingKeyPrev = 0;
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     io.BackendPlatformName = "gow3";
 
