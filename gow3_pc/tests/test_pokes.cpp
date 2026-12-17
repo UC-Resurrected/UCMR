@@ -32,6 +32,13 @@ int main() {
     assert(d[2].offset == 0xff && d[2].value == 1 && d[2].width == 1);
     auto e = parse("10=ff,20=3e4ccccd");
     assert(e[0].value == 0xff && e[0].width == 1 && e[1].value == 0x3e4ccccdu && e[1].width == 4);
+    assert(!e[0].has_off && !e[1].has_off);
+
+    // a live switch's value for off: the flags' 0, a float's 1.0
+    auto f = parse("aa5ff8=1/0,*16e2f80+a7=1/0,17b4ab4=3fe00000/3f800000");
+    assert(f.size() == 3 && f[0].value == 1 && f[0].has_off && f[0].off == 0 && f[0].width == 1);
+    assert(f[1].deref && f[1].add == 0xa7 && f[1].has_off && f[1].off == 0);
+    assert(f[2].width == 4 && f[2].value == 0x3fe00000u && f[2].has_off && f[2].off == 0x3f800000u);
 
     // PBKDF2-HMAC-SHA256 against RFC 7914's test vectors (password "password", salt "salt")
     uint8_t k[32];

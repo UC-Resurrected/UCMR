@@ -230,7 +230,9 @@ std::string ini_value(const std::string &path, const std::string &key, bool &fou
 
 // Cheats page of the launcher: built-in switches of the game that the runtime holds while the live settings file says
 // "cheat_<name>=1" (GOW3_LIVE_POKE, core.cpp write_voice_settings), so they go on and off while the game runs. The
-// offsets refer to the update 1.02 image.
+// offsets refer to the update 1.02 image. The flags are written as 1 while a switch is on and 0 when it goes off (the
+// "=1/0" form: the game sets them only after start-up, so the value found at the first write is not its own); code
+// changes get the game's bytes back.
 // "debug" is the games' own debug-mode switch (a byte of the engine's settings object, set at start-up and cleared
 // again by the retail set-up; Uncharted 1 0x958208 + 0x4844, Uncharted 2 0x1059640 + 0x488c, Uncharted 3 0x17b6368
 // + 0x4bfc). With it on, the game's menu code opens its Dev Menu and Quick Menu, its debug text toggles, and the
@@ -243,23 +245,25 @@ std::string ini_value(const std::string &path, const std::string &key, bool &fou
 const std::map<std::string, std::vector<std::pair<std::string, std::vector<std::string>>>> &cheats() {
     static const std::map<std::string, std::vector<std::pair<std::string, std::vector<std::string>>>> t = {
         {"eboot.bin",
-         {{"invincible", {"aa5ff8"}},
-          {"ammo", {"ab9c01", "28d13c=eb", "73348b=eb", "7340ca=eb", "7399fa=eb", "346469=00841f0f"}},
-          {"debug", {"95ca4c"}}}},
+         {{"invincible", {"aa5ff8=1/0"}},
+          {"ammo", {"ab9c01=1/0", "28d13c=eb", "73348b=eb", "7340ca=eb", "7399fa=eb", "346469=00841f0f"}},
+          {"debug", {"95ca4c=1/0"}}}},
         {"big2-ps4_Shipping.elf",
-         {{"invincible", {"104f877"}},
-          {"ammo", {"104f84a", "956a58=eb", "9584b1=eb", "95b50b=eb", "ae947c=eb", "ae94d9=eb", "ae98ed=eb", "ae9a88=eb"}},
-          {"noreload", {"104f84b"}},
-          {"debug", {"105decc"}}}},
+         {{"invincible", {"104f877=1/0"}},
+          {"ammo", {"104f84a=1/0", "956a58=eb", "9584b1=eb", "95b50b=eb", "ae947c=eb", "ae94d9=eb", "ae98ed=eb",
+                    "ae9a88=eb"}},
+          {"noreload", {"104f84b=1/0"}},
+          {"debug", {"105decc=1/0"}}}},
         {"big3-ps4_Shipping.elf",
-         {{"invincible", {"*16e2f80+a7"}}, {"ammo", {"17faa91"}}, {"grenades", {"17faa92"}}, {"noreload", {"17faa93"}},
-          {"onehit", {"17fab94"}}, {"debug", {"17baf64"}}}}};
+         {{"invincible", {"*16e2f80+a7=1/0"}}, {"ammo", {"17faa91=1/0"}}, {"grenades", {"17faa92=1/0"}},
+          {"noreload", {"17faa93=1/0"}}, {"onehit", {"17fab94=1/0"}}, {"debug", {"17baf64=1/0"}}}}};
     return t;
 }
 // Cheats -> Debug mode -> Game speed: the game's master clock multiplier (Dev Menu, Clock, "Master Clock
 // Multiplier"), a float that only that menu writes and the frame update multiplies the game's frame time by. The
 // choices are the menu's own presets (Uncharted 1's menu has a free 0.01 - 10 slider instead, which covers them); each
-// is a live switch "game_speed_<value>" that holds its value (a 32-bit poke) like the cheats.
+// is a live switch "game_speed_<value>" that holds its value (a 32-bit poke) like the cheats, and writes Normal (1.0)
+// when it goes off.
 const std::map<std::string, std::string> &game_speed_offsets() {
     static const std::map<std::string, std::string> t = {{"eboot.bin", "94c47c"},
                                                          {"big2-ps4_Shipping.elf", "104ec38"},
@@ -535,7 +539,7 @@ Env build(const Inputs &in, std::vector<std::string> &prints, std::string &captu
                 uint32_t bits = 0;
                 std::memcpy(&bits, &factor, sizeof bits);
                 char entry[32];
-                std::snprintf(entry, sizeof entry, "%s=%08x", s->second.c_str(), bits);
+                std::snprintf(entry, sizeof entry, "%s=%08x/3f800000", s->second.c_str(), bits);
                 add(std::string("game_speed_") + speed, {entry});
             }
         if (!v.empty()) env.set("GOW3_LIVE_POKE", v);

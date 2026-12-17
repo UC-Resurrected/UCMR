@@ -28,6 +28,8 @@ struct Poke {
     uint64_t add = 0;
     uint32_t value = 1;
     unsigned width = 1;     // 1 or 4 bytes
+    bool has_off = false;   // a live switch's entry gives the value written when it goes off ("=<value>/<off>")
+    uint32_t off = 0;
 };
 
 // The entries of a GOW3_POKE text, in order (see pokes.cpp for the format).

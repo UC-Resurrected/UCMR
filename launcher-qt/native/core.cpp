@@ -4638,10 +4638,12 @@ void close_launcher() {
 }
 
 // a native page's button or choice that runs a launcher action (pages.cpp says its name)
-// After a setting the status line names changed: the ready line again, or the line while a game runs.
+// After a setting the status line names changed: the ready line again, or the line while a game runs. Any other
+// status (an import's progress, an error) stays as it is.
 void settings_status() {
-    if (!g.playing) ready_status();
-    else if (g.game_started) set_status("Now playing " + game_name(), playing_detail());
+    if (g.status == game_name() + " is ready to play.") ready_status();
+    else if (g.playing && g.game_started && g.status == "Now playing " + game_name())
+        set_status("Now playing " + game_name(), playing_detail());
 }
 
 // CHEATS -> Cheat password, Unlock: the typed password's key (cheat_lock.h, PBKDF2) is kept when it is the right one.
