@@ -39256,7 +39256,10 @@ extern "C" U3X_FN int u3x_k26_draw(uintptr_t base, uint8_t *element, uint8_t *fr
     }
 
     // B.4.2 layout: centred, sliding from 550 down to 650 as the bar fades
-    bar.screen = f_from_int(rd<int32_t>(image, 0x18c6b34 + 8));
+    // Centred on the HUD's 1280-wide canvas, which the bar and the followed player's name are drawn in (PS3's display
+    // width was 1280). PS4's display width (image 0x18c6b34 + 8) is the output's, 1920 at 1080p, which put both right
+    // of centre.
+    bar.screen = f_from_int(1280);
     const uint32_t hide = cap1(nonneg(f_sub(F_ONE, rd<uint32_t>(element, 0x1d4))));
     bar.lay.width = f_madd(f_from_int(count), F_72, F_MINUS_8);
     bar.lay.baseline = mix(F_550, F_650, hide);
