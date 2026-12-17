@@ -9,6 +9,19 @@ Rule: **if the PS4 game has an asset (skin, map, picture, sound ...), the PS4 on
 checked against the PS4 game first (file present; for music: the PS4 music settings name it; for speech: the PS4
 speech archive of that language has the line).
 
+The one exception is a row with status `ps3_newer`: PS4 has the file, but an older or incomplete build of it, so the
+PS3 file is converted over it (materials by name from the retail paks, so PS4's textures stay wherever PS4 has the
+material). Since 2026-12-17 these are four level paks:
+* **The Fort** (`the-fort-multi.pak`, `-ingame10.pak`, from `all-patches.psarc`): PS3's title update remade the map
+  (66.4 MB, base disc 38.4 MB); PS4 ships an older Fort (33.2 MB) that differs from it. 66 of its 134 materials match
+  PS4 ones by name; the other 68 are new in the patch and get the closest retail material (section "Known gaps" 5).
+  Group B already brought the patch's other Fort pieces (-wide, -wide-2, sky, -npc, the props).
+* **The Plaza** (`warzone-multi.pak`, `-ingame10.pak`, base disc): PS4's copy has no baked level lightmap
+  (`warzone-multi.geom.atgi/indirect.rgbmax`, 2048x2048 on PS3), so every material samples the default lightmaps
+  and the rooms the sun does not reach (a spawn area, the middle building) draw black. The converted level binds
+  its own lightmap on 253 of its 254 materials, all 254 matched to PS4's by name. Every other base level on PS4
+  has its PS3 lightmap, or PS3 has none either (checked 2026-12-17).
+
 ## Running it
 
 The launcher runs it (`u2mp\bin\u2import.exe` of the package). By hand:
