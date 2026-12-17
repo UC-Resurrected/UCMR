@@ -24480,13 +24480,22 @@ extern "C" U3X_FN void u3x_wall_emblems(uintptr_t b) {
     const uint8_t *player = g57b::shown_player(b);
     const uint64_t default_record = at<uint64_t>(b + 0x17c3440 + 0x78);
 
-    // The map's simple objects (the wall emblem actors among them) hang under the process list at +0x100: the game's
-    // own scan for simple objects (0xcb929c) walks that list. The lists at +0xd0 / +0xd8 hold none of them.
-    uint8_t *root = at<uint8_t *>(b + 0x1b37610 + 0x100);
-    if (!ptr_ok(root)) return;
-    uint8_t *object = root;
+    for (uintptr_t root_at = b + 0x1b37610 + 0xd0; root_at <= b + 0x1b37610 + 0xd8; root_at += 8) {
+        uint8_t *root = at<uint8_t *>(root_at);
+        if (!ptr_ok(root)) continue;
+        uint8_t *object = root;
+        for (int n = 0; n < g57b::WALK_LIMIT; n++) {
+            object = game_call<uint8_t *, uint8_t *, uint8_t *>(b + 0x11a4580, object, root);
+            if (!object) break;
+            g57b::wall_object(object, player, default_record, ew);
+        }
+    }
+    // The map's simple objects spawned by the level hang under the list at +0x100: the game's own scan for simple
+    // objects (0xcb929c) starts at that root and walks on with no end bound (0), so this walk does the same.
+    uint8_t *object = at<uint8_t *>(b + 0x1b37610 + 0x100);
+    if (!ptr_ok(object)) return;
     for (int n = 0; n < g57b::WALK_LIMIT; n++) {
-        object = game_call<uint8_t *, uint8_t *, uint8_t *>(b + 0x11a4580, object, root);
+        object = game_call<uint8_t *, uint8_t *, uint8_t *>(b + 0x11a4580, object, nullptr);
         if (!object) break;
         g57b::wall_object(object, player, default_record, ew);
     }
@@ -24943,6 +24952,10 @@ U3X_RO const char emb_note_look[] = "emblem: character tables written so far ";
 U3X_RO const char emb_note_dds[] = "emblem: layer images that could not be read so far ";
 U3X_RO const char emb_note_wall[] = "emblem: wall objects filled so far ";
 U3X_RO const char emb_note_wallp[] = "emblem: wall objects given a player's emblem so far ";
+U3X_RO const char emb_note_wallt[] = "emblem: wall emblem walks so far ";
+U3X_RO const char emb_note_wallc[] = "emblem: wall emblem candidates (simple objects) seen so far ";
+U3X_RO const char emb_note_walld[] = "emblem: wall objects given the default emblem so far ";
+U3X_RO const char emb_note_walln[] = "emblem: wall objects with no emblem picture so far ";
 U3X_BSS uint32_t emb_notes_left;   // notes of the 'asked again' kind still allowed (set on each mode change)
 U3X_BSS uint8_t emb_mode_seen;     // the manager mode + 1 last seen, 0 = none yet
 
@@ -24969,6 +24982,11 @@ U3X_FN void emblem_mode_watch(uintptr_t b) {
     u3h_cg_log(emb_note_dds, static_cast<int32_t>(ec()[123]));
     u3h_cg_log(emb_note_wall, static_cast<int32_t>(ew[1]));
     u3h_cg_log(emb_note_wallp, static_cast<int32_t>(ec()[147]));
+    // which stage of the wall emblems stops, when no wall object was filled
+    u3h_cg_log(emb_note_wallt, static_cast<int32_t>(ew[0]));
+    u3h_cg_log(emb_note_wallc, static_cast<int32_t>(ew[3] >> 16));
+    u3h_cg_log(emb_note_walld, static_cast<int32_t>(ec()[148]));
+    u3h_cg_log(emb_note_walln, static_cast<int32_t>(ew[3] & 0xffffu));
 }
 
 // ---- per-frame update (spec 4.8)

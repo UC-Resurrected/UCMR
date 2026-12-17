@@ -230,6 +230,10 @@ U3X_RO const char emb_note_look[] = "emblem: character tables written so far ";
 U3X_RO const char emb_note_dds[] = "emblem: layer images that could not be read so far ";
 U3X_RO const char emb_note_wall[] = "emblem: wall objects filled so far ";
 U3X_RO const char emb_note_wallp[] = "emblem: wall objects given a player's emblem so far ";
+U3X_RO const char emb_note_wallt[] = "emblem: wall emblem walks so far ";
+U3X_RO const char emb_note_wallc[] = "emblem: wall emblem candidates (simple objects) seen so far ";
+U3X_RO const char emb_note_walld[] = "emblem: wall objects given the default emblem so far ";
+U3X_RO const char emb_note_walln[] = "emblem: wall objects with no emblem picture so far ";
 U3X_BSS uint32_t emb_notes_left;   // notes of the 'asked again' kind still allowed (set on each mode change)
 U3X_BSS uint8_t emb_mode_seen;     // the manager mode + 1 last seen, 0 = none yet
 
@@ -256,6 +260,11 @@ U3X_FN void emblem_mode_watch(uintptr_t b) {
     u3h_cg_log(emb_note_dds, static_cast<int32_t>(ec()[123]));
     u3h_cg_log(emb_note_wall, static_cast<int32_t>(ew[1]));
     u3h_cg_log(emb_note_wallp, static_cast<int32_t>(ec()[147]));
+    // which stage of the wall emblems stops, when no wall object was filled
+    u3h_cg_log(emb_note_wallt, static_cast<int32_t>(ew[0]));
+    u3h_cg_log(emb_note_wallc, static_cast<int32_t>(ew[3] >> 16));
+    u3h_cg_log(emb_note_walld, static_cast<int32_t>(ec()[148]));
+    u3h_cg_log(emb_note_walln, static_cast<int32_t>(ew[3] & 0xffffu));
 }
 
 // ---- per-frame update (spec 4.8)
