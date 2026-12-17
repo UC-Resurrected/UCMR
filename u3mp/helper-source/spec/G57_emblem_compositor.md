@@ -148,7 +148,7 @@ wall diagnostics (4.6).
 | 0x17c3440 | block | the emblem manager (3.3) |
 | 0x17cb060 | block | the net game manager; the pointer at +0x370 (image 0x17cb3d0) is the net player record of the first local player, or null |
 | 0x17d1868 | s32 | net state; 2 = in a match |
-| 0x1b37610 | block | the process tree roots; the pointers at +0xd0 and +0xd8 are the two roots the map's simple objects hang under |
+| 0x1b37610 | block | the process tree roots; the pointer at +0x100 is the root the map's simple objects hang under (the game's own scan for simple objects, 0xcb929c, walks it) |
 | 0x1b67e60 + n · 0x18, n = 0..3 | data handle | the icon list of layer n |
 | 0x1b67ec0 | data handle | the colour palette |
 | 0x1b67ee0 + n · 0x18, n = 0..3 | data handle | the scale range of layer n |
@@ -356,9 +356,9 @@ Inputs: a 12-byte point (u32 cell, s32 x, s32 y), and the patterns grid, s, cs, 
    image 0x17cb3d0. When P is then not null but fails the pointer test (`ptr_ok` of CONVENTIONS.h: at least
    0x10000, below 2^47, a multiple of 8), P = null (no second choice).
 3. F = the u64 at manager +0x78 (the default record), read once.
-4. For the two roots, the pointer at image 0x1b37610 + 0xd0 and then the one at + 0xd8: skip a root that fails the
-   pointer test. Walk: start with the root as the current object and repeat at most 16384 times: current = game
-   0x11a4580(current, root); stop this root when the result is null. (The root itself is never looked at.) For
+4. The root is the pointer at image 0x1b37610 + 0x100 (the list the game's own scan for simple objects walks); return
+   when it fails the pointer test. Walk: start with the root as the current object and repeat at most 16384 times:
+   current = game 0x11a4580(current, root); stop when the result is null. (The root itself is never looked at.) For
    each object O so obtained, in this order of tests:
    1. Skip unless (u16 at O +0x40) & 5 equals 1.
    2. Skip unless the u32 at O +0x30 is 0x2db62a42 or 0xb95beddb.
@@ -472,9 +472,9 @@ manager fields), the C wrappers `emb_render119`, `emb_pass119`, `emb_wall119`, t
 
 ## 8. Open questions
 
-- The meaning of the second object type id 0xb95beddb (the first, 0x2db62a42, is the game's simple object) and of
-  the two root offsets +0xd0 / +0xd8 is taken from the old code, not checked against the game here. They are ids
-  and offsets, not expression; the new code uses them as given.
+- The meaning of the second object type id 0xb95beddb (the first, 0x2db62a42, is the game's simple object) is taken
+  from the old code, not checked against the game here. The root is checked: the game walks its simple objects from
+  the pointer at 0x1b37610 + 0x100 (0xcb929c), and the old roots +0xd0 / +0xd8 found no wall object in any match.
 - None about the float maths: the old build used single-precision instructions throughout this group.
 
 ## Clarifications (tester, 2026-11-14)
@@ -499,5 +499,6 @@ Facts confirmed by the old-versus-new test (behaviour, in words):
   read here). G58 3.10 lists G57's diagnostic words as ec[113], [114], [124], [125], [149], [150]; this group also
   writes ec[122] (= 4), ec[147], ec[148], ec[151], ec[152]. G56 3.6 adds that the handles of layer 3 and scale 3
   are byte copies of those of layer 2 / scale 2 (made by G56's bind); this group just passes their offsets.
-- Open question 1 (type id 0xb95beddb, roots +0xd0 / +0xd8) cannot be settled without the game; old and new use the
-  same values.
+- Open question 1 (type id 0xb95beddb) cannot be settled without the game; old and new use the same value. The roots
+  +0xd0 / +0xd8 of the old code were wrong: the map's simple objects hang under +0x100 (see 4.6), so the walk now
+  reads that root.

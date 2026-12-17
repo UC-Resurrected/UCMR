@@ -110,14 +110,14 @@ extern "C" U3X_FN void u3x_wall_emblems(uintptr_t b) {
     const uint8_t *player = g57b::shown_player(b);
     const uint64_t default_record = at<uint64_t>(b + 0x17c3440 + 0x78);
 
-    for (uintptr_t root_at = b + 0x1b37610 + 0xd0; root_at <= b + 0x1b37610 + 0xd8; root_at += 8) {
-        uint8_t *root = at<uint8_t *>(root_at);
-        if (!ptr_ok(root)) continue;
-        uint8_t *object = root;
-        for (int n = 0; n < g57b::WALK_LIMIT; n++) {
-            object = game_call<uint8_t *, uint8_t *, uint8_t *>(b + 0x11a4580, object, root);
-            if (!object) break;
-            g57b::wall_object(object, player, default_record, ew);
-        }
+    // The map's simple objects (the wall emblem actors among them) hang under the process list at +0x100: the game's
+    // own scan for simple objects (0xcb929c) walks that list. The lists at +0xd0 / +0xd8 hold none of them.
+    uint8_t *root = at<uint8_t *>(b + 0x1b37610 + 0x100);
+    if (!ptr_ok(root)) return;
+    uint8_t *object = root;
+    for (int n = 0; n < g57b::WALK_LIMIT; n++) {
+        object = game_call<uint8_t *, uint8_t *, uint8_t *>(b + 0x11a4580, object, root);
+        if (!object) break;
+        g57b::wall_object(object, player, default_record, ew);
     }
 }
