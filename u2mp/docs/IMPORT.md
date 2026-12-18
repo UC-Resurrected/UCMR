@@ -313,6 +313,12 @@ tags, artgroup). Then, in that pak:
     screen-space occlusion red-brown and a head material does not: a head on it had a dark red neck.
   * `g_ambientOcclusionTint` is the PS3 material's `g_cAmbientOcclColor` (retail pairs: mp-hero-roman and
     mp-hero-sullivan skin, the same numbers on both). It was reset to white with the other tints.
+  * a PS3 DXT5 normal map keeps X in the alpha block and Y in green (red and blue empty). The PS4 shaders take X
+    and Y from red and green (retail normal maps are BC5), so passed through as BC3 it gave every texel the same wrong
+    X: faces and arms were lit without their folds. Such a map (told by its data: no colour end point has more than
+    one step of red or blue) becomes BC5, block by block: the alpha block is the red block, the green of the colour
+    block is written as a second BC4 block. Seven skins have one that retail does not also have (Pinkerton's head and
+    arms, Zeke, Cole, Rika, Hale, the Killzone head and hair).
   Retail does not carry the PS3 tiling detail normal over (`foam-01-normal`: 21 of 24 retail `Detail3` slots are
   `default-normal-flat`), so the flat one stays. The twin skins' textures are the PS4 ones with their in-pak low
   mips; the full mips stream in a match (checked in game on mp-hero-chloe).

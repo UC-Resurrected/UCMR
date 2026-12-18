@@ -77,6 +77,41 @@ Bytes scale_bc_colour(Bytes d, uint32_t fmt4, const std::array<double, 3> &k) {
     return d;
 }
 
+// A PS3 DXT5 normal map keeps X in the alpha block and Y in green; red and blue are empty. The PS4 shaders take X and
+// Y from red and green (the retail normal maps are BC5), so passed through as BC3 such a map gave every texel the same
+// wrong X: heads and arms were lit without their surface detail. Told by its data: no colour end point has more than one
+// step of red or blue (the encoder's noise; a three-channel normal map has blue near the top).
+bool two_channel_normal(const Bytes &d) {
+    if (d.empty() || d.size() % 16) return false;
+    bool any = false;
+    for (size_t i = 8; i + 8 <= d.size(); i += 16) {
+        const uint32_t c = d[i] | d[i + 1] << 8 | d[i + 2] | d[i + 3] << 8;
+        if (c & 0xf01e) return false;
+        any = any || c;
+    }
+    return any;
+}
+// ... as BC5: the alpha block is the red block as it is; the green of the colour block is written as a second block of
+// that kind. Its four greens are the two end points and the two thirds between them; a BC4 block has steps of a seventh,
+// so the thirds go to the nearest step (2/7 and 5/7).
+Bytes two_channel_normal_to_bc5(Bytes d) {
+    for (size_t i = 8; i + 8 <= d.size(); i += 16) {
+        auto green = [&](size_t at) {
+            const uint32_t g = ((d[at] | d[at + 1] << 8) >> 5) & 63;
+            return uint8_t(g << 2 | g >> 4);
+        };
+        const uint8_t a = green(i), b = green(i + 2);
+        const uint32_t idx = d[i + 4] | d[i + 5] << 8 | d[i + 6] << 16 | uint32_t(d[i + 7]) << 24;
+        static const uint8_t FIRST_HIGH[4] = {0, 1, 3, 6}, FIRST_LOW[4] = {1, 0, 6, 3};
+        uint64_t bits = 0;
+        if (a != b)
+            for (size_t p = 0; p < 16; p++) bits |= uint64_t((a > b ? FIRST_HIGH : FIRST_LOW)[(idx >> (2 * p)) & 3]) << (3 * p);
+        d[i] = std::max(a, b), d[i + 1] = std::min(a, b);
+        for (size_t j = 0; j < 6; j++) d[i + 2 + j] = uint8_t(bits >> (8 * j));
+    }
+    return d;
+}
+
 uint32_t ps4_id(const std::string &shrt, uint32_t ps3_hash) { return sidl(shrt) == ps3_hash ? ps3_hash : sidl(shrt); }
 std::string u8s(const std::string &latin1) { return bg::utf8_of(latin1); }
 float f32be(const Bytes &d, uint64_t o) {
@@ -509,7 +544,7 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
         if (retail_index)
             if (auto r = retail_index->find(actor::texture_key(t.path)); r != retail_index->end() && actor::retail_twin_ok(r->second, t.width, t.height)) rref = &r->second;
         const Bytes texels = src.vram_bytes(t.vramOffset, t.vramSize);
-        const Bytes tiled = tc::ps3_to_ps4_texels(texels, t.width, t.height, t.mips, f3->bpb);
+        Bytes tiled = tc::ps3_to_ps4_texels(texels, t.width, t.height, t.mips, f3->bpb);
         auto k = tex_kind(shrt);
         if (!k && character && colour_by_use(shrt)) k = "-color";
         const bool color = k && *k == "-color";
@@ -518,6 +553,7 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
         else if (f3->kind == "DXT5") fmt4 = color ? 0x4e : 0x4d;
         else if (f3->kind == "DXT3") fmt4 = color ? 0x4b : 0x4a;
         else throw Unsupported("NotImplementedError: " + f3->kind);
+        if (fmt4 == 0x4d && k && (*k == "-normal" || *k == "-detail-normal") && two_channel_normal(tiled)) tiled = two_channel_normal_to_bc5(std::move(tiled)), fmt4 = 0x53;
         ps3tex.push_back(std::make_shared<Ps3Tex>(Ps3Tex{shrt, cook_prefix() + shrt, t.hash, k, fmt4, t.width, t.height, t.mips, tiled, nullptr}));
         ps3tex.back()->retail = rref;
     }
