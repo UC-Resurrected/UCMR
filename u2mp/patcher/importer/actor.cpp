@@ -667,13 +667,14 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
             bool donor_feat_cloth = false;
             for (const std::string &f : m->feats)
                 if (f.find("CLOTH") != std::string::npos) donor_feat_cloth = true;
-            // a hair shader only for hair, beard and lashes: its features name cloth lighting too, so it won the cloth parts
-            // of a donor whose cloth materials have other names (Pinkerton's suit on mp-hero-udf's hair material: no
-            // highlight mask, no occlusion, hair translucency over the whole suit)
+            // a hair shader only for a part that is hair or has a transparency map (brows, the eye's outer layer): its
+            // features name cloth lighting too, so it won the cloth parts of a donor whose cloth materials have other
+            // names (Pinkerton's suit on mp-hero-udf's hair material: no highlight mask, no occlusion, hair translucency
+            // over the whole suit)
             bool donor_hair = false;
             for (const std::string &f : m->feats)
                 if (f.find("HAIR") != std::string::npos) donor_hair = true;
-            if (donor_hair && !(has(ln, "hair") || has(ln, "beard") || has(ln, "eyelash"))) cost += 20;
+            if (donor_hair && !need_tr) cost += 20;
             if (cloth_part) {
                 cost += donor_cloth || donor_feat_cloth ? 0 : 10;
                 cost += donor_bad ? 10 : 0;
@@ -816,12 +817,16 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
             }
         }
         // A character part on another material's shader keeps its PS3 highlight too (before: none, so skin, leather and
-        // metal were matt), as the retail pairs do (mp-hero-eddie boots 0.3 / 8 / 0.55 and knife 0.55 / 12 / 0.15: the
-        // PS3 values). Not on a cloth-lit donor, whose retail materials have no highlight (Eddie's trousers and shirt:
-        // PS3 0.03 and 0.2, PS4 0), and not where the PS3 highlight is masked and the donor has no mask slot. A donor
-        // with an exponent range (skin) keeps its exponents: retail re-made them (Eddie's skin: PS3 10, PS4 13..109).
+        // metal were matt). The retail pairs keep brightness, exponent and metalness (mp-hero-eddie boots 0.3 / 8 / 0.55
+        // and knife 0.55 / 12 / 0.15 on both); the environment strength was re-tuned there (knife 0.3 -> 0.55, jewellery
+        // 0.4 -> 0.3), the PS3 value is the nearest we have. Not on a cloth-lit donor, whose retail materials have no
+        // highlight (Eddie's trousers and shirt: PS3 0.03 and 0.2, PS4 0), and not where the PS3 highlight is masked and
+        // the donor has no mask slot. A donor with an exponent range (skin) keeps its exponents: retail re-made them
+        // (Eddie's skin: PS3 10, PS4 13..109). An eye material was re-made as a whole (Eddie's eyes: PS3 0.95 / 256,
+        // PS4 10 / 1582), so an eye donor (the one with a cornea map) keeps its own highlight.
+        const bool eye_donor = character && !exact && std::any_of(tm.binds.begin(), tm.binds.end(), [](const TMat::Bind &b) { return b.pname == "g_tNdFetchCorneaMap"; });
         bool own_highlight = false;
-        if (character && !exact) {
+        if (character && !exact && !eye_donor) {
             auto has_feat = [&](const char *f) { return std::find(tm.feats.begin(), tm.feats.end(), f) != tm.feats.end(); };
             const bool mask_slot = std::any_of(tm.binds.begin(), tm.binds.end(), [](const TMat::Bind &b) { return b.pname == "g_tNdFetchMask4Map" || b.pname == "g_tSpecMaskMap"; });
             const bool masked = std::any_of(own.begin(), own.end(), [](const std::shared_ptr<Ps3Tex> &x) { return x->kind && *x->kind == "-spec-mask"; });
@@ -850,8 +855,8 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
                     v = 1.0;
                 else if (n.rfind("g_uvoffset", 0) == 0 || n.rfind("g_timescroll", 0) == 0 || n == "g_distortionstrength" ||
                          n.rfind("g_distortionintensity", 0) == 0 || n.rfind("g_rim", 0) == 0 ||
-                         n == "g_specularbrightness" || n == "g_specularenvironmentstrength" || n == "g_specularsecondlobebrightness" ||
-                         n == "g_specularmetalness")
+                         (!eye_donor && (n == "g_specularbrightness" || n == "g_specularenvironmentstrength" ||
+                                         n == "g_specularsecondlobebrightness" || n == "g_specularmetalness")))
                     v = 0.0;
                 if (v)
                     for (size_t j = 0; j < p.vals.size() / 4; j++) put(p.vals, j, *v);
