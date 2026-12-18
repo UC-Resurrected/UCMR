@@ -27,6 +27,7 @@
 #include "ps4actor.hpp"
 #include "texcodec.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <regex>
@@ -45,6 +46,37 @@ uint32_t sidl(const std::string &latin1) { return u3::sid(bg::utf8_of(latin1)); 
 // The PS4 loader finds a texture by the id of its short path. The community tool that made the server level packages
 // renamed textures ('.../<name>.tga/<hash>.ndb') and kept the old id, which the PS3 materials still use to bind it:
 // those match on the PS3 id, and the PS4 descriptor gets the id of the path it is written with.
+// A BC1 / BC3 texture with its colour multiplied by a factor per channel, in linear light when the format is sRGB.
+// Only the two colour endpoints of each block change; the PS4 tiling moves whole blocks, so they are taken as they lie.
+Bytes scale_bc_colour(Bytes d, uint32_t fmt4, const std::array<double, 3> &k) {
+    const bool bc1 = fmt4 == 0x47 || fmt4 == 0x48, bc3 = fmt4 == 0x4d || fmt4 == 0x4e, srgb = fmt4 == 0x48 || fmt4 == 0x4e;
+    const size_t step = bc1 ? 8 : 16, at = bc1 ? 0 : 8;
+    if ((!bc1 && !bc3) || d.size() % step) return d;
+    auto scaled = [&](uint32_t v, uint32_t top, double f) {
+        double x = double(v) / top;
+        if (srgb) x = x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4);
+        x = std::min(1.0, x * f);
+        if (srgb) x = x <= 0.0031308 ? x * 12.92 : 1.055 * std::pow(x, 1 / 2.4) - 0.055;
+        return uint32_t(std::lround(x * top));
+    };
+    auto colour = [&](uint32_t c) { return scaled(c >> 11, 31, k[0]) << 11 | scaled((c >> 5) & 63, 63, k[1]) << 5 | scaled(c & 31, 31, k[2]); };
+    for (size_t i = at; i + 8 <= d.size(); i += step) {
+        const uint32_t c0 = d[i] | d[i + 1] << 8, c1 = d[i + 2] | d[i + 3] << 8;
+        uint32_t n0 = colour(c0), n1 = colour(c1);
+        uint32_t idx = d[i + 4] | d[i + 5] << 8 | d[i + 6] << 16 | uint32_t(d[i + 7]) << 24;
+        if (bc1) {   // the order of the two colours selects four colours or three and transparent: keep the block's mode
+            const bool four = c0 > c1;
+            if (four && n0 == n1) idx = 0;   // one colour left: every texel the first
+            else if (four && n0 < n1) std::swap(n0, n1), idx ^= 0x55555555;
+            else if (!four && n0 > n1) std::swap(n0, n1), idx ^= ~(idx >> 1) & 0x55555555;
+        }
+        const uint32_t out[2] = {n0, n1};
+        for (size_t j = 0; j < 2; j++) d[i + 2 * j] = uint8_t(out[j]), d[i + 2 * j + 1] = uint8_t(out[j] >> 8);
+        for (size_t j = 0; j < 4; j++) d[i + 4 + j] = uint8_t(idx >> (8 * j));
+    }
+    return d;
+}
+
 uint32_t ps4_id(const std::string &shrt, uint32_t ps3_hash) { return sidl(shrt) == ps3_hash ? ps3_hash : sidl(shrt); }
 std::string u8s(const std::string &latin1) { return bg::utf8_of(latin1); }
 float f32be(const Bytes &d, uint64_t o) {
@@ -537,6 +569,16 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
         if (!e.lazy->real) e.lazy->real = add_texture(e.lazy->shrt, ps4_id(e.lazy->shrt, e.lazy->hash), e.lazy->fmt4, e.lazy->w, e.lazy->h, e.lazy->mips, e.lazy->tiled, std::nullopt, std::nullopt);
         return e.lazy->real;
     };
+    // a PS3 colour map times a material's own colour factor, as its own texture (the plain one may be bound elsewhere)
+    std::map<std::string, TexP> scaled_cache;
+    auto scaled_texture = [&](const Ps3Tex &t, const std::array<double, 3> &k) -> TexP {
+        std::string shrt = t.shrt;
+        const size_t dot = shrt.find(".tga");
+        if (dot == std::string::npos) return nullptr;
+        shrt.insert(dot, fmt("-x%03d-%03d-%03d", int(std::lround(k[0] * 100)), int(std::lround(k[1] * 100)), int(std::lround(k[2] * 100))));
+        if (auto it = scaled_cache.find(shrt); it != scaled_cache.end()) return it->second;
+        return scaled_cache[shrt] = add_texture(shrt, sidl(shrt), t.fmt4, t.w, t.h, t.mips, scale_bc_colour(t.tiled, t.fmt4, k), std::nullopt, std::nullopt);
+    };
     std::map<std::string, TexP> flat_cache;
     auto flat_texture = [&](const std::string &kind) {
         if (auto it = flat_cache.find(kind); it != flat_cache.end()) return it->second;
@@ -686,6 +728,10 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
             else if (has(ln, "metal") || has(ln, "knife") || has(ln, "radio") || has(ln, "holster") || has(ln, "knee"))
                 cost += (has(cn, "metal") || has(cn, "plastic")) ? 0 : 4;
             if (has(ln, "hair") || has(ln, "beard") || has(ln, "eyelash")) cost += has(cn, "hair") ? 0 : 4;
+            // a head on the donor's head material, arms and hands on its arm material: the retail arm material tints the
+            // screen-space occlusion red-brown and a head material does not, so a head on it got a dark red neck
+            if (has(ln, "arm") || has(ln, "hand")) cost += has(cn, "arm") || has(cn, "hand") ? 0 : 3;
+            else if (has(ln, "head") || has(ln, "face")) cost += has(cn, "head") || has(cn, "face") ? 0 : 3;
             if (cost < best_cost) best_cost = cost, best = m;
         }
         return *best;
@@ -798,6 +844,11 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
         if (!exact)
             if (const auto *v = p3v("g_cCheapSssDiffuseBase"); v && v->size() >= 3)
                 set_param("g_cCheapSss", {(*v)[0], (*v)[1], (*v)[2]});
+        // the colour of occluded ambient light is the PS3 material's own, as the retail pairs have it (mp-hero-roman and
+        // mp-hero-sullivan skin: the same numbers on both); before, it was reset to white with the other tints
+        if (character && !exact)
+            if (const auto *v = p3v("g_cAmbientOcclColor"); v && v->size() >= 3)
+                set_param("g_ambientOcclusionTint", {(*v)[0], (*v)[1], (*v)[2]});
         if (!exact) {
             bool cloth_lit = false;
             for (const std::string &f : tm.feats)
@@ -861,6 +912,28 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
                 if (v)
                     for (size_t j = 0; j < p.vals.size() / 4; j++) put(p.vals, j, *v);
             }
+        // A PS3 hair material (it has the hair highlight constants) on another character's hair shader. Its highlight colours, exponents and shifts are its
+        // own (the retail pairs keep them: mp-hero-eddie, mp-hero-roman), not the donor's (Drake's bluish highlight on
+        // every head). Its colour map is multiplied by 'g_fDiffuseScale' and 'g_cDiffuse' on the PS3; such a donor has
+        // no constant for that, so the factor goes into the texture (Pinkerton's hair and beard: 0.2, and drew white).
+        std::optional<std::array<double, 3>> colour_factor;
+        if (character && !exact && p3v("g_cHairSpecularColor1") &&
+            std::any_of(tm.feats.begin(), tm.feats.end(), [](const std::string &f) { return f.find("GLOBAL_HAIR") != std::string::npos; })) {
+            for (const char *n : {"1", "2"})
+                if (const auto *v = p3v((std::string("g_cHairSpecularColor") + n).c_str()); v && v->size() >= 3)
+                    set_param(std::string("g_hairSpecularColor") + n, {(*v)[0], (*v)[1], (*v)[2]});
+            if (const auto *v = p3v("g_fAlphaTransValue_fAmbientScale_fNoiseRepeat_fHairShift1"); v && v->size() >= 4)
+                set_param("g_noiseRepeat", {(*v)[2]}), set_param("g_hairShift1", {(*v)[3]});
+            if (const auto *v = p3v("g_fHairShift2_fHairShiftScalar_fHairSpecularExp1_fHairSpecularExp2"); v && v->size() >= 4) {
+                set_param("g_hairShift2", {(*v)[0]}), set_param("g_hairShiftScalar", {(*v)[1]});
+                set_param("g_hairSpecularExp1", {(*v)[2]}), set_param("g_hairSpecularExp2", {(*v)[3]});
+            }
+            std::array<double, 3> k{1, 1, 1};
+            if (const auto *v = p3v("g_cDiffuse"); v && v->size() >= 3) k = {(*v)[0], (*v)[1], (*v)[2]};
+            if (const auto *v = p3v("g_fDiffuseScale"); v && !v->empty())
+                for (double &x : k) x *= (*v)[0];
+            if (std::any_of(k.begin(), k.end(), [](double x) { return std::abs(x - 1) > 0.01; })) colour_factor = k;
+        }
         std::map<std::string, std::shared_ptr<Ps3Tex>> by_path;
         for (const auto &x : ps3tex) by_path[dir_of(x->shrt)] = x;
         MatRec rec{mn, "", &tm, std::move(params), {}, tm.feats};
@@ -923,6 +996,8 @@ void convert_actor_pak(const fs::path &ps3_path, const fs::path &tmpl_path, cons
                 e.made = hair_alpha;   // wet hair keeps its shape: retail binds one texture to both (Sullivan, Roman), not the donor's hair
             } else
                 e.made = tmpl_texture(b.full);   // environment maps, cornea, hair noise ...: the template's texture
+            if (colour_factor && e.lazy && b.pname == "g_tNdFetchColor1Map")
+                if (TexP t = scaled_texture(*e.lazy, *colour_factor)) e = Ref_{t, nullptr};
             if (b.pname == "g_tNdFetchHairAlphaMap") hair_alpha = use(e);
             rec.binds.push_back({b.pname, use(e), b.shrt, b.full});
         }

@@ -304,6 +304,15 @@ tags, artgroup). Then, in that pak:
     PS4 10 / 1582). Not on a cloth-lit donor (retail: Eddie's trousers and shirt,
     PS3 0.03 and 0.2, PS4 0), not where the PS3 highlight is masked and the donor has no mask slot, and a donor with
     an exponent range (skin) keeps its exponents (Eddie's skin: PS3 10, PS4 13..109).
+  * a PS3 hair material (it has the hair highlight constants) on another character's hair shader keeps its own
+    highlight colours, exponents and shifts (retail pairs: mp-hero-eddie, mp-hero-roman), not the donor's. On the PS3
+    its colour map is multiplied by `g_fDiffuseScale` and `g_cDiffuse`; such a donor has no constant for that, so the
+    factor is written into a copy of the texture (the two colour endpoints of each BC block, in linear light).
+    Pinkerton's hair and beard have 0.2 and drew white instead of dark grey; also Rika, the Killzone and parka heads.
+  * a head goes on the donor's head material and arms and hands on its arm material. The retail arm material tints
+    screen-space occlusion red-brown and a head material does not: a head on it had a dark red neck.
+  * `g_ambientOcclusionTint` is the PS3 material's `g_cAmbientOcclColor` (retail pairs: mp-hero-roman and
+    mp-hero-sullivan skin, the same numbers on both). It was reset to white with the other tints.
   Retail does not carry the PS3 tiling detail normal over (`foam-01-normal`: 21 of 24 retail `Detail3` slots are
   `default-normal-flat`), so the flat one stays. The twin skins' textures are the PS4 ones with their in-pak low
   mips; the full mips stream in a match (checked in game on mp-hero-chloe).
