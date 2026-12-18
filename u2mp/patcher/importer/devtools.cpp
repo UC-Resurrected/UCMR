@@ -13,6 +13,7 @@
 //   u2import --texture-stats <pak>   per texture: format, size, share of black colour blocks, brightest endpoint
 #include "actor.hpp"
 #include "dcconv.hpp"
+#include "ps3fp.hpp"
 #include "texcodec.hpp"
 
 #include <algorithm>
@@ -253,6 +254,30 @@ std::optional<int> dev_command(const std::vector<std::string> &v) {
             out(fmt("%-22s %5ux%-5u black %5.1f%% max %3u  ", kind.empty() ? "?" : kind.c_str(), t.width, t.height,
                     blocks ? 100.0 * double(black) / double(blocks) : 0.0, bright) + t.path);
         }
+        return 0;
+    }
+    if (v[0] == "--texture-reads") {   // a PS3 pak's textures as the PS3 uses them: channel remap, then each material's reads
+        if (v.size() < 2) {
+            std::fputs("usage: u2import --texture-reads <ps3 pak>\n", stderr);
+            return 2;
+        }
+        const Pak p(P(v[1]));
+        if (!p.ps3) {
+            std::fputs("u2import --texture-reads: not a PS3 pak\n", stderr);
+            return 1;
+        }
+        for (const u3::PakTexture &t : p.textures()) {
+            const auto f = u3::tc::ps3_format(t);
+            out(fmt("%-9s %4ux%-4u mips %2u remap %04x  ", f ? f->kind.c_str() : "?", t.width, t.height, t.mips, t.gcmRemapCtl & 0xffff) + t.path);
+        }
+        // per material: its texture references; gamma is the decode field of the reference (0: read as stored)
+        u3::fp::Ps3Programs progs(p);
+        u3::fp::texture_gamma(progs, "");
+        if (progs.table)
+            for (const auto &[name, t] : *progs.table) {
+                out(name);
+                for (const auto &r : t.second) out(fmt("    gamma %u  %08x %08x %08x  ", (r.fl[2] >> 20) & 7, r.fl[0], r.fl[1], r.fl[2]) + r.full);
+            }
         return 0;
     }
     if (v[0] == "--psarc") {
