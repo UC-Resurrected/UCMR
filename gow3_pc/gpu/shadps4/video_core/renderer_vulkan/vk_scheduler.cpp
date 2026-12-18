@@ -499,6 +499,21 @@ void Scheduler::WaitHostCopies() {
     Gow3Copy::WaitAsync();
 }
 
+void Scheduler::WaitHostCopiesReading(VAddr address, u64 size) {
+    const u64 done = host_copies_done.load(std::memory_order_acquire);
+    bool wait = !Gow3Ab::copy_wait_range.load(std::memory_order_relaxed) || !Gow3Copy::Idle() ||
+                host_copies_issued - done >= host_copy_sources.size();
+    for (u64 copy = done + 1; !wait && copy <= host_copies_issued; ++copy) {
+        const auto& [begin, end] = host_copy_sources[copy % host_copy_sources.size()];
+        wait = begin < address + size && address < end;
+    }
+    if (wait) {
+        WaitHostCopies();
+    } else {
+        guest_write_epoch.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 void Scheduler::KickRecording(bool force) {
     if (!recording_threaded) {
         return;
