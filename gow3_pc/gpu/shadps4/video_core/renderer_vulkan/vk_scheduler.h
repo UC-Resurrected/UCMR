@@ -951,8 +951,9 @@ public:
     }
 
     /// Runs `copy` on the recording thread in order with the commands (the thread spins for
-    /// work anyway, so small copies cost no wakeup); WaitHostCopies() covers it. It reads `size`
-    /// bytes of guest memory at `source`.
+    /// work anyway, so small copies cost no wakeup). It reads `size` bytes of guest memory at
+    /// `source`; WaitHostCopies() waits for it, WaitHostCopiesReading() only when it reads the
+    /// given memory.
     template <typename Func>
     void RecordHostCopy(VAddr source, u64 size, Func&& copy) {
         host_copy_sources[(host_copies_issued + 1) % host_copy_sources.size()] = {source,
