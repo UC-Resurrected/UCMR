@@ -8024,14 +8024,16 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     if (auto image_id = db_desc.first; image_id) {
         auto desc = db_desc.second;
         const auto htile_address = regs.depth_htile_data_base.GetAddress();
-        auto& image = texture_cache.GetImage(image_id);
         if (const auto* open = scheduler.OpenPass();
-            open && KeepDepthWritable() && !desc.view_info.is_storage && !image.binding.is_bound) {
-            const auto layout = image.info.props.has_stencil
+            open && KeepDepthWritable() && !desc.view_info.is_storage) {
+            // (Its own reference, read only before FindDepthTarget: that call can insert the stencil
+            // placeholder image, which moves every image when the slot vector grows.)
+            const auto& probe = texture_cache.GetImage(image_id);
+            const auto layout = probe.info.props.has_stencil
                                     ? vk::ImageLayout::eDepthStencilAttachmentOptimal
                                     : vk::ImageLayout::eDepthAttachmentOptimal;
-            if (open->depth_stencil_attachment.image_layout == layout &&
-                image.backing->state.layout == layout && image.backing->subresource_states.empty()) {
+            if (!probe.binding.is_bound && open->depth_stencil_attachment.image_layout == layout &&
+                probe.backing->state.layout == layout && probe.backing->subresource_states.empty()) {
                 desc.view_info.is_storage = true;
                 const auto& writable = texture_cache.FindDepthTarget(image_id, desc);
                 desc.view_info.is_storage =
@@ -8039,6 +8041,7 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
             }
         }
         const auto& image_view = texture_cache.FindDepthTarget(image_id, desc);
+        auto& image = texture_cache.GetImage(image_id);
 
         const auto slice = image_view.info.range.base.layer;
         const bool is_depth_clear =
