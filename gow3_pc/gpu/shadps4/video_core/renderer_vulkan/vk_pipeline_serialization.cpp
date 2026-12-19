@@ -1366,6 +1366,10 @@ void PipelineCache::LoadDriverCache() {
         std::printf("Driver cache: nothing usable stored\n");
         return;
     }
+    // A driver that stops on the stored data leaves the warm-up's mark (gow3gpu_note_fatal_fault): the next
+    // start then clears the cache, this file with it, instead of stopping at the same place every time.
+    t_warmup_thread = true;
+    SCOPE_EXIT { t_warmup_thread = false; };
     // The driver leaves out data of another GPU or of another build of itself: its own size counts.
     auto [result, cache] = instance.GetDevice().createPipelineCacheUnique(
         vk::PipelineCacheCreateInfo{.initialDataSize = data.size(), .pInitialData = data.data()});
