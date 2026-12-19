@@ -91,7 +91,7 @@ struct GraphicsPipelineKey {
     };
 
     GraphicsPipelineKey() {
-        std::memset(this, 0, sizeof(*this));
+        std::memset(static_cast<void*>(this), 0, sizeof(*this));
     }
     // gow3 19 Dec 2026: every byte, with the padding: the key is hashed, compared and stored as raw bytes. A
     // copy made by the compiler goes member by member and leaves out the padding, which then holds whatever
