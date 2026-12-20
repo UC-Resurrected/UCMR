@@ -1245,7 +1245,17 @@ Value read_json(const std::string &path) {
     else cache[path] = Entry{time, size, v};
     return v;
 }
-Value u3_state() { return read_json(join(u3_data(), "state.json")); }
+// A staged update cut off (closed, killed, the PC switched off, a launcher update stopping it) leaves "running" in
+// state.json, but it built only in <data>/recipe-next: the import itself is as its last finished run left it
+// ("last_status"), and the next run starts the update again from there (u3import, old_status). The launcher reads it
+// the same way, so the update is due again instead of the import looking unfinished.
+Value u3_state() {
+    Value s = read_json(join(u3_data(), "state.json"));
+    if (text(s, "status") == "running" && truthy(s.get("staging")) && !text(s, "last_status").empty() &&
+        !process_running(g.u3.proc) && !pid_alive(s.get("pid"), "u3import"))
+        s.set("status", Value::text(text(s, "last_status")));
+    return s;
+}
 bool u3_running() {
     if (process_running(g.u3.proc)) return true;
     const Value s = u3_state();

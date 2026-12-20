@@ -1364,9 +1364,11 @@ int import_main(Args a) {
 #else
             rename_quietly(data / "recipe" / "scratch", nxt / "scratch");   // caches: PS3 extracts, converter trees
 #endif
-        seed_next(data / "recipe", nxt);
+        // set before the files are linked: a run cut off while linking also left the import itself as it was, so the
+        // launcher and the next run read it as its last finished status (old_status) and start the update again
         state.set("staging", str(recipe_id));   // the launcher lets the game run on the current files meanwhile
         save(state);
+        seed_next(data / "recipe", nxt);
     }
     state.remove("update_failed_for");
     // A server's set in place (the game synced it at Play Online): its files are server output, which the import does not
