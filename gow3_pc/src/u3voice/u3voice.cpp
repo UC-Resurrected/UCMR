@@ -130,6 +130,7 @@ struct Ps3Speaker {
     std::deque<int16_t> pcm;   // kSampleRate
     bool playing = false;
     int16_t last[3] = {};      // the last three 8 kHz samples (the interpolation's history)
+    int seen = 0, padded = 0;  // the first 100 frames: how many end in the 6 zero padding bits (154 of 160 bits used)
 };
 std::unique_ptr<Ps3Speaker> ps3_speakers[kPeers];
 uint32_t ps3_noted = 0;        // bit per connection: the first PS3 frames were logged
@@ -151,9 +152,11 @@ void upsample2(Ps3Speaker &sp, const int16_t *in, int n) {
 // The first PS3 voice of each game goes to ps3-voice-capture.bin beside the launcher's settings file (at most 6000
 // frames, 4 minutes): one record per call, connection (1 byte), frame count (1 byte), the frames. It shows what a
 // real PS3 sent when its voice sounds wrong.
+// UNCHARTED_VOICE_PS3_CAPTURE=1: the first 6000 frames from PS3 players go to ps3-voice-capture.bin beside the voice
+// settings (records of [connection, frame count, frames]), to look at the format; off by default.
 void save_ps3_voice(int peer, const uint8_t *data, int frames) {
     static FILE *file = nullptr;
-    static int left = 6000;
+    static int left = env("UNCHARTED_VOICE_PS3_CAPTURE", nullptr) ? 6000 : 0;
     static bool opened = false;
     if (left <= 0) return;
     if (!opened) {
@@ -500,7 +503,12 @@ void U3VOICE_ABI put_ps3(int peer, const uint8_t *data, int frames) {
     if (!sp) sp = std::make_unique<Ps3Speaker>();
     int16_t pcm[kPs3FrameSamples];
     for (int i = 0; i < frames; i++) {
-        sp->decoder.decode(data + i * kPs3FrameBytes, kPs3FrameBytes, pcm);
+        const uint8_t *frame = data + i * kPs3FrameBytes;
+        if (sp->seen < 100) {   // all 100 end in zero bits when the PS3 packs frames as we read them
+            sp->padded += (frame[kPs3FrameBytes - 1] & 0x3f) == 0;
+            if (++sp->seen == 100) say("PS3 voice from connection %d: %d of 100 frames end in the zero padding", peer, sp->padded);
+        }
+        sp->decoder.decode(frame, kPs3FrameBytes, pcm);
         upsample2(*sp, pcm, kPs3FrameSamples);
     }
 }

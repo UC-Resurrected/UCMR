@@ -59845,9 +59845,12 @@ U3X_FN [[clang::minsize]] int u3x_vc_ps3_out(uint32_t index, GtStream *out) {
         n = MAX_FRAMES;
         ps3_sent[index] = static_cast<uint16_t>(ps3_head - MAX_FRAMES);
     }
+    const uint32_t left = out->pos < out->max ? out->max - out->pos : 0;   // bits left in the packet
+    if (left < 4 + 8 * 20) return 0;
+    if (n > (left - 4) / (8 * 20)) n = (left - 4) / (8 * 20);   // the rest goes in the next packet
     u3x_gt_write(out, 1, 1);
     u3x_gt_write(out, n - 1, 3);
-    for (; ps3_sent[index] != ps3_head; ps3_sent[index]++) {
+    for (const uint16_t end = static_cast<uint16_t>(ps3_sent[index] + n); ps3_sent[index] != end; ps3_sent[index]++) {
         const uint8_t *f = ps3_ring[ps3_sent[index] % RING];
         for (uint32_t k = 0; k < 20; k++) u3x_gt_write(out, f[k], 8);
     }
