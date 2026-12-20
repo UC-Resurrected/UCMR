@@ -55536,7 +55536,8 @@ MM_FN bool search(uintptr_t base) {
     put(l.s(t_req).d(mm.row).s(t_req2).d(r[0]).s(t_req3).d(r[1] ? 1 : 0).s(t_req4).d(static_cast<uint32_t>(level)).s(t_req5).d(static_cast<uint32_t>(below)).s(t_req6).d(r[2]).s(t_region).x(r[1] ? u3x_svc_region(base) : 0u, 8));
     if (ok < 0) return false;
     u3h_onm_state(base, 6);
-    at<int32_t>(base + SEARCH_PHASE) = static_cast<int32_t>(2 * mm.row);
+    // the status line's phase: 0, 2 or 4, the values every driver here wrote before; the last one from the third row on
+    at<int32_t>(base + SEARCH_PHASE) = static_cast<int32_t>(2 * (mm.row < 3 ? mm.row : 2));
     show(base, 1, 0);
     return true;
 }
