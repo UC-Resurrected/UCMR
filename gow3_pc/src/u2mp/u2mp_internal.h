@@ -2,6 +2,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 // Guest code is x86-64 System V; the runtime is Windows x64. Every function the guest calls, and
