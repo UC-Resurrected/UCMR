@@ -46,6 +46,7 @@
 #include <vector>
 
 #include "../runtime.h"
+#include "../runtime_discord.h"
 #include "cinema.h"
 #include "friends_menu.h"
 #include "frontend3.h"
@@ -2674,6 +2675,20 @@ void run_menu_commands();
 extern std::mutex link_mutex;
 extern std::atomic<bool> game_has_link;
 
+// The player's place for the Discord card (runtime_discord.h). In multiplayer: entered online, or a net game state
+// machine running (NET_SM > 1, LAN as well). Matchmaking or custom game: the match room's kind, without a room the
+// menu mode (netInfo +0x2c4: 1 matchmaking, 2 custom game); neither: the lobby.
+discord_presence::Place discord_place() {
+    using P = discord_presence::Place;
+    const int32_t net = G<int32_t>(kNetState);
+    if (!started && net <= 1) return P::Campaign;
+    const int32_t mode = G<int32_t>(kNetInfo + NI_MODE);
+    const bool custom = match_room_.id ? match_room_.kind == kKindCustom : mode == 2;
+    if (match_running(net)) return custom ? P::CustomMatch : P::MatchmakingMatch;
+    if (match_room_.id) return custom ? P::Custom : P::Matchmaking;
+    return mode == 1 ? P::Matchmaking : mode == 2 ? P::Custom : P::Lobby;
+}
+
 void frame() {
     // the menu's friends thread ends: from now on the link is used here only. A link it already brought up gives the
     // player the RPCN name here too, as when it comes up below.
@@ -2681,6 +2696,7 @@ void frame() {
     std::scoped_lock link_lock{link_mutex};
     if (handover && link_opened && link_state == U2O_READY && !online_name.empty()) session::set_local_name(online_name);
     clan_tag_check_frame();   // runs online and on LAN alike (NET_SM > 1), with or without the online library
+    discord_presence::set(discord_place());
     if (!api.on || !link_opened) return;
     const double t = now();
     char text[128] = {};
