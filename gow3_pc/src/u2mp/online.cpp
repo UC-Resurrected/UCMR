@@ -317,6 +317,7 @@ struct Peer {
     double up_at = 0;           // when the link last became active (0: not active)
     ps3_link::Trace trace;      // how much of a PS3's datagrams is logged
     bool ps3_heard = false;     // a datagram in the PS3 packet form came from it
+    bool ps3_room = false;      // it owns a matchmaking room only a PS3 makes (mm_ask_start)
     bool ps3_timed_out = false; // host, matchmaking: the PS3 silence rule kicked it (no game record until it is back)
     bool ps3_no_record = false; // a data packet came while it had no game record (logged once)
     bool ps3_wait_logged = false; // a PS3 by silence only: "no game link until heard" logged
@@ -391,6 +392,10 @@ uint64_t ps3_follow_room = 0;   // shape b: the PS3 leader's match room we are j
 double ps3_owner_since = 0;     // when we entered it: the owner's link has kJoinTimeout to come up
 bool ps3_owner_up = false;      // the owner's link was up since then
 uint64_t ps3_roster_sig = 0;    // the member set last given to session::ps3_party_roster
+// A matchmaking room hosted by a PS3: as in a PS3-led party there is no transport to it and the session's list comes
+// from the room. Its host's NpId while we are in it ("" otherwise).
+std::string ps3_match_owner;
+uint64_t ps3_match_room = 0;
 bool fresh_party_join = false;  // the party room just joined was our own choice (invite, friend, join list)
 
 // identity, friends, invites, presence (ABI 2)
@@ -440,7 +445,8 @@ constexpr int kMaxScorePosts = 4;      // PS3's score post slots
 // stranger matchmaking (PORT-MATCHMAKING.md 3.3)
 // Checking: the room is joined and the link to its owner comes up; then the ping check of the pass (PS3 state 7)
 // and only then the transport (and the party) goes to the owner.
-enum class Mm { Idle, Searching, Joining, Checking, Creating, Hosting, Joined, Failed, NoRoom };
+// Asking: a room a PS3 made: the link to its owner, the ping check and the slot request come before the room join.
+enum class Mm { Idle, Searching, Asking, Joining, Checking, Creating, Hosting, Joined, Failed, NoRoom };
 Mm mm_state = Mm::Idle;
 uint64_t mm_search_req = 0;
 uint32_t mm_playlist_index = 0;
@@ -456,6 +462,14 @@ std::vector<U2oRoomExt> mm_found;     // its search result: the next room is pic
 uint64_t mm_room_id = 0;              // the room being joined / checked
 bool mm_lead_party = false;           // that join takes our party along
 double mm_check_deadline = 0;         // the link to its owner must come up by then
+struct MmAsk {                        // the way into a room a PS3 made, or one our PS3 party leader named
+    uint64_t room = 0;
+    std::string owner;
+    bool member = false;              // our party leader named the room (0x113): it asked for our slot, we do not
+    bool linking = false;             // the link to the owner was asked for
+    bool ping_ok = false;
+    double answer_by = 0;             // 0x100 sent: 0x101 is due by then (0: not sent)
+} mm_ask;
 constexpr double kMmAdmit = 6.0, kListAdmit = 10.0, kPartyHostLost = 5.0, kPartyInWait = 25.0;
 
 // host migration / promote (PORT-MATCHMAKING.md 3.7)
@@ -902,6 +916,7 @@ void own_party(const char *why) {
     switch_at = 0;
     host_npid = my_npid;
     ps3_owner.clear();
+    ps3_match_owner.clear();
     session::online_reopen(&link, nullptr);
 }
 
@@ -916,6 +931,7 @@ void switch_to_owner(const net::Address &owner, uint64_t room, double admit = kJ
     const Peer *p = peer_at(owner);
     host_npid = p ? p->npid : std::string();
     ps3_owner.clear();
+    ps3_match_owner.clear();
     session::online_reopen(&link, &owner);
 }
 
@@ -942,6 +958,53 @@ void drop_out_after_failed_join(const char *why) {
 // ---- stranger matchmaking: picking a room of the pass (PS3 0x4b0a58 state 6) -----------------------------
 bool mm_bad(uint64_t room) { return std::find(mm_bad_rooms.begin(), mm_bad_rooms.end(), room) != mm_bad_rooms.end(); }
 
+void mm_room_failed(const char *why);
+bool owner_is_ps3(const std::string &npid);
+
+// The room's own data says what made it: a PC always writes the kind (ps3_room). It overrules what the owner was taken
+// for before (the same player may have changed from one to the other).
+void note_room_maker(const std::string &npid, bool ps3) {
+    const int i = peer_index(npid, ps3);
+    if (i < 0) return;
+    Peer &p = peers[size_t(i)];
+    if (ps3 ? p.kind.ps3 : !p.kind.ps3) {
+        p.ps3_room = ps3;
+        return;
+    }
+    p.kind = peer_rules::PeerKind{};
+    p.kind.ps3 = p.ps3_room = ps3;
+    p.kind.why = ps3 ? "it made a PS3 matchmaking room" : "";
+    p.ps3_heard = false;
+    log("online: peer %s is a %s (its matchmaking room says so)", npid.c_str(), ps3 ? "PS3" : "PC");
+}
+
+// PS3 state 7 for a room a PS3 made: nobody joins it before the link to its owner is up, the ping is checked and the
+// owner reserved the slots (mm_ask_tick). `member`: our party leader named the room (0x113).
+void mm_ask_start(uint64_t room, const std::string &owner, bool member) {
+    mm_ask = MmAsk{room, owner, member};
+    mm_room_id = room;
+    mm_lead_party = !member && session::is_host() && session::member_count() > 1;
+    mm_check_deadline = now() + kJoinTimeout;
+    mm_state = Mm::Asking;
+    if (!member) note_room_maker(owner, true);
+    const int i = peer_index(owner, true);
+    if (i >= 0 && peers[size_t(i)].state == U2O_PEER_ACTIVE) {
+        mm_ask.linking = true;
+        return;
+    }
+    const uint64_t id = api.peer_address(owner.c_str());
+    log("online: matchmaking: opening the link to the PS3 room owner %s first: address asked for (request %llu)",
+        owner.c_str(), (unsigned long long)id);
+    if (!id) mm_check_deadline = 0;   // fails at the next check
+}
+
+// The player asked for a slot is in no room of ours: its link goes with the attempt.
+void mm_ask_end() {
+    const std::string owner = mm_ask.owner;
+    mm_ask = MmAsk{};
+    if (!owner.empty() && !in_room(party_room, owner) && !in_room(match_room_, owner)) disconnect_peer(owner);
+}
+
 void mm_pick() {
     const int party = std::max(1, session::member_count());
     const uint32_t packs = session::mm_common_packs();
@@ -963,6 +1026,13 @@ void mm_pick() {
         mm_state = Mm::NoRoom;
         return;
     }
+    if (ps3_room(*best)) {
+        log("online: matchmaking: *********** Joining Room %s %u players (room %llx, made by a PS3, party of %d)",
+            best->owner_name, unsigned(best->cur_members), (unsigned long long)best->room_id, party);
+        mm_ask_start(best->room_id, npid_text(best->owner_npid), false);
+        return;
+    }
+    note_room_maker(npid_text(best->owner_npid), false);
     const auto blob = member_blob();
     const uint64_t id = api.join_room(best->room_id, blob.data(), uint32_t(blob.size()), 0);
     log("online: matchmaking: *********** Joining Room %s %u players (room %llx, party of %d): request %llu",
@@ -981,11 +1051,29 @@ void mm_pick() {
 // The room being joined did not work out (join refused, no room for the party, owner unreachable, too slow, not
 // admitted): mark it bad, leave it, pick the next room of the same pass.
 void mm_room_failed(const char *why) {
-    if (mm_state != Mm::Joining && mm_state != Mm::Checking) return;
+    if (mm_state != Mm::Asking && mm_state != Mm::Joining && mm_state != Mm::Checking) return;
+    const uint64_t room = mm_room_id;
+    const bool moved = waiting_host || switch_at;   // the party was told to come along
+    if (mm_ask.member) {
+        // PS3: a member that cannot reach the room its leader named tells the leader (0x103) and waits in state 19.
+        log("online: matchmaking: the room %llx our leader named: %s", (unsigned long long)room, why);
+        if (Room *r = room_by_id(room)) leave_room(*r, why);
+        mm_ask_end();
+        mm_state = Mm::Idle;
+        mm_room_id = 0;
+        if (const Member *o = party_owner())
+            online::send_ps3(o->npid, ps3_session::kLeaveRoom, ps3_session::room_block(room));
+        if (moved) online::mm_host_gone(why, false);
+        return;
+    }
     log("online: matchmaking: room %llx: %s; next room", (unsigned long long)mm_room_id, why);
     if (mm_room_id) mm_bad_rooms.push_back(mm_room_id);
     if (Room *r = room_by_id(mm_room_id)) leave_room(*r, why);
-    if (waiting_host || switch_at) own_party(why);
+    mm_ask_end();
+    if (moved) {
+        online::ps3_party_send(ps3_session::kLeaveRoom, ps3_session::room_block(room));
+        own_party(why);
+    }
     mm_room_id = 0;
     mm_pick();
 }
@@ -1021,7 +1109,7 @@ void party_team_pick() {
 void back_to_multiplayer_page();
 
 // A room owned by a PS3 (crossplay-ps3.md, stretch 1b; defined with the PS3 party code below).
-bool owner_is_ps3(const std::string &npid);
+void ps3_match_enter(const Room &r);
 void enter_ps3_party(const Room &r, const char *why);
 void refuse_ps3_room(const Room &r, uint32_t kind);
 
@@ -1029,17 +1117,21 @@ void refuse_ps3_room(const Room &r, uint32_t kind);
 void go_to_owner(const Room &r, uint32_t kind, bool lead_party, double admit) {
     const Member *owner = r.member(r.owner_id);
     if (!owner) return;
-    if (owner_is_ps3(owner->npid)) {   // no PC host there to say Hello to
-        if (kind != kKindParty) {
+    const bool ps3 = owner_is_ps3(owner->npid);
+    if (ps3) {   // no PC host there to say Hello to
+        if (kind != kKindParty && kind != kKindMatchmaking) {
             refuse_ps3_room(r, kind);
             return;
         }
         if (!lead_party) {
-            enter_ps3_party(r, "known as a PS3");
+            if (kind == kKindMatchmaking) ps3_match_enter(r);
+            else enter_ps3_party(r, "known as a PS3");
             return;
         }
-        // a leader: the follow goes out first (below); the switch then enters the PS3 party (frame, switch_at)
+        // a leader: the follow goes out first (below); the switch then enters the PS3's room (frame, switch_at)
     }
+    if (lead_party && kind == kKindMatchmaking)   // the PS3 members of our party follow on 0x113
+        online::ps3_party_send(ps3_session::kFollowMatchmaking, ps3_session::follow(owner->npid, r.id));
     const net::Address addr = address_of(peer_index(owner->npid, true));
     log("online: the room owner is %s (%s): the transport joins it", owner->name.c_str(), owner->npid.c_str());
     following_leader = false;
@@ -1049,7 +1141,7 @@ void go_to_owner(const Room &r, uint32_t kind, bool lead_party, double admit) {
         std::vector<uint8_t> b{session::kOnlineMessage, kOpFollowRoom, 0, 0, 0, 0, 0, 0, 0, 0, uint8_t(kind)};
         std::memcpy(b.data() + 2, &r.id, 8);
         session::send_message(-1, b);
-        led_party = session::member_npids();   // asked for at the owner's slot manager (session.cpp 0x100)
+        if (!ps3) led_party = session::party_npids();   // asked for at the owner's slot manager (session.cpp 0x100)
         log("online: told the party (%d member(s)) to follow into room %llx", session::member_count() - 1,
             (unsigned long long)r.id);
         switch_owner = addr;
@@ -1075,6 +1167,11 @@ void join_succeeded(const Pending &p, const U2oRoom &src) {
     const bool list_join = p.kind == Req::JoinList && kind == kKindCustom;
     fresh_party_join = p.kind == Req::JoinList && kind == kKindParty;   // a party we chose (invite, friend, list)
     const Member *owner = r.member(r.owner_id);
+    if (mm_join && !mm_ask.owner.empty() && mm_state != Mm::Joining) {   // matchmaking was left while the join ran
+        leave_room(r, "matchmaking was left");
+        mm_ask_end();
+        return;
+    }
     if (!owner || owner->npid.empty()) {
         log("online: room %llx has no owner in its member list: leaving it", (unsigned long long)r.id);
         if (mm_join) {
@@ -1114,6 +1211,10 @@ void join_succeeded(const Pending &p, const U2oRoom &src) {
         mm_room_id = r.id;
         mm_lead_party = p.lead_party;
         mm_check_deadline = now() + kJoinTimeout;
+        if (!mm_ask.owner.empty()) {   // the link and the ping were checked before the join
+            if (owner->npid != mm_ask.owner) mm_room_failed("another player owns the room now");
+            else go_to_owner(r, kKindMatchmaking, p.lead_party, kMmAdmit);
+        }
         return;
     }
     go_to_owner(r, kind, p.lead_party, list_join ? kListAdmit : p.kind == Req::JoinLeader && kind == kKindMatchmaking ? kMmAdmit : kJoinTimeout);
@@ -1296,7 +1397,8 @@ const Room *join_target(uint8_t &state, const char *&what) {
         return match_room_.id ? &match_room_ : party_room.id ? &party_room : nullptr;
     }
     if (in_match) return state = kOldMatch, what = "match", nullptr;
-    if (match_room_.id && match_room_.kind == kKindMatchmaking) return state = kOldMatchmaking, what = "matchmaking", &match_room_;
+    if (match_room_.id && match_room_.kind == kKindMatchmaking)   // a PS3's room takes nobody without a slot request
+        return state = kOldMatchmaking, what = "matchmaking", ps3_match_owner.empty() ? &match_room_ : nullptr;
     if (match_room_.id) return state = kOldCustom, what = "custom game lobby", &match_room_;
     if (party_room.id) return state = kOldParty, what = "party", &party_room;
     return state = kOldParty, what = "multiplayer menu", nullptr;   // the party room not made yet: nothing to join
@@ -1531,10 +1633,64 @@ void mm_search_done(const U2oEvent &e) {
     mm_pick();
 }
 
+// A room a PS3 made (or one our PS3 leader named), before we are in it: link, ping, 0x100, 0x101 (mm_slot_answer), join.
+void mm_ask_join() {
+    const auto blob = member_blob();
+    const uint64_t id = api.join_room(mm_ask.room, blob.data(), uint32_t(blob.size()), 0);
+    log("online: matchmaking: joining %s's room %llx (request %llu)", mm_ask.owner.c_str(), (unsigned long long)mm_ask.room,
+        (unsigned long long)id);
+    if (!id) {
+        mm_room_failed("the join could not be asked for");
+        return;
+    }
+    request(id, Pending{Req::JoinMatchmaking, mm_ask.room, kKindMatchmaking, mm_lead_party, "join (matchmaking)"});
+    mm_state = Mm::Joining;
+}
+
+void mm_ask_tick(double t) {
+    if (mm_state != Mm::Asking) {   // the attempt ended some other way (matchmaking left, the link to the service lost)
+        if (!mm_ask.owner.empty() && mm_state != Mm::Joining && mm_state != Mm::Checking) mm_ask_end();
+        return;
+    }
+    const std::string owner = mm_ask.owner;
+    if (unreachable.contains(owner)) return mm_room_failed("the owner is on the unreachable list");
+    uint32_t rtt_us = 0;
+    const int s = api.peer_state(owner.c_str(), &rtt_us);
+    if (const int i = peer_index(owner, false); i >= 0) note_peer_state(peers[size_t(i)], s, rtt_us);
+    if (mm_ask.linking && s == U2O_PEER_DEAD) return mm_room_failed("the link to the owner failed");
+    if (s != U2O_PEER_ACTIVE || !rtt_us) {
+        if (t >= mm_check_deadline) mm_room_failed("the link to the owner did not come up");
+        return;
+    }
+    if (!mm_ask.ping_ok) {
+        const int32_t limit = mm_criteria.row.ping_limit;
+        log("online: matchmaking: ping %u ms to %s (limit %d ms)", rtt_us / 2000, owner.c_str(), limit);
+        if (!mm_ask.member && ps3_mm::ping_refused(rtt_us, limit)) return mm_room_failed("too slow for this criteria");
+        mm_ask.ping_ok = true;
+        mm_check_deadline = t + kJoinTimeout;
+    }
+    if (mm_ask.member) return mm_ask_join();   // the leader holds our slot
+    if (!mm_ask.answer_by) {
+        if (!online::ps3_linked(owner)) {   // its game record comes with the next frame
+            if (t >= mm_check_deadline) mm_room_failed("no game link to the owner");
+            return;
+        }
+        const std::vector<std::string> party = session::party_npids();
+        if (!online::send_ps3(owner, ps3_session::kReserve, ps3_session::reserve_request(mm_ask.room, party)))
+            return mm_room_failed("the slot request could not be sent");
+        log("online: matchmaking: 0x100 to %s: %zu slot(s) in room %llx", owner.c_str(), party.size(),
+            (unsigned long long)mm_ask.room);
+        mm_ask.answer_by = t + ps3_mm::kReserveAnswer;
+        return;
+    }
+    if (t >= mm_ask.answer_by) mm_room_failed("Joining Request timed out (no 0x101)");
+}
+
 // State 7 on PC: the room is joined (the room service hands out the owner's address), the link to the owner comes
 // up, its round trip time is checked against the pass's ping limit, and only then the transport (and the party)
 // goes to the owner, which must let us in within 6 s (the PS3 reservation window of matchmaking).
 void mm_check_tick(double t) {
+    mm_ask_tick(t);
     if (mm_state != Mm::Checking || waiting_host || switch_at) return;
     const Room *r = room_by_id(mm_room_id);
     const Member *owner = r ? r->member(r->owner_id) : nullptr;
@@ -1581,7 +1737,11 @@ void mm_host_gone_now() {
     mm_state = Mm::Idle;
     mm_room_id = 0;
     const Member *leader = party_owner();
-    if (leader && leader->npid != host_npid && !leader->npid.empty()) {
+    if (leader && owner_is_ps3(leader->npid)) {
+        log("online: matchmaking: back to the PS3 party leader %s, waiting for it", leader->name.c_str());
+        enter_ps3_party(party_room, "back from a matchmaking room");
+        matchmaking::on_host_left(false);
+    } else if (leader && leader->npid != host_npid && !leader->npid.empty()) {
         // a party member waits for its leader (PS3: it stays in the party room and waits in 19 for 0x113)
         log("online: matchmaking: back to the party leader %s, waiting for it", leader->name.c_str());
         switch_to_owner(address_of(peer_index(leader->npid, true)), 0);
@@ -1598,7 +1758,10 @@ void mm_leave_to_leader_now() {
     if (match_room_.kind == kKindMatchmaking && !match_room_.owned()) leave_room(match_room_, "the party leader left matchmaking");
     mm_state = Mm::Idle;
     const Member *leader = party_owner();
-    if (leader && !leader->npid.empty() && leader->npid != host_npid) {
+    if (leader && owner_is_ps3(leader->npid)) {
+        log("online: matchmaking: the PS3 party leader %s left matchmaking: back to it", leader->name.c_str());
+        enter_ps3_party(party_room, "its leader left matchmaking");
+    } else if (leader && !leader->npid.empty() && leader->npid != host_npid) {
         log("online: matchmaking: the party leader %s left matchmaking: back to it", leader->name.c_str());
         switch_to_owner(address_of(peer_index(leader->npid, true)), 0);
     } else if (host_npid != my_npid) {
@@ -1705,10 +1868,12 @@ bool ps3_by_presence(const std::string &npid) {
     return false;
 }
 
-// The game link's test (peer_rules::ps3_game_link): a PS3 heard in the PS3 packet form, or named a PS3 by its presence.
+// The game link's test (peer_rules::ps3_game_link): a PS3 heard in the PS3 packet form, or named a PS3 by its presence
+// or by the matchmaking room it made.
 bool game_link(const Peer &p) {
     if (!p.kind.ps3 || p.kind.pc) return false;
-    return peer_rules::ps3_game_link(p.kind, p.ps3_heard, !p.ps3_heard && ps3_by_presence(p.npid));
+    const bool heard = p.ps3_heard || p.ps3_room;
+    return peer_rules::ps3_game_link(p.kind, heard, !heard && ps3_by_presence(p.npid));
 }
 bool game_link_npid(const std::string &npid) {
     const int i = npid.empty() || npid == my_npid ? -1 : peer_index(npid, false);
@@ -1723,12 +1888,13 @@ bool owner_is_ps3(const std::string &npid) {
     return peer_rules::owner_is_ps3(i >= 0 ? peers[size_t(i)].kind : peer_rules::PeerKind{}, ps3_by_presence(npid));
 }
 
-// The party list of a PS3-led party: the owner first, then the others in member id order (as every PC lists it).
-void ps3_party_list() {
-    const Member *o = party_room.member(party_room.owner_id);
+// The list of a PS3-led party or a PS3-hosted matchmaking room: the owner first, then the others in member id order (as
+// every PC lists it).
+void ps3_room_list(const Room &room) {
+    const Member *o = room.member(room.owner_id);
     if (!o) return;
     std::vector<uint16_t> ids;
-    for (const Member &m : party_room.members) ids.push_back(m.id);
+    for (const Member &m : room.members) ids.push_back(m.id);
     const std::vector<uint16_t> order = peer_rules::party_order(o->id, ids);
     uint64_t sig = 1469598103934665603ull;   // FNV-1a over the ordered member ids: a new list only on a change
     for (uint16_t id : order) sig = (sig ^ id) * 1099511628211ull;
@@ -1736,7 +1902,7 @@ void ps3_party_list() {
     ps3_roster_sig = sig;
     std::vector<std::pair<std::string, std::string>> players;
     for (uint16_t id : order)
-        if (const Member *m = party_room.member(id)) players.emplace_back(m->npid, m->name);
+        if (const Member *m = room.member(id)) players.emplace_back(m->npid, m->name);
     session::ps3_party_roster(players);
 }
 
@@ -1755,11 +1921,31 @@ void enter_ps3_party(const Room &r, const char *why) {
     ps3_owner_since = now();
     ps3_owner_up = false;
     ps3_roster_sig = 0;
+    ps3_match_owner.clear();
     session::online_ps3_party();
-    ps3_party_list();
+    ps3_room_list(party_room);
 }
 
-// A custom game or matchmaking room of a PS3 joined from the list, an invite or a friend: that join's handshake (the
+// In a matchmaking room hosted by a PS3: no transport to it; the room lists the players and the PS3's own messages run
+// the vote and the match. No time limit from here, as on PS3.
+void ps3_match_enter(const Room &r) {
+    const Member *o = r.member(r.owner_id);
+    if (!o || o->npid.empty()) return;
+    log("online: matchmaking: in the room %llx of the PS3 %s: waiting for its vote", (unsigned long long)r.id, o->npid.c_str());
+    following_leader = waiting_host = admit_armed = false;
+    switch_at = 0;
+    waiting_room = mm_room_id = ps3_match_room = r.id;
+    host_npid = ps3_match_owner = o->npid;
+    ps3_roster_sig = 0;
+    mm_ask = MmAsk{};
+    mm_state = Mm::Joined;
+    session::online_ps3_party();
+    ps3_room_list(r);
+    gamenet::restart_ps3_clock_sync("joined a matchmaking room");
+    matchmaking::on_ps3_room();
+}
+
+// A custom game room of a PS3 joined from the list, an invite or a friend: that join's handshake (the
 // 0x100 reservation and the PS3 room join as a guest) is not carried on the PC, so the join ends at once instead of
 // waiting for a Welcome that never comes. A PS3-hosted custom game IS reached by following the PS3 party leader
 // (crossplay-ps3.md section 10, shape b: 0x102 / 0x10e).
@@ -1768,9 +1954,7 @@ void refuse_ps3_room(const Room &r, uint32_t kind) {
     log("ps3 session: refused: the %s room %llx is hosted by a PS3 (%s): joining it from the list, an invite or a friend "
         "is not carried; only following a PS3 party leader into its custom game works",
         kind_name(kind), (unsigned long long)r.id, o ? o->npid.c_str() : "?");
-    notice(kind == kKindCustom ? "This custom game is hosted by a PS3 player. Join that player's party and let the "
-                                 "party leader start the game."
-                               : "Matchmaking games hosted by PS3 players cannot be joined yet.");
+    notice("This custom game is hosted by a PS3 player. Join that player's party and let the party leader start the game.");
     waiting_room = r.id;
     owner_not_reached("the room owner is a PS3");
 }
@@ -1786,7 +1970,31 @@ void ps3_drain() {
     }
 }
 
+// Per frame in a matchmaking room hosted by a PS3. That the host left the room comes as a room event (MEMBER_LEFT).
+void ps3_match_tick() {
+    if (match_room_.id != ps3_match_room) {   // left, and nobody took the next step yet
+        const Member *leader = party_owner();
+        const std::string was = std::exchange(ps3_match_owner, std::string());
+        log("online: matchmaking: out of the room of the PS3 %s", was.c_str());
+        if (leader && owner_is_ps3(leader->npid)) enter_ps3_party(party_room, "back from a matchmaking room");
+        else own_party("left a PS3's matchmaking room");
+        return;
+    }
+    const int i = peer_index(ps3_match_owner, false);
+    if (!in_match && i >= 0 && peers[size_t(i)].state == U2O_PEER_DEAD)
+        online::mm_host_gone("the link to the PS3 host is gone", false);
+    if (!in_match) ps3_room_list(match_room_);   // a match keeps its numbers
+    ps3_drain();
+}
+
 void ps3_owner_tick(double t) {
+    if (!ps3_match_owner.empty()) return ps3_match_tick();
+    if (waiting_host && match_room_.id && waiting_room == match_room_.id && match_room_.kind == kKindMatchmaking) {
+        // Followed our leader into a room and its owner turns out to be a PS3 (its first datagram).
+        const Member *o = match_room_.member(match_room_.owner_id);
+        if (o && owner_is_ps3(o->npid)) ps3_match_enter(match_room_);
+        return;
+    }
     if (ps3_owner.empty()) {
         // On the PC path to a party owner: its PS3 datagrams, or no answer to our Hellos within 3 s of the link coming
         // up (a PC owner sends its Welcome at once), make it a PS3. Silence counts only for a party we chose to join
@@ -1836,7 +2044,7 @@ void ps3_owner_tick(double t) {
         own_party("the PS3 party host is unreachable");
         return;
     }
-    ps3_party_list();
+    ps3_room_list(party_room);
     ps3_drain();
 }
 
@@ -1886,10 +2094,10 @@ void ps3_records_tick() {
         Peer &p = peers[i];
         const uint32_t handle = uint32_t(i + 1);
         const bool up = p.state == U2O_PEER_ACTIVE;
-        // Also a PS3 outside our rooms while it asks for a slot in ours.
+        // Also a PS3 outside our rooms while it asks for a slot in ours or we ask it for one.
         const bool member = !p.npid.empty() && p.npid != my_npid &&
                             ((party_room.id && in_room(party_room, p.npid)) || (match_room_.id && in_room(match_room_, p.npid)) ||
-                             mm_gathering());
+                             mm_gathering() || p.npid == mm_ask.owner);
         if (!up || !member) p.ps3_timed_out = false;
         const bool linked = p.kind.ps3 && game_link(p);
         if (p.kind.ps3 && !linked && up && member && !p.ps3_wait_logged) {
@@ -2352,6 +2560,9 @@ void on_event(const U2oEvent &e) {
         if (r == &match_room_ && r->kind == kKindMatchmaking && !r->owned() && !in_match && !npid.empty() &&
             npid == host_npid && npid != my_npid)
             mm_host_gone("the host left the room", false);
+        else if (const Member *leader = party_owner(); r == &match_room_ && !ps3_match_owner.empty() &&
+                                                       !in_match && leader && !npid.empty() && npid == leader->npid)
+            mm_host_gone("our party leader left the room", false);   // a member goes where its leader goes
         const bool elsewhere = (r != &party_room && in_room(party_room, npid)) || (r != &match_room_ && in_room(match_room_, npid));
         if (!elsewhere && !npid.empty()) {
             disconnect_peer(npid);
@@ -2405,6 +2616,7 @@ void on_event(const U2oEvent &e) {
         const std::string npid = npid_text(e.npid);
         if (e.error) {
             log("online: no address for peer %s: error %d (%s)", npid.c_str(), e.error, error_hint(e.error));
+            if (mm_state == Mm::Asking && npid == mm_ask.owner) mm_room_failed("the owner has no address");
             break;
         }
         peer_index(npid, true);
@@ -2413,6 +2625,7 @@ void on_event(const U2oEvent &e) {
             break;
         }
         const int r = connect_peer(npid, e.ip, e.port);
+        if (npid == mm_ask.owner) mm_ask.linking = true;
         log("online: peer %s: address %s, connecting (u2o_peer_connect %d)", npid.c_str(), masked(e.ip, e.port).c_str(), r);
         break;
     }
@@ -2835,6 +3048,8 @@ void frame() {
         const Member *o = r ? r->member(r->owner_id) : nullptr;
         if (r == &party_room && o && owner_is_ps3(o->npid)) {
             enter_ps3_party(*r, "known as a PS3; the party was told");
+        } else if (r && r == &match_room_ && r->kind == kKindMatchmaking && o && owner_is_ps3(o->npid)) {
+            ps3_match_enter(*r);
         } else {
             log("online: transport switch: the party was told, joining the owner of room %llx", (unsigned long long)waiting_room);
             switch_to_owner(switch_owner, waiting_room, switch_admit);
@@ -2999,6 +3214,8 @@ void on_transport_closed(const char *why) {
     join_page_deadline = party_wait_since = 0;
     host_gone_pending = leave_to_leader_pending = false;
     party_owner_tracked.clear();
+    mm_ask = MmAsk{};
+    ps3_match_owner.clear();
 }
 
 void on_message(uint8_t from, const uint8_t *data, size_t size) {
@@ -3645,7 +3862,7 @@ void mm_create(uint32_t playlist, uint32_t playlist_index) {
 int mm_step() {
     switch (mm_state) {
     case Mm::Idle: return kMmIdle;
-    case Mm::Searching: case Mm::Joining: case Mm::Checking: case Mm::Creating: return kMmBusy;
+    case Mm::Searching: case Mm::Asking: case Mm::Joining: case Mm::Checking: case Mm::Creating: return kMmBusy;
     case Mm::Hosting: return kMmHosting;
     case Mm::Joined: return kMmJoined;
     case Mm::NoRoom: return kMmNoRoom;
@@ -3711,6 +3928,7 @@ bool drop_out_of_party(const char *why) {
 void mm_research() {
     if (match_room_.owned() && match_room_.kind == kKindMatchmaking) {
         mm_bad_next.push_back(match_room_.id);
+        ps3_party_send(ps3_session::kLeaveRoom, ps3_session::room_block(match_room_.id));
         leave_room(match_room_, "nobody came: searching again (PS3 'time out %i players')");
     }
     mm_state = Mm::Idle;
@@ -3746,6 +3964,54 @@ std::vector<int32_t> room_recent_games() {
 }
 
 bool mm_gathering_now() { return mm_gathering(); }
+
+void mm_slot_answer(const std::string &npid, bool granted, uint64_t room) {
+    if (mm_state != Mm::Asking || npid != mm_ask.owner || !mm_ask.answer_by) {
+        log("online: matchmaking: a slot answer (0x101) from %s nobody waits for: ignored", npid.c_str());
+        return;
+    }
+    log("online: matchmaking: 0x101 from %s: %s (room %llx)", npid.c_str(), granted ? "slots reserved" : "refused",
+        (unsigned long long)room);
+    if (!granted) mm_room_failed("the owner has no slots for our party (0x101)");
+    else mm_ask_join();
+}
+
+void mm_follow(const std::string &owner, uint64_t room) {
+    if (!started || !room || owner.empty() || link_state != U2O_READY || match_room_.id == room) return;
+    if (match_room_.id) leave_room(match_room_, "our party leader is in another room");
+    log("online: matchmaking: our party leader is in the room %llx of %s: following (0x113)", (unsigned long long)room,
+        owner.c_str());
+    mm_ask_start(room, owner, true);
+}
+
+void mm_room_over(uint64_t room, const char *why) {
+    if (!started || !room) return;
+    if (mm_ask.room == room && (mm_state == Mm::Asking || mm_state == Mm::Joining)) {
+        log("online: matchmaking: room %llx: %s: not going there", (unsigned long long)room, why);
+        mm_state = Mm::Idle;   // the attempt ends with the next check
+        mm_room_id = 0;
+    } else if (match_room_.id == room && match_room_.kind == kKindMatchmaking && !match_room_.owned()) {
+        mm_host_gone(why, false);
+    }
+}
+
+bool in_match_room(const std::string &npid) { return match_room_.id && in_room(match_room_, npid); }
+
+std::string party_leader_npid() {
+    const Member *o = party_owner();
+    return o ? o->npid : std::string();
+}
+
+bool ps3_hosts_matchmaking() { return !ps3_match_owner.empty(); }
+
+void ps3_party_send(uint32_t code, const std::vector<uint8_t> &payload) {
+    if (!started || !party_room.owned()) return;
+    for (const Member &m : party_room.members) {
+        if (m.id == party_room.my_id || !peer_is_ps3(m.npid)) continue;
+        const bool sent = send_ps3(m.npid, code, payload);
+        log("ps3 session: 0x%x to the party member %s%s", code, m.npid.c_str(), sent ? "" : " not sent: it has no game record");
+    }
+}
 
 int mm_players() { return match_room_.kind == kKindMatchmaking ? int(match_room_.members.size()) : 0; }
 

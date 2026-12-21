@@ -76,7 +76,8 @@ mailboxes are gone.
 
 The party is the match: there are no strangers to search for, so the Matching2 part (states 3..14) has
 no PC counterpart. The rest is the PS3 flow over session messages (`session::send_message`; type numbers
-from `session::kFrontendMessages` = 0x10, forwarded by session.cpp):
+from `session::kFrontendMessages` = 0x10, forwarded by session.cpp). PS3 players get the PS3's own messages instead:
+`spec/crossplay-ps3.md` section 14.
 
 | PC message | PS3 mailbox | direction | content |
 |---|---|---|---|

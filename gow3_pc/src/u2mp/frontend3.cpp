@@ -23,6 +23,7 @@
 #include "frontend6.h"
 #include "online.h"
 #include "ps3_matchmaking.h"
+#include "ps3_session.h"
 #include "session_api.h"
 #include "start_rules.h"
 #include "u2mp_internal.h"
@@ -103,6 +104,7 @@ enum : uint8_t {
     // 0x17 is frontend6's "starting"
     kMsgBalanceKick = 0x18,   // host -> a stranger: removed to balance the teams (PS3 KickoutRoomMember); sent only
                               // by older hosts (0.10.173 and earlier), still obeyed
+    kMsgNoMatchmaking = 0x1a, // leader -> a party member that comes back: we are not in matchmaking any more
     kMsgPartyLeave = 0x19,    // {u64 party room id}: that party's leader left matchmaking (PS3 0x108); the host relays it
 };
 
@@ -285,6 +287,9 @@ void apply_result(int16_t game, uint32_t ticks) {
 
 // ---- host: choosing and running the vote ----
 
+// Every player of the room can play net game `i`: the PCs load the same map, a PS3 knows it.
+bool playable(int32_t i) { return session::net_game_same_map(i) && (!session::ps3_in_room() || session::ps3_game_ok(i)); }
+
 // Two net games of the chosen playlist whose maps every PC of the session loads alike (this PC has them; a map pack
 // map only when every member has the pack: session::net_game_same_map, PS3 0x49bdb8). False when none qualifies.
 bool pick_two_games(int16_t &a, int16_t &b) {
@@ -302,7 +307,7 @@ bool pick_two_games(int16_t &a, int16_t &b) {
     for (const ps3_mm::WeightedGame &g : list.games)
         for (int32_t i = 0; i < count; ++i) {
             if (get_at<uint32_t>(uintptr_t(records) + 0x90 * uint64_t(i)) != g.id) continue;
-            if (session::net_game_same_map(i)) {
+            if (playable(i)) {
                 const int32_t shared = net_game_to_ps3(i);
                 const int times = shared < 0 ? 0 : int(std::count(recent.begin(), recent.end(), shared));
                 games.push_back(i);
@@ -326,7 +331,7 @@ bool pick_two_games(int16_t &a, int16_t &b) {
         bool accepted = any_type;
         for (int32_t t : types)
             if (t == type) accepted = true;
-        if (accepted && session::net_game_same_map(i)) pool.push_back(i);
+        if (accepted && playable(i)) pool.push_back(i);
     }
     if (pool.empty()) return false;
 
@@ -354,12 +359,14 @@ void start_vote() {
     append_s16(body, b);
     append_u32(body, kVoteTime);
     session::send_message(-1, body);
-    log("matchmaking: vote between net games %d and %d (%u players)", a, b, unsigned(session::member_count()));
+    session::ps3_send_room(ps3_mm::kVoteOpen, ps3_mm::vote_open({int16_t(net_game_to_ps3(a)), int16_t(net_game_to_ps3(b)),
+                                                                 get<uint32_t>(kNetInfo + kInfoDeadline)}));
+    log("matchmaking: vote between net games %d and %d (%d players)", a, b, session::room_players());
 }
 
 // The game the votes decide on (ps3_mm::vote_winner), -1 none yet.
 int majority_winner() {
-    return ps3_mm::vote_winner(session::member_count(), vote_count(0), vote_count(1), false, random_number());
+    return ps3_mm::vote_winner(session::room_players(), vote_count(0), vote_count(1), false, random_number());
 }
 
 // The host takes the early end only while no net game has been chosen yet: the current net-game index is
@@ -375,14 +382,17 @@ bool early_vote_allowed() {
 // winner: 0 / 1 decided by the majority, -1 at the deadline (the higher count, a tie at random).
 void end_vote(int winner = -1) {
     const int32_t c0 = vote_count(0), c1 = vote_count(1);
-    if (winner >= 0) log("matchmaking: the vote is decided by a majority (%d / %d of %d players)", c0, c1, session::member_count());
-    else winner = ps3_mm::vote_winner(session::member_count(), c0, c1, true, random_number());
+    if (winner >= 0) log("matchmaking: the vote is decided by a majority (%d / %d of %d players)", c0, c1, session::room_players());
+    else winner = ps3_mm::vote_winner(session::room_players(), c0, c1, true, random_number());
     const int16_t game = int16_t(vote_game(winner));
     apply_result(game, kStartCountdown);
     std::vector<uint8_t> body{kMsgResult};
     append_s16(body, game);
     append_u32(body, kStartCountdown);
     session::send_message(-1, body);
+    session::ps3_send_room(ps3_mm::kVoteResult,
+                           ps3_mm::vote_result({online::match_room(), net_game_to_ps3(game),
+                                                int64_t(std::time(nullptr)) + kStartCountdown / ps3_mm::kTicks}));
     log("matchmaking: votes %d / %d, net game %d wins", c0, c1, game);
 }
 
@@ -393,7 +403,10 @@ void end_vote(int winner = -1) {
 enum class Exit { Lobby, ToLeader, DropOut };
 
 void leave(bool tell, Exit how = Exit::Lobby) {
-    if (tell) session::send_message(reply_target(), {kMsgLeave});
+    if (tell) {
+        session::send_message(reply_target(), {kMsgLeave});
+        online::ps3_party_send(ps3_session::kLeaveFlag, {});
+    }
     log("matchmaking: leaving%s", how == Exit::DropOut ? " and leaving the party" : how == Exit::ToLeader ? " (our leader left)"
                                   : tell ? "" : " (the party left)");
     put<uint8_t>(kNetInfo + kInfoError, 0);
@@ -546,11 +559,19 @@ void host_start_matchmaking_step() {
     }
 }
 
+void search_again() {
+    online::mm_research();
+    m.online_room = false;
+    m.gather_ref = 0;
+    m.retry_at = clock_now();
+    set_net_sm(kSmStartMatchmaking);
+}
+
 // Online gather (PS3 0x4b0a58 state 16): wait by the number of connected players, us included, from the fixed
 // reference, then enough players -> the vote (no team balance kick); too few -> "time out", leave the room, search again.
 void host_gather_online() {
     const uint32_t now = clock_now();
-    const int n = session::member_count();
+    const int n = session::room_players();
     const uint32_t at = ps3_mm::gather_end(m.gather_ref, n);
     if (n != m.gather_seen) {
         m.gather_seen = n;
@@ -568,11 +589,7 @@ void host_gather_online() {
         return;
     }
     log("matchmaking: time out %d players: leaving the room, searching again", n);
-    online::mm_research();
-    m.online_room = false;
-    m.gather_ref = 0;
-    m.retry_at = now;
-    set_net_sm(kSmStartMatchmaking);
+    search_again();
 }
 
 void host_gather_step() {
@@ -686,6 +703,11 @@ void update() {
             m.ready_sent = true;
         }
         if (phase() == 1) member_tip_step();
+        if (phase() == 3 && ticks_left() == 0 && online::ps3_hosts_matchmaking()) {   // a PC host tells us itself
+            m.created = true;
+            session::ps3_match_go();
+            set_phase(3);
+        }
         return;
     }
     switch (st) {
@@ -739,6 +761,7 @@ U2MP_GUEST void vote_row(uint8_t *arg) {
     put<int32_t>(kVote + 0x04, choice);
     add_vote(choice);
     session::send_message(reply_target(), {kMsgVote, uint8_t(choice)});
+    session::ps3_send_room(ps3_mm::kVoteCast, ps3_mm::vote_cast(online::match_room(), uint32_t(choice)));
     log("matchmaking: voted for net game %d", vote_game(choice));
 }
 
@@ -747,6 +770,7 @@ U2MP_GUEST void vote_row(uint8_t *arg) {
 U2MP_GUEST void leader_back(void *, void *, void *) {
     if (session::is_host()) {
         session::send_message(-1, {kMsgLeaderBack});
+        online::ps3_party_send(ps3_session::kLeaderBack, {});
         online::hide_for_start(false);
     }
     pop_page();
@@ -815,6 +839,7 @@ void leader_start() {
     if (!session::is_host()) return;
     log("matchmaking: the leader starts matchmaking (%d players)", session::member_count());
     session::send_message(-1, {kMsgStart});
+    online::ps3_party_send(ps3_session::kToMatchmaking, {});
     reset_machine();
     host_or_search = {};
     after_match = false;
@@ -822,6 +847,7 @@ void leader_start() {
 }
 
 void on_peer_joined(uint8_t slot) {
+    if (!m.running && session::is_host() && online::active()) session::send_message(slot, {kMsgNoMatchmaking});
     if (!m.running || !session::is_host() || top_page() != kMatchmakingPage) return;
     // Bring the newcomer to where the room is: the page, then the vote or its result.
     session::send_message(slot, {kMsgStart});
@@ -858,6 +884,64 @@ void on_host_left(bool host) {
     put<uint32_t>(kNetInfo + kInfoDeadline, 0);
     set_net_sm(kSmStartMatchmaking);
     ensure_page();
+}
+
+void on_ps3_room() {
+    reset_machine();
+    clear_vote();
+    ensure_page();
+    set_phase(1);
+}
+
+void on_ps3_vote(int32_t a, int32_t b, uint32_t ticks) {
+    if (a < 0 && b < 0) {
+        log("matchmaking: this PC has neither game of the vote: leaving the room");
+        online::mm_host_gone("this PC has neither game of the vote", true);
+        return;
+    }
+    ensure_page();
+    if (m.created) reset_machine();   // the match before this vote
+    if (!m.running) begin(false);
+    // A game this PC does not have shows as the other one; the votes still count by position.
+    open_vote(int16_t(a < 0 ? b : a), int16_t(b < 0 ? a : b), ticks);
+    set_net_sm(kSmClientVote);
+}
+
+void on_ps3_vote_cast(int choice) {
+    if (vote_active() && !vote_closed()) add_vote(choice);
+    if (session::is_host()) session::send_message(-1, {kMsgVote, uint8_t(choice)});   // the PCs count what we pass on
+}
+
+void on_ps3_result(int32_t game, uint32_t ticks) {
+    if (game < 0) {
+        log("matchmaking: this PC does not have the chosen game: leaving the room");
+        online::mm_host_gone("this PC does not have the chosen game", true);
+        return;
+    }
+    if (!m.running) begin(false);
+    apply_result(int16_t(game), ticks);
+    session::ps3_match_setup();
+    set_phase(3);
+}
+
+void on_leader_starts() {
+    if (top_page() == kMatchmakingPage && m.running && phase() == 1) return;
+    reset_machine();
+    ensure_page();
+}
+
+void on_leader_left() {
+    if (m.running || top_page() == kMatchmakingPage) m.follow_leader_out = true;
+}
+
+void on_leader_back() {
+    if (frontend6::popup_up() || top_page() == kMessageBoxPage) pop_page();
+}
+
+void on_party_member_failed() {
+    if (!m.online_room || net_sm() != kSmServerLobby) return;
+    log("matchmaking: a member of our party cannot reach our room: leaving it, searching again");
+    search_again();
 }
 
 void on_message(uint8_t from, const uint8_t *data, size_t size) {
@@ -927,7 +1011,10 @@ void on_message(uint8_t from, const uint8_t *data, size_t size) {
         break;
     }
     case kMsgLeaderBack:
-        if (!host && from == 0 && (frontend6::popup_up() || top_page() == kMessageBoxPage)) pop_page();
+        if (!host && from == 0) on_leader_back();
+        break;
+    case kMsgNoMatchmaking:
+        if (!host && from == 0 && top_page() == kMatchmakingPage && !m.created && online::host_in_party()) leave(false);
         break;
     case frontend6::kStartingMessage:
         if (!host && from == 0) frontend6::member_starting();

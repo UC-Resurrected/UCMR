@@ -1,7 +1,7 @@
 // u2mp matchmaking rules as a PS3 (Uncharted 2 1.10) applies them: the room key and attributes, the search filters of a
 // criteria row, when to host and when to search, which room to take, how long a host gathers, the vote and its messages.
 // A PC and an RPCS3 player find each other only when both follow the same rules (u2mp/docs/spec/crossplay-ps3.md
-// section 12). Written from a behaviour description; every table (playlists, criteria rows) is read from the player's own
+// section 14). Written from a behaviour description; every table (playlists, criteria rows) is read from the player's own
 // game data. Game-free and header-only, so tests/test_u2mp_ps3_matchmaking.cpp checks it without the game.
 #pragma once
 #include <algorithm>

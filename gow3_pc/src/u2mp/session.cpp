@@ -1109,13 +1109,15 @@ int slot_capacity = 0;
 uint32_t next_party_id = 1;
 unsigned slot_refusals = 0;
 
-std::vector<std::string> present_npids() {
+// The players here, this one first. A PS3 member of our party counts as here once it is in the match room (it has no
+// transport to arrive on); `all`: also before.
+std::vector<std::string> session_npids(bool all) {
     std::vector<std::string> out;
     if (!online::my_npid_text().empty()) out.push_back(online::my_npid_text());
     for (int s = 1; s < kSlots; ++s) {
         net::Address a;
         if (members[s].used && !members[s].ps3_npid.empty()) {
-            out.push_back(members[s].ps3_npid);
+            if (all || online::in_match_room(members[s].ps3_npid)) out.push_back(members[s].ps3_npid);
         } else if (members[s].used && transport.peer_address(uint8_t(s), a)) {
             const std::string n = online::npid_at(a);
             if (!n.empty()) out.push_back(n);
@@ -1123,6 +1125,7 @@ std::vector<std::string> present_npids() {
     }
     return out;
 }
+std::vector<std::string> present_npids() { return session_npids(false); }
 bool contains(const std::vector<std::string> &v, const std::string &s) { return std::find(v.begin(), v.end(), s) != v.end(); }
 Reservation *reservation_of(const std::string &npid) {
     for (Reservation &r : reservations)
@@ -1192,7 +1195,9 @@ void slots_frame() {
     if (!room) return;
     slot_capacity = online::mm_slots() > 0 ? online::mm_slots() : 10;
     log("slot manager: room %llx, %d slots", (unsigned long long)room, slot_capacity);
-    reserve_party(present_npids(), gamenet::clock());
+    reserve_party(session_npids(true), gamenet::clock());
+    if (get<int32_t>(g(kNetInfo) + 0x2c4) == 1)   // our PS3 party members follow into the room
+        online::ps3_party_send(ps3s::kFollowMatchmaking, ps3s::follow(online::my_npid_text(), room));
 }
 
 std::string member_npid(const Member &m);
@@ -1503,6 +1508,22 @@ void ps3_send(const Member &m, uint32_t code, const std::vector<uint8_t> &payloa
     else
         log("ps3 session: 0x%x to %s not sent: it has no game record", code, npid.c_str());
 }
+// The match session of a match hosted by a PS3, as a PC host's follow sets it up (on_follow).
+void ps3_client_session() {
+    netinit_match();
+    g(kNetInfo)[0x08] = 0;
+    guest<void(U2MP_GUEST *)(void *)>(kClearNetPlayers)(ngm());
+    set_session(kMatchSession, kCtx, my_id, host_id);
+    publish(kMatchSession);
+    uint8_t *match = g(kMatchSession);
+    put<int32_t>(match + 0xbc, 0);
+    match[0xc8] = 0;
+    put<uint64_t>(match + 0xc0, kCtx);
+    match[0xb8] = 1;
+    fill_trackers();
+    request_match_skin_packages();
+}
+
 void ps3_send_all(uint32_t code, const std::vector<uint8_t> &payload) {
     for (const Member &m : members)
         if (member_is_ps3(m)) ps3_send(m, code, payload);
@@ -1659,18 +1680,7 @@ void ps3_on_message(uint32_t key, const std::string &npid, uint32_t code, const 
         if (!linked) return;   // the leader takes the party back (F23)
         ps3_follow = Ps3Follow{f.room, f.owner, ps3_now(), false};
         // The match session as a PC follower sets it up (on_follow); the room join waits for the leader's 0x10e.
-        netinit_match();
-        g(kNetInfo)[0x08] = 0;
-        guest<void(U2MP_GUEST *)(void *)>(kClearNetPlayers)(ngm());
-        set_session(kMatchSession, kCtx, my_id, host_id);
-        publish(kMatchSession);
-        uint8_t *match = g(kMatchSession);
-        put<int32_t>(match + 0xbc, 0);
-        match[0xc8] = 0;
-        put<uint64_t>(match + 0xc0, kCtx);
-        match[0xb8] = 1;
-        fill_trackers();
-        request_match_skin_packages();
+        ps3_client_session();
         if (top_page_id() != kPageJoining) show_page(kPageJoining);
         set_net_sm(12);
         log("ps3 session: JOINING (NET_SM 12): waiting for the PS3 leader's 0x10e");
@@ -1707,8 +1717,18 @@ void ps3_on_message(uint32_t key, const std::string &npid, uint32_t code, const 
     case ps3s::Incoming::LeaveRoom:
     case ps3s::Incoming::LeaderLeaves: {   // F21 / F27: our readers compare with netInfo +0x60
         uint64_t r = 0;
-        if (hosting) return ignored("we host");
         if (!ps3s::parse_room_block(d, n, r)) return ignored("no room");
+        if (code == ps3s::kLeaveRoom && get<int32_t>(g(kNetInfo) + 0x2c4) == 1) {
+            if (hosting) {   // a member of our party cannot reach our room: the whole party goes back to searching
+                if (r != room || !online::in_own_party(who)) return ignored("not our party's room");
+                matchmaking::on_party_member_failed();
+            } else {
+                if (from != host_member() && who != online::party_leader_npid()) return ignored("neither our leader nor the host");
+                online::mm_room_over(r, "0x103: the room is over");
+            }
+            return;
+        }
+        if (hosting) return ignored("we host");
         if (!room || r != room) return ignored("not our room");
         if (code == ps3s::kLeaderLeaves) {
             log("ps3 session: 0x117 from %s: the leader leaves the game: leaving with it", who.c_str());
@@ -1789,8 +1809,58 @@ void ps3_on_message(uint32_t key, const std::string &npid, uint32_t code, const 
         log("ps3 session: 0x114 from the PS3 leader: the starting popup");
         frontend6::member_starting();
         return;
-    case ps3s::Incoming::ReserveReply: return ignored("we never ask a PS3 for slots");
-    case ps3s::Incoming::NotOnPc: return ignored("matchmaking / party merge with a PS3 is not carried yet");
+    case ps3s::Incoming::ReserveReply: {   // R3: the owner of the matchmaking room we asked
+        ps3s::ReserveReply r;
+        if (!ps3s::parse_reserve_reply(d, n, r)) return ignored("not a 0x30-byte answer");
+        online::mm_slot_answer(who, r.granted, r.room);
+        return;
+    }
+    case ps3s::Incoming::ToMatchmaking:
+    case ps3s::Incoming::LeaderLeft:
+    case ps3s::Incoming::FollowRoom:
+    case ps3s::Incoming::LeaderBack: {   // our PS3 party leader takes us along
+        if (hosting || who.empty() || who != online::party_leader_npid()) return ignored("not from our party leader");
+        if (net_sm() > 21) return ignored("a match runs");
+        log("ps3 session: 0x%x from the PS3 leader %s", code, who.c_str());
+        if (code == ps3s::kToMatchmaking) return matchmaking::on_leader_starts();
+        if (code == ps3s::kLeaveFlag) return matchmaking::on_leader_left();
+        if (code == ps3s::kLeaderBack) return matchmaking::on_leader_back();
+        ps3s::Follow f;
+        if (!ps3s::parse_follow(d, n, f) || !f.room) return ignored("not a follow");
+        matchmaking::on_leader_starts();
+        online::mm_follow(f.owner, f.room);
+        return;
+    }
+    case ps3s::Incoming::VoteOpen: {
+        ps3_mm::VoteOpen v;
+        if (hosting || !from || from != host_member()) return ignored("not from the host of our room");
+        if (!ps3_mm::parse_vote_open(d, n, v)) return ignored("not a vote");
+        log("ps3 session: 0x112 from %s: net games %d and %d, deadline %u (our net clock %u)", who.c_str(), int(v.a), int(v.b),
+            v.deadline, session::net_ticks());
+        matchmaking::on_ps3_vote(net_game_from_ps3(v.a), net_game_from_ps3(v.b),
+                                 ps3_mm::vote_ticks_left(v.deadline, session::net_ticks()));
+        return;
+    }
+    case ps3s::Incoming::VoteCast: {
+        uint32_t choice = 0;
+        if (!ps3_mm::parse_vote_cast(d, n, choice) || choice > 1) return ignored("not a vote");
+        if (!hosting && !online::ps3_hosts_matchmaking()) return;   // our PC host counts it and passes it on
+        log("ps3 session: 0x10a from %s: votes for %u", who.c_str(), choice);
+        matchmaking::on_ps3_vote_cast(int(choice));
+        return;
+    }
+    case ps3s::Incoming::VoteResult: {
+        ps3_mm::VoteResult v;
+        if (hosting || !from || from != host_member()) return ignored("not from the host of our room");
+        if (!ps3_mm::parse_vote_result(d, n, v)) return ignored("not a vote result");
+        const int32_t pc = net_game_from_ps3(v.net_game);
+        const uint32_t ticks = ps3_mm::ticks_until(v.start, int64_t(std::time(nullptr)));
+        log("ps3 session: 0x109 from %s: net game %d (ours %d), start in %u ms", who.c_str(), int(v.net_game), int(pc),
+            ticks * 10 / 3);
+        matchmaking::on_ps3_result(pc, ticks);
+        return;
+    }
+    case ps3s::Incoming::NotOnPc: return ignored("the party merge after a match is not carried");
     case ps3s::Incoming::Other: return ignored("not a session message");
     }
 }
@@ -3017,6 +3087,11 @@ uint64_t state_update(int index, void *state) {
                     }
                     send_raw(-1, {kLobby}, -1);
                     log("party: host left the match; telling the clients to return to the lobby");
+                } else if (!voluntary && !lobby_returning && !ps3_host_left && online::ps3_hosts_matchmaking()) {
+                    // PS3: the room goes on after the match; its PS3 host sends no word, so we stay by ourselves.
+                    lobby_returning = true;
+                    lobby_grace = gamenet::clock() + 5.0;
+                    log("party: the match is over: staying in the PS3 host's matchmaking room");
                 } else if (!lobby_returning && gamenet::clock() > lobby_grace) {
                     client_leave_requested = true;
                     // A member that quits on its own also leaves its party (the leader in matchmaking too: the
@@ -3659,7 +3734,8 @@ U2MP_GUEST void button_start_match(void *, void *, void *) {
         if (!matchmaking_start_ok()) return;
         online::hide_for_start(true);
         if (matchmaking::installed()) {
-            if (!frontend6::leader_starting(true)) matchmaking::leader_start();
+            if (frontend6::leader_starting(true)) online::ps3_party_send(ps3s::kLeaderStarts, {});
+            else matchmaking::leader_start();
             return;
         }
         pick_matchmaking_game();
@@ -4023,6 +4099,50 @@ std::vector<std::string> member_npids() {
         }
     }
     return out;
+}
+
+std::vector<std::string> party_npids() { return session_npids(true); }
+
+int room_players() {
+    int n = 0;
+    for (const Member &m : members) n += m.used && (m.ps3_npid.empty() || online::in_match_room(m.ps3_npid));
+    return n;
+}
+
+bool ps3_in_room() {
+    for (const Member &m : members)
+        if (member_is_ps3(m) && online::in_match_room(npid_of_member(m))) return true;
+    return false;
+}
+
+bool ps3_game_ok(int32_t index) {
+    Table games = table_of(lookup(kNetGamesId));
+    if (!games.records || index < 0 || index >= games.count || net_game_to_ps3(index) < 0) return false;
+    bool local_ok = true;
+    const int32_t pack = dlc_net_game_pack(index, local_ok);
+    const uint32_t content = get<uint32_t>(games.records + index * 0x90 + 0x8c);
+    return local_ok && ps3_match::content_check(content, pack, ps3_match::ps3_flags(dlc_packs()), mm_common_packs()) ==
+                           ps3_match::Refusal::None;
+}
+
+void ps3_send_room(uint32_t code, const std::vector<uint8_t> &payload) {
+    for (const Member &m : members)
+        if (member_is_ps3(m) && online::in_match_room(npid_of_member(m))) ps3_send(m, code, payload);
+}
+
+void ps3_match_setup() {
+    if (!active || hosting) return;
+    ps3_client_session();
+    log("ps3 session: the match session with the PS3 host is set up");
+}
+
+void ps3_match_go() {
+    if (!active || hosting) return;
+    if (top_page_id() != kPageJoining) show_page(kPageJoining);
+    set_net_sm(12);
+    const uint8_t joined = 1;
+    mailbox_post(0x10e, 1, &joined, 1);
+    log("ps3 session: the countdown ran out: waiting for the PS3 host's LoadLevel");
 }
 
 // A PS3 party member (crossplay-ps3.md; first step: listed, no game link). It is not on the transport: it gets a free

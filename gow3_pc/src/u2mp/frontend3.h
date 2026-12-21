@@ -61,6 +61,18 @@ void on_migrated(bool host);
 // Online (PS3 state 17 -> 35 -> 19): we left a stranger's matchmaking room because its host went away (or it removed
 // us). host: this PC searches again from the first criteria; else a party member waits for its leader in 19.
 void on_host_left(bool host);
+// ---- with PS3 players (crossplay-ps3.md section 14) ----
+// We are in a matchmaking room hosted by a PS3 now: its messages run the vote and the start.
+void on_ps3_room();
+void on_ps3_vote(int32_t a, int32_t b, uint32_t ticks);   // our net games, -1 for one this PC does not have
+void on_ps3_vote_cast(int choice);
+void on_ps3_result(int32_t game, uint32_t ticks);
+// Our PS3 party leader: went into matchmaking (0x107), left it (0x108), cancelled its Start Match (0x115).
+void on_leader_starts();
+void on_leader_left();
+void on_leader_back();
+// We gather, and a PS3 member of our party cannot reach our room (0x103): the party searches again.
+void on_party_member_failed();
 }  // namespace matchmaking
 
 }  // namespace u2mp

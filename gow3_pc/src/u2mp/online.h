@@ -164,6 +164,17 @@ void mm_reset();
 void mm_research();                  // nobody came: leave our gather room, search again
 void mm_leave();                     // matchmaking ends for this PC
 int mm_players();                    // players in our matchmaking room
+// A room a PS3 made: the answer (0x101) to our slot request (0x100).
+void mm_slot_answer(const std::string &npid, bool granted, uint64_t room);
+// 0x113 from our PS3 party leader: into the matchmaking room `room` of `owner`.
+void mm_follow(const std::string &owner, uint64_t room);
+// 0x103 from our PS3 party leader or the room's PS3 host: that matchmaking room is over for us.
+void mm_room_over(uint64_t room, const char *why);
+bool ps3_hosts_matchmaking();        // we are in a matchmaking room hosted by a PS3
+bool in_match_room(const std::string &npid);
+std::string party_leader_npid();     // the owner of the party room we are a member of, else ""
+// Party leader: a session message to every PS3 member of our party room (nothing without one).
+void ps3_party_send(uint32_t code, const std::vector<uint8_t> &payload);
 bool mm_gathering_now();             // we own a matchmaking room and wait for players in it
 // The recently played net games (PS3 indexes): a match level starts loading (PS3 counts custom games too), and what every
 // member of the match room played lately, us included (each entry once per time played).
@@ -287,6 +298,19 @@ bool mm_packs_in_key();
 bool reservations_open();
 // The NpIds of the other members on our transport (host), in slot order; empty when unknown.
 std::vector<std::string> member_npids();
+// Every player of the session (the party), PS3 members included, this one first: the slot request names them all.
+std::vector<std::string> party_npids();
+// Host of a match room: its players. A PS3 party member counts once it is in the room.
+int room_players();
+// Host: a PS3 is in our match room; `index` is a net game it has too, with the content every member has.
+bool ps3_in_room();
+bool ps3_game_ok(int32_t index);
+// To every PS3 player in our match room.
+void ps3_send_room(uint32_t code, const std::vector<uint8_t> &payload);
+// In a matchmaking room hosted by a PS3: its vote chose the game (the match session and the players are set up), and the
+// countdown ran out (the wait page; the PS3 host's LoadLevel starts the game).
+void ps3_match_setup();
+void ps3_match_go();
 // online.cpp -> session.cpp: this player's name is the RPCN online name.
 void set_local_name(const std::string &name);
 // online.cpp -> session.cpp: the transport address of the member with this net id (the game's id, as member_at gives
