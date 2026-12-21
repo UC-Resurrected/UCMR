@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "ps3_matchmaking.h"
+
 namespace u2mp {
 
 // menuimages.cpp: a net image's material by its PS3 id (PS4 net.pak first, then net-u2mp), NULL when
@@ -42,6 +44,9 @@ uint32_t member_rank(uint32_t net_id);
 }  // namespace session
 
 namespace matchmaking {
+// Playlist `id` as the PS3 playlist table has it (the server's data, else the game's); without a row there, from our own
+// playlist record.
+ps3_mm::Playlist playlist(uint32_t id);
 // True when the matchmaking page handler is ours (PAGE_MULTIPLAYER_MATCHMAKING 0x64e910).
 bool installed();
 // Party leader, Start Match in matchmaking mode: PS3 0x43aab0 -> START_MATCHMAKING 0x43e99c.

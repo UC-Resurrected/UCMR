@@ -3027,6 +3027,7 @@ uint64_t state_update(int index, void *state) {
     }
     if (active) reset_watch(index, state, ms);
     if (index == kLoadLevels) missing_level_package();
+    if (index == kLoadLevels && changed) online::note_net_game_played(net_game_to_ps3(current_game()));
     if (index == kEstablish) {
         if (changed) {
             release_level_packages("match setup");
@@ -4226,29 +4227,31 @@ int playlist_room_slots() {
     return most > 0 ? most : 10;
 }
 
-uint32_t mm_pack_mask() {
+bool mm_packs_in_key() {
     // The Profile's Matchmaking setting (NetPlayerData +0x1b0 bit 0, PS3 +0x16c, menus.cpp cond 135): only "DLC" (1)
     // puts the map packs into the room key; "Default" (0, a new career) searches and makes the rooms every PC shares.
-    if (!(get<uint32_t>(g(kNpd) + kNpdMatchmaking) & 1u)) return 0;
+    if (!(get<uint32_t>(g(kNpd) + kNpdMatchmaking) & 1u)) return false;
     std::vector<int32_t> types;
     Table games = table_of(lookup(kNetGamesId));
-    if (!playlist_game_types(types) || !games.records) return 0;
-    bool pack_maps = false;   // PS3 0x49b858: the playlist uses map-pack content
-    for (int32_t i = 0; i < games.count && !pack_maps; ++i) {
+    if (!playlist_game_types(types) || !games.records) return false;
+    for (int32_t i = 0; i < games.count; ++i) {   // PS3 0x49b858: the playlist uses map-pack content
         const int32_t type = get<int32_t>(games.records + i * 0x90 + 0x0c);
         if (std::find(types.begin(), types.end(), type) == types.end()) continue;
         bool local_ok = true;
         const int32_t pack = dlc_net_game_pack(i, local_ok);
-        pack_maps = pack == 1 || pack == 2;
+        if (pack == 1 || pack == 2) return true;
     }
-    if (!pack_maps) return 0;
-    uint32_t mask = dlc_packs() & 0xffu;
-    for (const Member &m : members)
-        if (m.used && m.net_id != my_id) mask &= m.packs;   // 0xff: the member sent none
-    // PS3 0x4d6a08: the packs go into the key only when the party has a map pack in common. dlc_packs() always has
-    // bit 0 (the base maps), so without a common pack (bits 1, 2) the party searches the plain key as with Default;
-    // this also covers a career saved as DLC on a PC whose map packs are gone now (the row is hidden there).
-    return (mask & 0x6u) ? mask : 0;
+    return false;
+}
+
+uint32_t mm_common_packs() {
+    uint32_t mask = ps3_match::ps3_flags(dlc_packs() & 0xffu);
+    for (const Member &m : members) {
+        if (!m.used || m.net_id == my_id) continue;
+        if (const int ps3 = member_is_ps3(m) ? online::member_content(npid_of_member(m)) : -1; ps3 >= 0) mask &= uint32_t(ps3);
+        else if (m.packs != 0xff) mask &= ps3_match::ps3_flags(m.packs);   // 0xff: the member sent none
+    }
+    return mask;
 }
 
 bool match_migration_ok() {

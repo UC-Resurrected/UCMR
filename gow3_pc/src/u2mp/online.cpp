@@ -58,6 +58,7 @@
 #include "progression.h"
 #include "ps3_link.h"
 #include "ps3_match.h"
+#include "ps3_matchmaking.h"
 #include "session_api.h"
 #include "u2_online_abi.h"
 #include "u2mp_internal.h"
@@ -75,6 +76,8 @@ constexpr uint64_t kNgm = 0x113b760;          // NetGameManager
 constexpr uint64_t M_SEARCH_DONE = 0xa8, M_SEARCH_RESULT = 0xac;   // read by PAGE_MULTIPLAYER_JOIN 0x609640
 constexpr uint64_t NI_VERSION = 0x00, NI_MODE = 0x2c4;
 constexpr uint64_t NPD_TEAM = 0x114;          // custom game team preference 1 / 2 (PS3 NetPlayerData+211)
+constexpr uint64_t NPD_DIFFICULTY = 0x124;    // the Profile's Co-op Difficulty, 1..4 (0 never chosen)
+constexpr uint64_t NPD_SKILLS = 0x128;        // four floats: the skill words of the playlists' skill indexes
 constexpr uint64_t fButtonJoin = 0x6095d0;    // BUTTON_MULTIPLAYER_JOIN (PS3 0x4655b0), intact but SearchRoom
 constexpr uint64_t fPopPage = 0x5cc6f0;
 constexpr uint32_t kPageJoin = 0xe8d59d98;    // PAGE_MULTIPLAYER_JOIN
@@ -104,7 +107,7 @@ constexpr uint32_t kWorldOverride = 0u;                     // PS3 world 0x2001 
 enum class MatchRange { Optimal, Close, Any };
 constexpr MatchRange kMatchRange = MatchRange::Any;
 constexpr int32_t kPcLat = 0, kPcLon = 0;                  // PS3 location object read 0/0
-constexpr uint32_t kPcRegion = 0x0000004eu;                 // PS3 netInfo+0 language mask, region 0
+constexpr uint32_t kPcRegion = ps3_mm::kDefaultRegion;      // country and language, as a PS3 fills 0x50
 // Room sizes (PS3 parity H1): the party room 10; a custom game room the game type's player count (0x49e620: 10
 // competitive, 3 co-op; session::custom_room_slots); a matchmaking room the playlist's maximum
 // (session::playlist_room_slots).
@@ -225,6 +228,7 @@ struct Member {
     uint8_t team = 0;     // the team preference its member data names (+9): 1 or 2, 0 none
     double joined_at = 0; // when it joined while we were in the room (0: it was there before us)
     int content = -1;     // the content flags its member data names (+19, crossplay-ps3.md 11.2), -1 none
+    std::array<int16_t, 4> recent{-1, -1, -1, -1};   // the net games it played last (+36, PS3 indexes), -1 none
 };
 size_t known_rooms(uint64_t *out, size_t cap);   // the rooms this PC knows (below the state)
 // Member data +0: big-endian as PS3 writes it; a PC before that wrote it little-endian (presence_block.h).
@@ -240,7 +244,7 @@ uint8_t blob_team(const U2oMember &m) {
 int blob_content(const U2oMember &m) { return ps3_match::member_content(m.bin, std::min<size_t>(m.bin_len, sizeof m.bin)); }
 Member member_of(const U2oMember &m, double joined_at = 0) {
     return Member{m.id, std::string(m.npid, strnlen(m.npid, 20)), m.name, blob_party(m), blob_team(m), joined_at,
-                  blob_content(m)};
+                  blob_content(m), ps3_mm::member_recent_games(m.bin, std::min<size_t>(m.bin_len, sizeof m.bin))};
 }
 struct Room {
     uint64_t id = 0;
@@ -252,7 +256,6 @@ struct Room {
     bool lobby_started = false;   // 0x53 = 1 sent for this lobby (PS3 0x465fe8)
     std::array<uint8_t, kBlobSize> sent_blob{};
     bool blob_sent = false;
-    bool ps3_member = false;      // a PS3 is in the room: our member data carries our content flags (+19)
     uint64_t rank_sig = 0;        // the member set the owner succession was last sent for
     std::vector<Member> members;
     bool owned() const { return id && my_id && my_id == owner_id; }
@@ -442,7 +445,9 @@ Mm mm_state = Mm::Idle;
 uint64_t mm_search_req = 0;
 uint32_t mm_playlist_index = 0;
 uint32_t mm_playlist_id = 0;          // the playlist of the last search (its record gives the room size)
-std::vector<uint64_t> mm_bad_rooms;   // rooms that did not work out this session (our own, by room id)
+std::vector<uint64_t> mm_bad_rooms;   // rooms of this search result that did not work out (forgotten with the next, as on PS3)
+std::vector<uint64_t> mm_bad_next;    // a room we were in that turned us away: skipped in the next result too
+int16_t recent_games[4] = {-1, -1, -1, -1};   // PS3 net game indexes played since Multiplayer was entered, newest first
 // PS3 0x4e8978 (spec parity-i-connection.md I4): players whose link died unreachable; no new link to them, their
 // rooms are skipped, a listed party owner is left at once. Emptied when online multiplayer is entered (start).
 peer_rules::UnreachableList unreachable;
@@ -515,10 +520,20 @@ uint32_t room_key() {
     return v ? v : kPcNetVersion;
 }
 
-// The matchmaking room key (PS3 0x4b2a18 create / 0x4b1134 search): version, playlist index and, in a playlist with
-// map-pack maps, the party's common map-pack mask from bit 12 up (`packs`, session::mm_pack_mask; 0 none).
-uint32_t match_key(uint32_t playlist_index, uint32_t packs) {
-    return ((playlist_index & 0xfff) << 20) | room_key() | 0x10000 | ((packs & 0xff) << 12);
+// What our matchmaking room carries and our search asks for (ps3_matchmaking.h): the key, and in 0x51 the co-op
+// difficulty or the skill word of the chosen playlist (never the rank badge).
+ps3_mm::OwnRoomData own_room_data() {
+    ps3_mm::OwnRoomData d;
+    const ps3_mm::Playlist list = matchmaking::playlist(mm_playlist_id);
+    float skills[4];
+    std::memcpy(skills, image.base + kNpd + NPD_SKILLS, sizeof skills);
+    d.key = ps3_mm::room_key(room_key(), mm_playlist_index & 0xfff, session::mm_common_packs(), session::mm_packs_in_key());
+    d.latitude = kPcLat;
+    d.longitude = kPcLon;
+    d.region = kPcRegion;
+    d.tiered = list.tiered;
+    d.skill = ps3_mm::skill_value(list, G<int32_t>(kNpd + NPD_DIFFICULTY), skills, session::rank());
+    return d;
 }
 
 // The PS3 party room key (crossplay-ps3.md R2): version | 0x100000. It equals the matchmaking key of playlist index 1
@@ -531,6 +546,11 @@ uint32_t room_kind(const U2oRoomExt &x) {
     const uint32_t kind = x.int_attr[A_KIND - A_KEY];
     if (kind == kKindParty || kind == kKindCustom || kind == kKindMatchmaking) return kind;
     return (x.int_attr[A_KEY - A_KEY] & 0xfff00000u) ? kKindMatchmaking : kKindCustom;
+}
+
+// A matchmaking room a PS3 made: only a PC writes 0x52.
+bool ps3_room(const U2oRoomExt &x) {
+    return x.int_attr[A_KIND - A_KEY] == 0 && (x.int_attr[A_KEY - A_KEY] & 0x10000u) != 0;
 }
 
 uint32_t top_page_id() {
@@ -720,34 +740,34 @@ void leave_room(Room &r, const char *why) {
     r = Room{};
 }
 
-std::array<uint8_t, kBlobSize> member_blob(const Room *r = nullptr) {
+std::array<uint8_t, kBlobSize> member_blob() {
     // PS3 0x4af240 (PORT-MATCHMAKING.md 1.8): +0 party room id (party of more than one), +8 rank badge,
-    // +9 team preference. +10..+47 (NetPlayerData stats / address words, G) are not known on PS4: 0.
+    // +9 team preference. +10..+18 (two profile words) are not known on PC: 0.
     // +0 is big-endian as PS3 writes it (crossplay-ps3.md R6); blob_party still reads the old little-endian form.
-    // +19, only while a PS3 is in the room: our content flags in the PS3 encoding (bit 0 map pack 1, bit 1 map pack 2,
-    // dlc_packs() >> 1), which a PS3 host's Start Match ANDs (11.2). The party and the custom game room both take it
-    // from here; without a PS3 the byte stays 0 as before.
+    // +19 our content flags in the PS3 encoding (bit 0 map pack 1, bit 1 map pack 2), which a PS3 host ANDs at Start Match
+    // (11.2) and before a matchmaking vote; +20 the four skill words; +36 the last four net games, -1 none (a 0 would
+    // count as "played net game 0" in a PS3 host's vote).
     std::array<uint8_t, kBlobSize> b{};
     const uint64_t party = party_room.id && party_room.members.size() > 1 ? party_room.id : 0;
     pres::put_member_party(b.data(), party);
     b[8] = uint8_t(session::member_rank(session::local_id()));
     const int32_t team = G<int32_t>(kNpd + NPD_TEAM);
     b[9] = team == 1 || team == 2 ? uint8_t(team) : 0;
-    if (r && r->ps3_member) b[ps3_match::kMemberContentAt] = uint8_t(ps3_match::ps3_flags(dlc_packs()));
+    b[ps3_match::kMemberContentAt] = uint8_t(ps3_match::ps3_flags(dlc_packs()));
+    float skills[4];
+    std::memcpy(skills, image.base + kNpd + NPD_SKILLS, sizeof skills);
+    ps3_mm::put_member_history(b.data(), skills, recent_games);
     return b;
 }
 
 void publish_blob(Room &r, bool force) {
     if (!r.id || link_state != U2O_READY) return;
-    const auto b = member_blob(&r);
+    const auto b = member_blob();
     if (!force && r.blob_sent && b == r.sent_blob) return;
     const uint64_t id = api.set_member_internal(r.id, r.my_id, 0, b.data(), uint32_t(b.size()));
-    char content[64] = "";
-    if (r.ps3_member)
-        std::snprintf(content, sizeof content, ", content flags 0x%x (a PS3 is in the room)", b[ps3_match::kMemberContentAt]);
-    log("online: member data 0x59 to %s room %llx: party room %llx, rank %u, team %u%s (request %llu)", kind_name(r.kind),
+    log("online: member data 0x59 to %s room %llx: party room %llx, rank %u, team %u, map packs 0x%x (request %llu)", kind_name(r.kind),
         (unsigned long long)r.id, (unsigned long long)(party_room.members.size() > 1 ? party_room.id : 0),
-        unsigned(b[8]), unsigned(b[9]), content, (unsigned long long)id);
+        unsigned(b[8]), unsigned(b[9]), unsigned(b[ps3_match::kMemberContentAt]), (unsigned long long)id);
     request(id, Pending{Req::SetMember, r.id, r.kind, false, "member data 0x59"});
     if (id) {
         r.sent_blob = b;
@@ -783,8 +803,9 @@ uint64_t create_room(uint32_t kind) {
         return 0;
     }
     std::snprintf(name, sizeof name, "%s.%lld", session::local_name().c_str(), (long long)std::time(nullptr));
-    const uint32_t packs = kind == kKindMatchmaking ? session::mm_pack_mask() : 0;
-    const uint32_t key = kind == kKindMatchmaking ? match_key(mm_playlist_index, packs) : room_key();
+    const uint32_t packs = kind == kKindMatchmaking ? session::mm_common_packs() : 0;
+    const ps3_mm::OwnRoomData own = own_room_data();
+    const uint32_t key = kind == kKindMatchmaking ? own.key : room_key();
     U2oAttr attrs[10] = {
         {A_KEY, 0, key, nullptr},                 {A_PACKS, 0, packs, nullptr},
         {A_LAT, 0, uint32_t(kPcLat), nullptr},    {A_LON, 0, uint32_t(kPcLon), nullptr},
@@ -793,7 +814,7 @@ uint64_t create_room(uint32_t kind) {
         {A_NAME, uint16_t(std::strlen(name)), 0, reinterpret_cast<const uint8_t *>(name)},
     };
     uint32_t attr_count = 9;
-    if (kind == kKindMatchmaking) attrs[attr_count++] = {A_TIER, 0, uint32_t(session::rank()), nullptr};
+    if (kind == kKindMatchmaking) attrs[attr_count++] = {A_TIER, 0, uint32_t(own.skill), nullptr};
     if (kind == kKindParty && G<int32_t>(kNpd + NPD_TEAM) == 0) {
         // PS3 party machine state 1: no team preference yet -> 1 or 2 at random, published with the member data
         G<int32_t>(kNpd + NPD_TEAM) = 1 + std::rand() % 2;
@@ -812,8 +833,8 @@ uint64_t create_room(uint32_t kind) {
     c.team = 0;
     c.signaling = 1;   // mesh: the room service hands out every member's peer address
     const uint64_t id = api.create_room(world, &c);
-    log("online: creating the %s room in world %u: key 0x%x, map packs 0x%x, %u slots, name %s (request %llu)",
-        kind_name(kind), world, key, packs, slots, name, (unsigned long long)id);
+    log("online: creating the %s room in world %u: key 0x%x, map packs 0x%x, skill %d, %u slots, name %s (request %llu)",
+        kind_name(kind), world, key, packs, kind == kKindMatchmaking ? own.skill : -1, slots, name, (unsigned long long)id);
     request(id, Pending{kind == kKindParty ? Req::CreateParty : kind == kKindMatchmaking ? Req::CreateMatchmaking : Req::CreateMatch,
                         0, kind, false, "create"});
     return id;
@@ -919,23 +940,23 @@ void drop_out_after_failed_join(const char *why) {
 }
 
 // ---- stranger matchmaking: picking a room of the pass (PS3 0x4b0a58 state 6) -----------------------------
-constexpr int kTierSpan = 20;   // rank badges
-
 bool mm_bad(uint64_t room) { return std::find(mm_bad_rooms.begin(), mm_bad_rooms.end(), room) != mm_bad_rooms.end(); }
 
 void mm_pick() {
     const int party = std::max(1, session::member_count());
+    const uint32_t packs = session::mm_common_packs();
     const U2oRoomExt *best = nullptr;
+    int best_score = -1;
     for (const U2oRoomExt &x : mm_found) {
         const int free_slots = int(x.max_slot) - int(x.cur_members);
-        const int dr = int(x.int_attr[A_TIER - A_KEY]) - session::rank();
-        const bool close_rank = dr <= kTierSpan && dr >= -kTierSpan;
         if (mm_bad(x.room_id) || free_slots < party || room_by_id(x.room_id)) continue;
         if (unreachable.contains(npid_text(x.owner_npid))) continue;   // PS3 state 6 (0x4b14d4): owner unreachable
-        if (mm_criteria.rank_only && !close_rank) continue;
-        // PS3 scored by distance (no location on PC: every room is at distance 0); the fullest room wins, so
-        // players gather.
-        if (!best || x.cur_members > best->cur_members) best = &x;
+        if (npid_text(x.owner_npid) == my_npid) continue;   // a room of ours the service has not closed yet
+        // The fullest room, the same map packs before some in common; the first one of equals.
+        const int score = ps3_mm::room_score(x.cur_members, x.int_attr[A_PACKS - A_KEY], packs);
+        if (score <= best_score) continue;
+        best = &x;
+        best_score = score;
     }
     if (!best) {
         log("online: matchmaking: criteria %d: no room to join", mm_criteria.pass);
@@ -1494,12 +1515,16 @@ bool join_by_id(uint64_t room, uint32_t kind, const std::string &owner, unsigned
 void mm_search_done(const U2oEvent &e) {
     if (mm_state != Mm::Searching) return;
     mm_found.clear();
+    mm_bad_rooms = std::move(mm_bad_next);
+    mm_bad_next.clear();
     if (e.error) log("online: matchmaking: criteria %d: search failed: error %d (%s)", mm_criteria.pass, e.error, error_hint(e.error));
     for (uint32_t i = 0; i < e.count && e.rooms && !e.error; ++i) {
         const U2oRoomExt &x = e.rooms[i];
-        // PS3 "%s, %i players %8.2f km": no location on PC, so no distance either
-        log("online: matchmaking: %s, %u players (room %llx, %u slots, rank %u)%s", x.owner_name, unsigned(x.cur_members),
-            (unsigned long long)x.room_id, unsigned(x.max_slot), unsigned(x.int_attr[A_TIER - A_KEY]),
+        const uint32_t *a = x.int_attr;
+        log("online: matchmaking: %s, %u players (room %llx, %u slots, %s owner): key 0x%x, packs 0x%x, at %d/%d, region 0x%x, "
+            "skill %u, kind %u, state %u%s", x.owner_name, unsigned(x.cur_members), (unsigned long long)x.room_id,
+            unsigned(x.max_slot), ps3_room(x) ? "PS3" : "PC", a[0], a[A_PACKS - A_KEY], int(a[A_LAT - A_KEY]),
+            int(a[A_LON - A_KEY]), a[A_REGION - A_KEY], a[A_TIER - A_KEY], a[A_KIND - A_KEY], a[A_STATE - A_KEY],
             mm_bad(x.room_id) ? " (failed before)" : unreachable.contains(npid_text(x.owner_npid)) ? " (owner unreachable)" : "");
         mm_found.push_back(x);
     }
@@ -1528,14 +1553,15 @@ void mm_check_tick(double t) {
         mm_room_failed("the link to the owner failed");
         return;
     }
-    if (s != U2O_PEER_ACTIVE) {
+    if (s != U2O_PEER_ACTIVE || !rtt_us) {
         if (t >= mm_check_deadline) mm_room_failed("the link to the owner did not come up");
         return;
     }
-    const uint32_t rtt = rtt_us / 1000, limit = mm_criteria.ping_limit_ms;
-    log("online: matchmaking: retRtt = %u ms to %s (criteria %d limit %u ms)", rtt, owner->name.c_str(), mm_criteria.pass, limit);
-    if (limit && rtt > limit) {
-        log("online: matchmaking: PingCriteria failed %u < %u", limit, rtt);
+    const uint32_t ping = rtt_us / 2000;   // PS3: half the round trip, refused when equal to the limit or above
+    const int32_t limit = mm_criteria.row.ping_limit;
+    log("online: matchmaking: ping %u ms to %s (criteria %d limit %d ms)", ping, owner->name.c_str(), mm_criteria.pass, limit);
+    if (ps3_mm::ping_refused(rtt_us, limit)) {
+        log("online: matchmaking: PingCriteria failed %d < %u", limit, ping);
         mm_room_failed("too slow for this criteria");
         return;
     }
@@ -1549,7 +1575,7 @@ void mm_host_gone_now() {
     const uint64_t room = match_room_.kind == kKindMatchmaking && !match_room_.owned() ? match_room_.id : 0;
     log("online: matchmaking: ********* HOST %s LEFT *********** (%s)", host_npid.c_str(), host_gone_why.c_str());
     if (room) {
-        if (host_gone_bad) mm_bad_rooms.push_back(room);
+        if (host_gone_bad) mm_bad_next.push_back(room);
         leave_room(match_room_, host_gone_why.c_str());
     }
     mm_state = Mm::Idle;
@@ -1836,10 +1862,10 @@ void ps3_link_silent(uint32_t peer) {
 }
 
 // Only a peer that passes the game link's test (game_link: heard in the PS3 form or a PS3 by presence) gets a record,
-// sets the room's member data byte and counts for the room's ids; one taken for a PS3 by silence alone waits until it
+// counts for the room's ids; one taken for a PS3 by silence alone waits until it
 // is heard (a real PS3 pings every 10 s and sends kind 0 every 2 s). A session without a PS3 does nothing here.
 void ps3_records_tick() {
-    bool any = gamenet::any_ps3() || party_room.ps3_member || match_room_.ps3_member;
+    bool any = gamenet::any_ps3();
     for (const Peer &p : peers) any = any || p.kind.ps3;
     if (!any) return;
     const Room &game_room = match_room_.id ? match_room_ : party_room;
@@ -1880,15 +1906,6 @@ void ps3_records_tick() {
         if (owner && owner->npid == p.npid && !game_room.owned()) host = handle;
     }
     gamenet::set_ps3_context(host, match_room_.id && match_room_.kind == kKindMatchmaking, session::is_host());
-    // Our content flags go into a room's member data while a PS3 is in it (crossplay-ps3.md 11.2); a PC-only room's
-    // member data stays as it was.
-    for (Room *r : {&party_room, &match_room_}) {
-        bool ps3 = false;
-        for (const Member &m : r->members) ps3 = ps3 || game_link_npid(m.npid);
-        if (ps3 == r->ps3_member || !r->id) continue;
-        r->ps3_member = ps3;
-        publish_blob(*r, false);
-    }
 }
 
 // ---- the custom game lobby waits for the party (PS3 0x465da0 states 10 / 16, 0x4c3b58) ---------------------
@@ -2368,6 +2385,7 @@ void on_event(const U2oEvent &e) {
                     m.party = blob_party(*e.member);   // the matchmaking rows' party colours
                     m.team = blob_team(*e.member);     // the team auto-pick of a party joiner
                     m.content = blob_content(*e.member);   // a PS3's content flags for Start Match (11.3)
+                    m.recent = member_of(*e.member).recent;
                 }
         break;
     case U2O_EV_PEER_ADDRESS: {
@@ -2652,6 +2670,7 @@ net::Link *start() {
     if (!started && unreachable.size()) {   // PS3 NetInit (0x4e9d28): a new online session starts with an empty list
         log("online: Multiplayer entered: the unreachable list (%zu) is emptied", unreachable.size());
         unreachable.clear();
+        std::fill(std::begin(recent_games), std::end(recent_games), int16_t(-1));
     }
     started = true;
     gamenet::Ps3Io io;   // the game link to PS3 players (crossplay-ps3.md section 9)
@@ -3558,22 +3577,21 @@ void mm_begin(uint32_t playlist, uint32_t playlist_index, const MmCriteria &crit
     mm_playlist_index = playlist_index;
     mm_playlist_id = playlist;
     mm_criteria = criteria;
-    if (match_room_.owned() && match_room_.kind == kKindMatchmaking) {   // our gather room is still open
-        mm_state = Mm::Hosting;
-        return;
-    }
-    // PS3 0x4b0f48 -> SearchRoom 0x4d3c50: 0x4C == key (version + playlist), open rooms only. PS3
-    // matchmaking rooms carry no 0x52, so the key is the only filter. The criteria row's distance and region
-    // parts need a location, which PC has not: every pass searches the same rooms, the rank and ping parts differ.
-    // In a playlist with map-pack maps the key carries the party's common map packs (parity H5): parties only meet
-    // rooms made by parties with the same common packs.
-    const uint32_t key = match_key(playlist_index, session::mm_pack_mask());
-    log("online: matchmaking: criteria %d: ping limit %u ms, %s (no distance on PC)", criteria.pass, criteria.ping_limit_ms,
-        criteria.rank_only ? "rank within 20" : "any rank");
+    // Open rooms with our key, inside the criteria row's bounds (ps3_mm::search_filters).
+    const ps3_mm::OwnRoomData own = own_room_data();
+    const uint32_t key = own.key;
     U2oSearch s{};
     s.flag_filter = kFlagHidden | kFlagClosed;
-    s.ints[0] = U2oIntFilter{1, 0, A_KEY, key};
-    s.int_count = 1;
+    std::string shown;
+    for (const ps3_mm::Filter &f : ps3_mm::search_filters(own, criteria.row, criteria.pass)) {
+        if (s.int_count == std::size(s.ints)) break;
+        s.ints[s.int_count++] = U2oIntFilter{f.op, 0, f.attribute, f.value};
+        char text[40];
+        std::snprintf(text, sizeof text, " 0x%x %s 0x%x", unsigned(f.attribute),
+                      f.op == ps3_mm::kEqual ? "==" : f.op == ps3_mm::kAtMost ? "<=" : ">=", f.value);
+        shown += text;
+    }
+    log("online: matchmaking: criteria %d: ping limit %d ms, filters%s", criteria.pass, criteria.row.ping_limit, shown.c_str());
     s.start = 1;
     s.max = U2O_MAX_ROOMS;
     mm_search_req = api.search_rooms(world, &s);
@@ -3587,9 +3605,17 @@ void mm_begin(uint32_t playlist, uint32_t playlist_index, const MmCriteria &crit
     mm_state = Mm::Searching;
 }
 
-void mm_create() {
+bool mm_resume() {
+    if (!match_room_.owned() || match_room_.kind != kKindMatchmaking) return false;
+    mm_state = Mm::Hosting;
+    return true;
+}
+
+void mm_create(uint32_t playlist, uint32_t playlist_index) {
     if (!mm_online()) return;
-    log("online: matchmaking: no room after the last criteria: creating a room of our own (PS3 GATHER)");
+    mm_playlist_index = playlist_index;
+    mm_playlist_id = playlist;
+    log("online: matchmaking: creating a room of our own (PS3 GATHER)");
     mm_state = create_room(kKindMatchmaking) ? Mm::Creating : Mm::Failed;
 }
 
@@ -3661,7 +3687,7 @@ bool drop_out_of_party(const char *why) {
 
 void mm_research() {
     if (match_room_.owned() && match_room_.kind == kKindMatchmaking) {
-        mm_bad_rooms.push_back(match_room_.id);
+        mm_bad_next.push_back(match_room_.id);
         leave_room(match_room_, "nobody came: searching again (PS3 'time out %i players')");
     }
     mm_state = Mm::Idle;
@@ -3674,6 +3700,26 @@ void mm_leave() {
     const bool stranger = !match_room_.owned() && !(party_room.id && in_room(party_room, host_npid));
     leave_room(match_room_, "left matchmaking");
     if (stranger) own_party("left a stranger's matchmaking");
+}
+
+void note_net_game_played(int32_t ps3_index) {
+    if (!started || ps3_index < 0 || ps3_index > 0x7fff) return;
+    std::copy_backward(std::begin(recent_games), std::end(recent_games) - 1, std::end(recent_games));
+    recent_games[0] = int16_t(ps3_index);
+    publish_blob(match_room_, false);
+    publish_blob(party_room, false);
+}
+
+std::vector<int32_t> room_recent_games() {
+    std::vector<int32_t> out;
+    for (const Member &m : match_room_.members) {
+        if (m.npid == my_npid) continue;
+        for (const int16_t g : m.recent)
+            if (g >= 0) out.push_back(g);
+    }
+    for (const int16_t g : recent_games)
+        if (g >= 0) out.push_back(g);
+    return out;
 }
 
 int mm_players() { return match_room_.kind == kKindMatchmaking ? int(match_room_.members.size()) : 0; }

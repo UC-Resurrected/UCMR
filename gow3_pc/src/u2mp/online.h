@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "net.h"
+#include "ps3_matchmaking.h"
 #include "ps3_session.h"
 #include "u2_online_abi.h"
 
@@ -148,22 +149,25 @@ bool record_score(uint32_t board, int64_t score, const char *comment, const uint
 // kMmNoRoom: the search pass found no room that worked out (frontend3 waits 1..3 s and runs the next criteria pass,
 // or creates its own room after the last one, PS3 0x4b0a58 state 6).
 enum { kMmIdle = 0, kMmBusy = 1, kMmHosting = 2, kMmJoined = 3, kMmFailed = 4, kMmNoRoom = 5 };
-// One search pass (PS3 criteria row b25ab071[index]): the row's ping limit (0 none) and whether only rooms within
-// 20 ranks of ours count (the first pass).
+// One search pass: a row of the PS3 criteria table and its number.
 struct MmCriteria {
     int pass = 0;
-    uint32_t ping_limit_ms = 0;
-    bool rank_only = false;
+    ps3_mm::Criteria row;
 };
 bool mm_online();                    // online with a world: matchmaking finds strangers
 // Host in NET_SM 19: one search pass; joins the best room (link up, ping check, admit) or ends in kMmNoRoom.
 void mm_begin(uint32_t playlist, uint32_t playlist_index, const MmCriteria &criteria);
-void mm_create();                    // after the last pass: our own matchmaking room (PS3 "GATHER")
+void mm_create(uint32_t playlist, uint32_t playlist_index);   // our own matchmaking room (PS3 "GATHER")
+bool mm_resume();                    // our own matchmaking room is still open (after a match): gather in it again
 int mm_step();
 void mm_reset();
 void mm_research();                  // nobody came: leave our gather room, search again
 void mm_leave();                     // matchmaking ends for this PC
 int mm_players();                    // players in our matchmaking room
+// The recently played net games (PS3 indexes): a match level starts loading (PS3 counts custom games too), and what every
+// member of the match room played lately, us included (each entry once per time played).
+void note_net_game_played(int32_t ps3_index);
+std::vector<int32_t> room_recent_games();
 // Host of a gather room: room members that joined less than 6 s ago and are not on the transport yet (PS3: an
 // open slot reservation, 0x100 / 0x101 still running).
 int mm_pending_members();
@@ -273,10 +277,11 @@ void online_network_error(const char *why);
 // its game types (the PS3 playlist value is not known to this port), 10 without a playlist of ours.
 int custom_room_slots();
 int playlist_room_slots();
-// The matchmaking room key's map-pack mask (PS3 parity H5, 0x4d6a08): the AND of the map-pack bits (dlc_packs) of
-// this PC and every party member (a member that sent none does not narrow it); 0 when the chosen playlist has no
-// map-pack map.
-uint32_t mm_pack_mask();
+// The map packs this PC and every party member have (PS3 parity H5, 0x4d6a08), in the PS3 form (bit 0 = map pack 1); a
+// member that sent none does not narrow it. They are part of the matchmaking room key only when mm_packs_in_key: the
+// player chose DLC matchmaking and the playlist has a map-pack map.
+uint32_t mm_common_packs();
+bool mm_packs_in_key();
 // The NpIds of the other members on our transport (host), in slot order; empty when unknown.
 std::vector<std::string> member_npids();
 // online.cpp -> session.cpp: this player's name is the RPCN online name.

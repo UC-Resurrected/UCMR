@@ -13,6 +13,7 @@
 //
 // Reimplemented from the behaviour description u2mp/docs/spec/frontend.md.
 
+#include <algorithm>
 #include <bit>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +22,7 @@
 #include "frontend3.h"
 #include "frontend6.h"
 #include "online.h"
+#include "ps3_matchmaking.h"
 #include "session_api.h"
 #include "start_rules.h"
 #include "u2mp_internal.h"
@@ -82,19 +84,12 @@ constexpr int32_t kSmClientVote = 21;
 // Clock ticks (300 per second).
 constexpr uint32_t kGatherMin = 900;          // LAN (no strangers can come): 3 s with everyone ready
 constexpr uint32_t kGatherMax = 3000;         // LAN: 10 s
-constexpr uint32_t kVoteTime = 4500;
-constexpr uint32_t kStartCountdown = 3000;
-constexpr int32_t kCreateAt = 600;
+constexpr uint32_t kVoteTime = ps3_mm::kVoteTicks;
+constexpr uint32_t kStartCountdown = ps3_mm::kCountdownTicks;   // the match is created when it reaches 0
 constexpr uint32_t kTipPeriod = 2400;
 constexpr uint32_t kRetryAfterFailure = 900;
-// Online gather (PS3 0x4b0a58 state 16, timing data 0xb40710): the reference is room creation + 8 s and is never
-// restarted; then the wait in whole seconds by the number N of other connected players (index N).
-constexpr uint32_t kGatherReference = 2400;
-constexpr uint8_t kGatherWait[11] = {0, 4, 8, 15, 20, 25, 30, 35, 40, 50, 0};
 constexpr uint32_t kPartyBackWait = 3000;     // a leader waits up to 10 s for its party to come back before searching
 constexpr uint32_t kLeaveDelay = 90;          // a leader in a stranger's room leaves 0.3 s after telling its party
-constexpr int kCriteriaPasses = 3;            // PS3 criteria rows b25ab071 (status text, ping limit)
-constexpr uint64_t kCriteriaStride = 0x14, kCriteriaPing = 0x08;
 
 // Session message types.
 enum : uint8_t {
@@ -154,6 +149,18 @@ const uint8_t *dc_lookup(uint32_t id) {
     using Fn = void *(U2MP_GUEST *)(uint32_t);
     return static_cast<const uint8_t *>(reinterpret_cast<Fn>(image.base + kDcLookup)(id));
 }
+// ---- the PS3 tables ----
+uint32_t random_number() { return uint32_t(std::rand()) << 15 ^ uint32_t(std::rand()); }
+
+// A table of the server's net data (as every PS3 player on it has), else the game's own.
+const uint8_t *ps3_table(uint32_t id) {
+    const uint8_t *t = netpatch_value(id);
+    return t ? t : dc_lookup(id);
+}
+int32_t data_number(uint32_t id, int32_t otherwise) {
+    const uint8_t *v = ps3_table(id);
+    return v ? get_at<int32_t>(uintptr_t(v)) : otherwise;
+}
 void start_matchmaking_page(void *call) {
     using Fn = void(U2MP_GUEST *)(void *, void *, void *);
     reinterpret_cast<Fn>(image.base + kStartMatchmaking)(call, nullptr, nullptr);
@@ -176,15 +183,17 @@ struct Machine {
     int32_t logged_sm = -1;      // NET_SM the last log line showed
     int32_t seen_phase = 0;
     bool online_room = false;    // online: we host a room and gather strangers in it
-    uint32_t gather_ref = 0;     // online: room creation + 8 s (0: not set yet)
+    uint32_t gather_ref = 0;     // online: room creation + 8 s, after a match + 30 s (0: not set yet)
     int gather_seen = -1;        // online: the player count the last "Game starting in" line showed
     uint32_t retry_at = 0;
-    int criteria = 0;            // the search pass (PS3 criteria index 0xf22630)
     uint32_t party_wait = 0;     // leader: since when it waits for its party to come back (0 none)
     uint32_t leave_at = 0;       // leader in a stranger's room: leave then (0 none)
     bool follow_leader_out = false;   // our party's leader left matchmaking: go back to it
 };
 Machine m;
+// Host or search, and the criteria row: kept while we go from room to room, new when the leader starts matchmaking.
+ps3_mm::HostOrSearch host_or_search;
+bool after_match = false;        // the next gathering follows a match in the same room
 bool page_installed = false;
 
 void reset_machine() { m = Machine{}; }
@@ -285,6 +294,30 @@ bool pick_two_games(int16_t &a, int16_t &b) {
     const uint64_t records = get_at<uint64_t>(uintptr_t(table) + 8);
     if (!records || count <= 0) return false;
 
+    // The PS3 way: the playlist's own games by their weights, less for games the room played lately.
+    const ps3_mm::Playlist list = matchmaking::playlist(get<uint32_t>(kNetPlayerData + kPlaylistId));
+    const std::vector<int32_t> recent = online::room_recent_games();
+    const int32_t penalty = data_number(ps3_mm::kRecentPenaltyId, 1), lowest = data_number(ps3_mm::kLowestWeightId, 1);
+    std::vector<int32_t> games, weights;
+    for (const ps3_mm::WeightedGame &g : list.games)
+        for (int32_t i = 0; i < count; ++i) {
+            if (get_at<uint32_t>(uintptr_t(records) + 0x90 * uint64_t(i)) != g.id) continue;
+            if (session::net_game_same_map(i)) {
+                const int32_t shared = net_game_to_ps3(i);
+                const int times = shared < 0 ? 0 : int(std::count(recent.begin(), recent.end(), shared));
+                games.push_back(i);
+                weights.push_back(ps3_mm::game_weight(g.weight, times, penalty, lowest));
+            }
+            break;
+        }
+    if (const int first = ps3_mm::draw(weights, -1, random_number()); first >= 0) {
+        const int second = ps3_mm::draw(weights, first, random_number());
+        a = int16_t(games[size_t(first)]);
+        b = second >= 0 ? int16_t(games[size_t(second)]) : a;
+        return true;
+    }
+
+    // Without the playlist's list: every net game of its game types alike.
     std::vector<int32_t> types;
     const bool any_type = !playlist_game_types(types);
     std::vector<int32_t> pool;
@@ -324,15 +357,9 @@ void start_vote() {
     log("matchmaking: vote between net games %d and %d (%u players)", a, b, unsigned(session::member_count()));
 }
 
-// PS3 0x4afe48 (majority) with n = the players of the room and h = n / 2: a game wins once its count is above h;
-// with both counts h and every vote in (sum n) the winner is random; else none yet (-1).
+// The game the votes decide on (ps3_mm::vote_winner), -1 none yet.
 int majority_winner() {
-    const int32_t n = session::member_count(), h = n / 2;
-    const int32_t c0 = vote_count(0), c1 = vote_count(1);
-    if (c0 > h) return 0;
-    if (c1 > h) return 1;
-    if (c0 + c1 == n && c0 == h && c1 == h) return std::rand() % 2;
-    return -1;
+    return ps3_mm::vote_winner(session::member_count(), vote_count(0), vote_count(1), false, random_number());
 }
 
 // The host takes the early end only while no net game has been chosen yet: the current net-game index is
@@ -349,9 +376,7 @@ bool early_vote_allowed() {
 void end_vote(int winner = -1) {
     const int32_t c0 = vote_count(0), c1 = vote_count(1);
     if (winner >= 0) log("matchmaking: the vote is decided by a majority (%d / %d of %d players)", c0, c1, session::member_count());
-    else if (c0 > c1) winner = 0;
-    else if (c1 > c0) winner = 1;
-    else winner = std::rand() % 2;
+    else winner = ps3_mm::vote_winner(session::member_count(), c0, c1, true, random_number());
     const int16_t game = int16_t(vote_game(winner));
     apply_result(game, kStartCountdown);
     std::vector<uint8_t> body{kMsgResult};
@@ -446,45 +471,32 @@ int matchmaking_min_players() {
     return start::playlist_min_players(types.data(), types.size());
 }
 
-// The criteria rows (PS3 data table b25ab071, one row per search pass: status text, ping limit at +8). The pass
-// count is the table's rows, at most 3 (PS3); 1 when the table is missing.
-const uint8_t *criteria_rows(int32_t &count) {
-    count = 0;
-    const uint8_t *rows = dc_lookup(kTipsTable);
-    if (!rows) return nullptr;
-    count = get_at<int32_t>(uintptr_t(rows));
-    const uint64_t records = get_at<uint64_t>(uintptr_t(rows) + 8);
-    if (count <= 0 || !records) {
-        count = 0;
-        return nullptr;
-    }
-    return reinterpret_cast<const uint8_t *>(uintptr_t(records));
+// The criteria rows, one per search pass; one row without limits when the data has none.
+std::vector<ps3_mm::Criteria> criteria_rows() {
+    std::vector<ps3_mm::Criteria> rows = ps3_mm::read_criteria(ps3_table(ps3_mm::kCriteriaId));
+    if (rows.empty()) rows.push_back({0, false, 0, 100});
+    return rows;
 }
 
-int criteria_passes() {
-    int32_t count = 0;
-    criteria_rows(count);
-    return count <= 0 ? 1 : count < kCriteriaPasses ? int(count) : kCriteriaPasses;
-}
-
-// PS3 state 19: "Searching Game with Criteria %i"; the status line shows that row's text (tip index = the pass).
-void start_search_pass() {
-    const uint32_t playlist = get<uint32_t>(kNetPlayerData + kPlaylistId);
-    const int32_t index = playlist_index(playlist);
-    int32_t count = 0;
-    const uint8_t *rows = criteria_rows(count);
-    online::MmCriteria c;
-    c.pass = m.criteria;
-    c.rank_only = m.criteria == 0;
-    if (rows && m.criteria < count) {
-        const int32_t limit = get_at<int32_t>(uintptr_t(rows) + kCriteriaStride * uint64_t(m.criteria) + kCriteriaPing);
-        c.ping_limit_ms = limit > 0 ? uint32_t(limit) : 0;
-        put<int32_t>(kTipIndex, m.criteria);
+// PS3 state 19: a room of our own or a search with the current criteria row; the status line shows that row's text (tip
+// index = the row).
+void host_or_search_step() {
+    if (online::mm_resume()) return;   // after a match: the same room gathers again
+    const uint32_t id = get<uint32_t>(kNetPlayerData + kPlaylistId);
+    const uint32_t index = uint32_t(std::max(playlist_index(id), 0));
+    const std::vector<ps3_mm::Criteria> rows = criteria_rows();
+    const int party = session::member_count(), most = matchmaking::playlist(id).max_players;
+    if (host_or_search.host(rows.size(), true, party, most, random_number())) {
+        log("matchmaking: hosting (playlist 0x%x, index %u, party of %d of %d)", id, index, party, most);
+        online::mm_create(id, index);
+        return;
     }
+    const int32_t row = host_or_search.row();
+    const uint8_t *texts = dc_lookup(kTipsTable);
+    if (texts && row < get_at<int32_t>(uintptr_t(texts))) put<int32_t>(kTipIndex, row);
     put<uint8_t>(kNetInfo + kInfoCreatedByMe, 0);
-    log("matchmaking: Searching Game with Criteria %d of %d (playlist 0x%x, index %d, %d criteria row(s))", m.criteria,
-        criteria_passes(), playlist, index, int(count));
-    online::mm_begin(playlist, uint32_t(index >= 0 ? index : 0), c);
+    log("matchmaking: Searching Game with Criteria %d of %zu (playlist 0x%x, index %u)", row, rows.size(), id, index);
+    online::mm_begin(id, index, {row, rows[size_t(row)]});
 }
 
 void host_start_matchmaking_step() {
@@ -506,25 +518,20 @@ void host_start_matchmaking_step() {
             if (int32_t(now - m.party_wait) < int32_t(kPartyBackWait)) break;
         }
         m.party_wait = 0;
-        start_search_pass();
+        host_or_search_step();
         break;
     case online::kMmNoRoom:
         // PS3 state 6 found nothing: a random 1..3 s, then the next criteria; after the last one GATHER
         online::mm_reset();
-        if (m.criteria + 1 < criteria_passes()) {
-            ++m.criteria;
-            const uint32_t pause = 300 + uint32_t(std::rand() % 601);
-            m.retry_at = now + pause;
-            log("matchmaking: next criteria %d in %u ms", m.criteria, pause * 10 / 3);
-        } else {
-            online::mm_create();
-        }
+        host_or_search.no_room();
+        m.retry_at = now + ps3_mm::pause_ticks(random_number());
+        log("matchmaking: next criteria %d in %u ms", host_or_search.row(), (m.retry_at - now) * 10 / 3);
         break;
     case online::kMmHosting:
         m.online_room = true;
-        if (!m.gather_ref) m.gather_ref = now + kGatherReference;   // room creation + 8 s, never restarted
+        if (!m.gather_ref) m.gather_ref = now + (after_match ? ps3_mm::kGatherAfterMatch : ps3_mm::kGatherNewRoom);
+        after_match = false;
         m.gather_seen = -1;
-        m.criteria = 0;
         put<uint8_t>(kNetInfo + kInfoCreatedByMe, 1);
         set_net_sm(kSmServerLobby);
         break;
@@ -532,7 +539,6 @@ void host_start_matchmaking_step() {
         break;
     case online::kMmFailed:
         online::mm_reset();
-        m.criteria = 0;
         m.retry_at = now + kRetryAfterFailure;
         break;
     default:
@@ -540,17 +546,16 @@ void host_start_matchmaking_step() {
     }
 }
 
-// Online gather (PS3 0x4b0a58 state 16): wait by the number N of other connected players from the fixed reference,
-// then enough players -> the vote (no team balance kick); too few -> "time out", leave the room, search from criteria 1.
+// Online gather (PS3 0x4b0a58 state 16): wait by the number of connected players, us included, from the fixed
+// reference, then enough players -> the vote (no team balance kick); too few -> "time out", leave the room, search again.
 void host_gather_online() {
     const uint32_t now = clock_now();
-    const int others = session::member_count() - 1;
-    const int n = others < 0 ? 0 : others > 10 ? 10 : others;
-    const uint32_t at = m.gather_ref + 300u * kGatherWait[n];
+    const int n = session::member_count();
+    const uint32_t at = ps3_mm::gather_end(m.gather_ref, n);
     if (n != m.gather_seen) {
         m.gather_seen = n;
         const int32_t left = int32_t(at - now);
-        log("matchmaking: %d other player(s) connected: Game starting in %d seconds", n, left > 0 ? left / 300 : 0);
+        log("matchmaking: %d player(s) connected: Game starting in %d seconds", n, left > 0 ? left / 300 : 0);
     }
     if (int32_t(now - at) < 0) return;
     if (online::mm_pending_members() > 0) return;   // an open reservation: wait for it
@@ -558,7 +563,7 @@ void host_gather_online() {
     // an odd number included (3 players in Team Deathmatch: 2 v 1). PS3's team balance (tunable +0x7f) removed the
     // last player who came alone, which with few players kept friends from playing together, so the host never kicks
     // to balance; a member still obeys message 0x18 from an older host.
-    if (n + 1 >= matchmaking_min_players()) {
+    if (n >= matchmaking_min_players()) {
         start_vote();
         return;
     }
@@ -566,7 +571,6 @@ void host_gather_online() {
     online::mm_research();
     m.online_room = false;
     m.gather_ref = 0;
-    m.criteria = 0;
     m.retry_at = now;
     set_net_sm(kSmStartMatchmaking);
 }
@@ -607,7 +611,7 @@ void host_vote_step() {
         end_vote(early);
     } else if (p == 2 && ticks_left() == 0) {
         end_vote();
-    } else if (p == 3 && int32_t(ticks_left()) <= kCreateAt) {
+    } else if (p == 3 && ticks_left() == 0) {
         m.created = true;
         log("matchmaking: starting net game %d", current_net_game());
         session::create_match();
@@ -637,6 +641,7 @@ void update() {
     if (m.running && m.seen_phase == 3 && ph == 1) {
         log("matchmaking: back from the match, next round");
         reset_machine();
+        after_match = true;
     }
     m.seen_phase = ph;
     if (m.created) return;
@@ -793,11 +798,26 @@ namespace matchmaking {
 
 bool installed() { return page_installed; }
 
+ps3_mm::Playlist playlist(uint32_t id) {
+    const int32_t index = playlist_index(id);
+    const std::vector<ps3_mm::Playlist> lists = ps3_mm::read_playlists(ps3_table(ps3_mm::kPlaylistsId));
+    if (index >= 0 && size_t(index) < lists.size()) return lists[size_t(index)];
+    ps3_mm::Playlist p;
+    p.id = id;
+    p.max_players = playlist_max_players(id) > 0 ? playlist_max_players(id) : 10;
+    std::vector<int32_t> types;
+    p.tiered = playlist_game_types(types) && start::playlist_min_players(types.data(), types.size()) == 1;   // co-op only
+    p.skill_index = 0;
+    return p;
+}
+
 void leader_start() {
     if (!session::is_host()) return;
     log("matchmaking: the leader starts matchmaking (%d players)", session::member_count());
     session::send_message(-1, {kMsgStart});
     reset_machine();
+    host_or_search = {};
+    after_match = false;
     start_matchmaking_page(nullptr);
 }
 
@@ -831,7 +851,7 @@ void on_migrated(bool host) {
 }
 
 void on_host_left(bool host) {
-    log("matchmaking: left the room (35 -> 19): %s", host ? "searching again from the first criteria" : "waiting for our leader");
+    log("matchmaking: left the room (35 -> 19): %s", host ? "searching again" : "waiting for our leader");
     reset_machine();
     clear_vote();
     set_phase(1);
