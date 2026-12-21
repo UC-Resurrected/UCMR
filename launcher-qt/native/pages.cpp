@@ -2806,16 +2806,16 @@ void pkg_status(const std::string &p, const std::string &key, const Value &m, st
     if (!status.empty()) rows.push_back(label(p + "line:" + key + "_status", status, DIM, CARD, 9));
 }
 
-// The PS3 package maker of one game: MAKE, then a fold-out with the folder the package goes to. What it is made from
-// (the EBOOT and the installed update) comes from the multiplayer import; without an import MAKE asks for it
-// (core.cpp ps3pkg_make). The PS3 player's RPCN account, RPCN server and community DNS are set in the game itself (its
-// R2 RPCN menu), not here.
+// The PS3 package maker of one game: MAKE, then a fold-out with the folder the package goes to. It is made from the
+// player's own PS3 copy, the one the multiplayer import uses; with none known MAKE asks for the copy, and the launcher
+// gets the rest by itself, as the import does (core.cpp ps3pkg_make). The PS3 player's RPCN account, RPCN server and
+// community DNS are set in the game itself (its R2 RPCN menu), not here.
 void ps3pkg_rows(const State &state, const std::string &p, const std::string &game, std::vector<Value> &rows) {
     const std::string title = game == "u2" ? "Uncharted 2" : "Uncharted 3";
     rows.push_back(row(p + "row:crossplay_ps3", "PS3 package maker",
                        "Makes an update package of " + title + " for a PS3 (or RPCS3) that plays online through RPCN, so "
-                       "PS3 players can play with you. It is made from your own PS3 game: the files your multiplayer "
-                       "import uses, or the ones MAKE asks for.",
+                       "PS3 players can play with you. It is made from your own PS3 copy: the one your multiplayer import "
+                       "uses, or the one MAKE asks for. The launcher gets the rest by itself.",
                        button(p + "crossplay:ps3_" + game, "MAKE", "primary")));
     const Value &m = pkg_of(state, "ps3_" + game);
     const std::string key = "ps3pkg:" + game + ":out", chosen = config_set(state, "ps3pkg_" + game + "_out");

@@ -114,8 +114,11 @@ PC players are not. So the package carries **our own RPCN client inside the game
    The maker's log is the launcher's own `ps3pkg-<game>.log` (in its user folder), not a file in the chosen folder.
 8. **Launcher** (UCMR `launcher-qt/native` core.cpp / pages.cpp; UCMR builds the maker from this repository with `tools/console_makers.sh`): the MULTIPLAYER page's Crossplay card gets two PS3 rows,
    "PS3 package maker - Uncharted 2" and "... - Uncharted 3", next to the PS4 row; same password gate as the PS4 row;
-   a fold-out with the output folder only (no RPCN fields: see 5). The decrypted EBOOT and the installed update folder
-   are the multiplayer import's own; a player who has not imported is asked for them by MAKE.
+   a fold-out with the output folder only (no RPCN fields: see 5). The package is made from the player's own PS3 copy,
+   the one the multiplayer import uses: its installed update (newest version, never another title's) and that
+   update's decrypted EBOOT. With no copy known, MAKE asks for it as the import's setup takes it (a folder, or a package
+   with its RAP licence) and stores it there. The rest is the import's own preparation: the title's newest update is
+   downloaded from Sony when no install of it is there, and its EBOOT is decrypted with the keys from RPCS3's key files.
 
 ## Files
 
