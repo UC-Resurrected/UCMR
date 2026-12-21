@@ -22,6 +22,8 @@
 // import has (u32 pack bits); the helper's content gates (cg) read both.
 // 14 the search rows of the PS3 matchmaking (per row 5 u32: location tolerance, same region, maximum ping, status text
 // id, level width), from the player's net18.bin; the helper's matchmaking searches with them.
+// 15 the matchmaking words of the player's net18.bin (2 u32: the net version, the preferred packs): part of the game type
+// word by which the server matches rooms and searches.
 // (Kind 2, the content pack numbers, is not written here.) A source that is missing or not as expected leaves its record
 // out; the step then exits 3, so the recipe runs it again at the next import.
 #include "importer.hpp"
@@ -39,9 +41,9 @@ namespace {
 
 enum : uint32_t {
     TAUNTS = 1, CIVILIANS = 3, MULTI_ALL = 4, E01_PS3 = 5, STAT_CLASSES = 6, FLAG2 = 7, ROOM_COOKIES = 8, NET_GAMES = 9, LEVEL_PACKS = 10,
-    MAP_PACKS = 13, SEARCH_ROWS = 14
+    MAP_PACKS = 13, SEARCH_ROWS = 14, MATCH_WORDS = 15
 };
-const size_t RECORDS = 11;   // the kinds this step writes
+const size_t RECORDS = 12;   // the kinds this step writes
 
 struct Record {
     explicit Record(uint32_t k) : kind(k) {}
@@ -354,6 +356,29 @@ std::optional<Record> search_rows(const std::string &data2) {
     return r;
 }
 
+// ------------------------------------------------------------------------------------------------ matchmaking words (15)
+// Two numbers of the player's net18.bin (each behind its symbol) that a PS3 puts into the game type word of its searches
+// and rooms: the net version (0x6f1c3f87, the low part of the net key) and the preferred packs (0xd47ba504, the pack bits
+// that switch the word's content flag on). The server matches by that word, so the helper builds it from the same data.
+const uint32_t NET_VERSION_SID = 0x6f1c3f87u, PREFERRED_PACKS_SID = 0xd47ba504u;
+
+std::optional<Record> match_words(const std::string &data2) {
+    if (data2.empty()) return std::nullopt;
+    const fs::path n18 = P(data2) / "net18.bin";
+    std::error_code ec;
+    if (!fs::is_regular_file(n18, ec)) return std::nullopt;
+    const u3::Dc dc(read_bytes(n18), "net18.bin");
+    if (!dc.be) return std::nullopt;
+    const auto version = dc.bysid.find(NET_VERSION_SID), packs = dc.bysid.find(PREFERRED_PACKS_SID);
+    if (version == dc.bysid.end() || packs == dc.bysid.end()) return std::nullopt;
+    Record r{MATCH_WORDS};
+    add_u32(r, dc.u32(version->second.second));
+    add_u32(r, dc.u32(packs->second.second));
+    log(fmt("ps3-values: matchmaking words: net version 0x%x, preferred packs 0x%x", dc.u32(version->second.second),
+            dc.u32(packs->second.second)));
+    return r;
+}
+
 // ------------------------------------------------------------------------------------------------ map packs (13)
 // The map packs this import has, as the helper's pack bits (bit n-1 = map pack n; bit 4 = the content only the Game of
 // the Year disc's goty-dlc.psarc has; bits 5..7 are not archives and stay set): from the recipe's PS3_DLCMAPS (the DLC
@@ -431,6 +456,7 @@ int ps3values_main(const std::vector<std::string> &v) {
     guarded("net game table (DATA2 net18.bin and the import's net.bin)", [&] { return net_game_table(data2, pc_net); });
     guarded("level packs (DATA2 net18.bin)", [&] { return level_packs(data2); });
     guarded("search rows (DATA2 net18.bin)", [&] { return search_rows(data2); });
+    guarded("matchmaking words (DATA2 net18.bin)", [&] { return match_words(data2); });
     guarded("map packs (the recipe's DLC folders)", [] { return map_packs(); });
     const size_t before = recs.size();
     try {
