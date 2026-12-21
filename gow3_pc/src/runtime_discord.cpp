@@ -40,10 +40,11 @@ namespace discord_presence {
 namespace {
 
 // The Discord applications (discord.com/developers/applications), one per game: the application's name is the title
-// the card shows. An empty id: no card for that game.
-constexpr const char *kAppU1 = "";   // Uncharted: Drake's Fortune Remastered
-constexpr const char *kAppU2 = "";   // Uncharted 2: Among Thieves Remastered
-constexpr const char *kAppU3 = "";   // Uncharted 3: Drake's Deception Remastered
+// the card shows. The card also names the game itself (the activity's name), in the words of the launcher's game
+// window title.
+constexpr const char *kAppU1 = "1584604615788462303";   // Uncharted: Drake's Fortune Remastered
+constexpr const char *kAppU2 = "1584604747384627422";   // Uncharted 2: Among Thieves Remastered
+constexpr const char *kAppU3 = "1584604826468221021";   // Uncharted 3: Drake's Deception Remastered
 
 constexpr const char *kLogo = "https://raw.githubusercontent.com/UC-Resurrected/UCMR/main/launcher-qt/assets/icon.png";
 constexpr const char *kDiscordServer = "https://discord.com/invite/T545xWcpSw";
@@ -236,10 +237,16 @@ bool answer(Socket &s, std::string &json, int wait_ms) {
 
 // ---- the card
 
-const char *app_id() {
+struct Game {
+    const char *app, *title;
+};
+Game game() {
     const char *g = std::getenv("UNCHARTED_GAME");
-    const std::string game = g ? g : "";
-    return game == "u1" ? kAppU1 : game == "u2" ? kAppU2 : game == "u3" ? kAppU3 : "";
+    const std::string key = g ? g : "";
+    if (key == "u1") return {kAppU1, "Uncharted: Drake's Fortune Remastered"};
+    if (key == "u2") return {kAppU2, "Uncharted 2: Among Thieves Remastered"};
+    if (key == "u3") return {kAppU3, "Uncharted 3: Drake's Deception Remastered"};
+    return {"", ""};
 }
 
 const char *place_text(Place p) {
@@ -264,7 +271,7 @@ long long process_id() {
 
 std::string activity(Place p, long long started, unsigned nonce) {
     const bool mp = p != Place::Campaign;
-    std::string a = "{\"type\":0,\"details\":\"";
+    std::string a = std::string("{\"type\":0,\"name\":\"") + game().title + "\",\"details\":\"";
     a += mp ? "Multiplayer" : "Singleplayer";
     a += "\"";
     if (mp) a += std::string(",\"state\":\"") + place_text(p) + "\"";
@@ -342,7 +349,7 @@ void run(const std::string app) {
 
 void start() {
     if (g_started.exchange(true)) return;
-    const std::string app = app_id();
+    const std::string app = game().app;
     if (app.empty()) return;   // no Discord application for this game
     std::thread(run, app).detach();
 }
