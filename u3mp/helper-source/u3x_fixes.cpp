@@ -54906,7 +54906,7 @@ extern "C" uint32_t u3x_cg_content_flag(uintptr_t base);   // v7.268 cg block (S
 namespace mm254 {
 constexpr uint32_t TPS = 300;   // game clock ticks per second
 constexpr uint32_t HOST_WAIT = 8 * TPS, COUNTDOWN = 15, MAP_VOTE = 10, LATE_WAIT = 25, FAIL_KEEP = 30 * TPS;
-constexpr uint32_t FAILS = 8, ROOMS = 20, RESV = 12, ID = 0x24, ROWS = 16;
+constexpr uint32_t FAILS = 8, ROOMS = 20, RESV = 12, ID = 0x24, ROWS = 64;
 // 5.1: the owner's wait (seconds) by index 10 - (maximum - count); index 1 when alone
 MM_RO const uint8_t wait_table[11] = {0, 4, 8, 15, 20, 25, 30, 35, 40, 50, 0};
 

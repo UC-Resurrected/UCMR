@@ -334,7 +334,7 @@ std::optional<Record> level_packs(const std::string &data2) {
 // 0xb25ab071: {u32 count, pointer to the rows}; rows of 5 u32: location tolerance, same region, maximum ping, status
 // text id, level width) before it hosts a room. The PS4 net.bin has its own, shorter table; the helper searches with
 // this one, so a PC player walks the same rows as a PS3 (RPCS3) player. Record: count = the rows, then the 5 u32 of each.
-const uint32_t SEARCH_ROWS_SID = 0xb25ab071u, ROW_WORDS = 5;
+const uint32_t SEARCH_ROWS_SID = 0xb25ab071u, ROW_WORDS = 5, MAX_SEARCH_ROWS = 64;   // the helper's mm254::ROWS
 
 std::optional<Record> search_rows(const std::string &data2) {
     if (data2.empty()) return std::nullopt;
@@ -346,7 +346,7 @@ std::optional<Record> search_rows(const std::string &data2) {
     const auto it = dc.bysid.find(SEARCH_ROWS_SID);
     if (it == dc.bysid.end()) return std::nullopt;
     const uint64_t t = it->second.second, n = dc.u32(t), rows = dc.ptr(t + uint64_t(dc.ps));
-    if (!n || n > 16 || rows + n * ROW_WORDS * 4 > dc.d.size()) return std::nullopt;
+    if (!n || n > MAX_SEARCH_ROWS || rows + n * ROW_WORDS * 4 > dc.d.size()) return std::nullopt;
     Record r{SEARCH_ROWS};
     for (uint64_t i = 0; i < n * ROW_WORDS; i++) add_u32(r, dc.u32(rows + i * 4));
     r.count = uint32_t(n);
