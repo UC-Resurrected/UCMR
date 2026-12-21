@@ -121,13 +121,15 @@ reasons.
 The Uncharted 3 helper's source is `u3mp/helper-source/` (see CONTRIBUTING.md, section 7).
 
 In short: the contributor syncs their fork, edits only `u3mp/helper-source/`, and opens a pull request; the
-maintainer merges it, builds and ships the next helper version (on GitHub: the `Helper` workflow, run by hand on
-main, see `u3mp/helper-source/README.md`). Nobody else changes a version number or builds. Each
+maintainer merges it, and the merge builds the next helper version on GitHub by itself (the `Helper` workflow, see
+`u3mp/helper-source/README.md` and the section "A fix that needs a new helper" below). Nobody changes a version
+number or builds by hand. Each
 person writes only in their own marked spots and ports only the rows assigned to them, so changes never collide.
 When you work for a contributor:
 
 - **Never make a helper version.** No new or renamed `u3mp/patcher/build/v*` folder, no `build.json` change, no
-  version number. Only the maintainer ships helper versions, once per batch, after merging the helper PRs.
+  version number. Helper versions are made only on main, by the `Helper` workflow after the helper PRs are merged
+  (one version per batch).
 - **Never edit or commit the generated block** at the end of `u3_lan_profiles.cpp` (from the line
   `u3x (C++): generated from u3x_fixes.cpp` to the end; it is not published, the file ends with a note there) or any
   built file.

@@ -31,7 +31,7 @@ Always on, every session (see AGENTS.md, "Agent tools: context-mode and caveman 
   code, comments, commits, PRs and docs stay normal prose.
 
 Helper source (`u3mp/helper-source/`), in short: a contributor syncs their fork, edits only that folder, and opens a
-pull request; the maintainer merges it, then builds and ships the next helper version. So: never make or rename a helper
+pull request; the maintainer merges it, and the merge builds the next helper version on GitHub by itself. So: never make or rename a helper
 version, never touch the generated block at the end of `u3_lan_profiles.cpp`, write only between the contributor markers,
 and port only the rows assigned to you (see AGENTS.md, "Helper source: several people at once", and CONTRIBUTING.md,
 section 7).
