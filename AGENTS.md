@@ -138,19 +138,20 @@ When you work for a contributor:
 - **Port only the rows assigned to your contributor.** The old-versus-new tests (`tests/`) are retired; the group
   tests are maintainer-only.
 
-## A fix that needs a new helper: build it right away (maintainer)
+## A fix that needs a new helper: built right away (maintainer)
 
-- **A change needs a new helper** when it changes `u3mp/helper-source/` (`u3x_fixes.cpp`, `u3_lan_profiles.cpp` and
-  its `.inc` files) or anything else the `Helper` workflow builds into the helper. Changes to the runtime, the
-  launcher, the import steps or the importer's image patches do not.
-- **The maintainer's agent starts the build itself, without being asked.** As soon as the pull requests that change
-  the helper source are merged, it runs the `Helper` workflow on main (by hand or through the API; see
-  `u3mp/helper-source/README.md`), then opens the pull request for the branch the workflow pushes (`helper-v<new>`)
-  and merges it when all checks are green. In a batch of fixes, build once, after the last helper pull request is
-  merged.
-- **A release never ships helper-source changes without their helper.** Before tagging, `git log <commit of the
-  latest helper build>..main -- u3mp/helper-source` must be empty.
-- **No helper-source change since the last helper build: no build.** The result would be the same helper.
+- **A change needs a new helper** when it changes the helper's source: `u3mp/helper-source/` without its notes
+  (`*.md`), `spec/` and the test and scan tools (`tools/check_helper_built.sh` has the list). Changes to the runtime,
+  the launcher, the import steps or the importer's image patches do not.
+- **The build starts by itself.** Every merge to main that changes the helper's source runs the `Helper` workflow,
+  which pushes `helper-v<new>`; with the repository secret `HELPER_BOT_TOKEN` the same run opens its pull request and
+  merges it once the builds on it pass. Runs on main go one at a time, so a batch ends in one helper version.
+- **The maintainer's agent checks that it happened, without being asked.** After merging a helper change it follows
+  the `Helper` run on main; without `HELPER_BOT_TOKEN`, or when the run left its pull request open (a build failed),
+  it opens or fixes and merges the `helper-v<new>` pull request itself. When the owner asks for a new helper, it runs
+  the workflow by hand on main (also when the source is unchanged).
+- **A release never ships helper-source changes without their helper.** `tools/check_helper_built.sh` stops
+  `tools/release.sh` and the release build until the latest helper version holds them.
 - **A change that needs a new image hook or stub** (a new flag in `u3_helper_build`'s `version_options`) cannot be
   relinked on GitHub; the maintainer builds that one with the game (README, "Built on GitHub").
 - Contributors still never make a helper version (section above).
