@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -52,8 +53,14 @@ constexpr const char *kDownload = "https://github.com/UC-Resurrected/UCMR/releas
 
 enum : uint32_t { kHandshake = 0, kFrame = 1, kClose = 2, kPing = 3, kPong = 4 };
 
-std::atomic<int> g_place{int(Place::Campaign)};
-std::atomic<Place (*)()> g_sampler{nullptr};
+struct Status {
+    Place place = Place::Campaign;
+    std::string game_type, map;   // in a match, "" unknown
+};
+std::mutex g_lock;          // g_status, g_chapter
+Status g_status;
+std::string g_chapter;      // the campaign chapter of the last campaign save written or opened, "" none yet
+std::atomic<void (*)()> g_sampler{nullptr};
 std::atomic<bool> g_started{false};
 
 void note(const char *text) {
@@ -249,16 +256,50 @@ Game game() {
     return {"", ""};
 }
 
-const char *place_text(Place p) {
-    switch (p) {
-    case Place::Lobby: return "In the lobby";
-    case Place::Matchmaking: return "Matchmaking";
-    case Place::Custom: return "Custom game lobby";
-    case Place::MatchmakingMatch: return "Matchmaking: in a match";
-    case Place::CustomMatch: return "Custom game: in a match";
-    case Place::Campaign: break;
+// What the card says: Discord's two lines under the title ("details" and "state").
+struct Lines {
+    std::string details, state;
+    bool operator!=(const Lines &o) const { return details != o.details || state != o.state; }
+};
+
+Lines lines_now() {
+    std::lock_guard<std::mutex> l(g_lock);
+    const Status &s = g_status;
+    if (s.place == Place::Campaign) return {"Singleplayer", g_chapter};
+    const bool custom = s.place == Place::Custom || s.place == Place::CustomMatch;
+    switch (s.place) {
+    case Place::Lobby: return {"Multiplayer", "In the lobby"};
+    case Place::Matchmaking: return {"Multiplayer", "Matchmaking"};
+    case Place::Custom: return {"Multiplayer", "Custom game lobby"};
+    default: break;
     }
-    return "";
+    // in a match: "Multiplayer: <game type>", "<map> (Matchmaking)"; what is unknown is left out
+    const std::string kind = custom ? "Custom game" : "Matchmaking";
+    return {s.game_type.empty() ? "Multiplayer" : "Multiplayer: " + s.game_type,
+            s.map.empty() ? kind + ": in a match" : s.map + " (" + kind + ")"};
+}
+
+// a JSON string of the text: quotes, backslashes and control characters escaped, a byte that is not part of valid
+// UTF-8 replaced by '?', cut to Discord's 128 characters
+std::string json_text(const std::string &t) {
+    std::string out = "\"";
+    size_t chars = 0;
+    for (size_t i = 0; i < t.size() && chars < 128; ++chars) {
+        const unsigned char c = (unsigned char)t[i];
+        const size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        bool ok = n && i + n <= t.size();
+        for (size_t k = 1; ok && k < n; ++k) ok = ((unsigned char)t[i + k] >> 6) == 2;
+        if (!ok) {
+            out += '?';
+            ++i;
+            continue;
+        }
+        if (c == '"' || c == '\\') out += '\\', out += char(c);
+        else if (c < 0x20) out += ' ';
+        else out.append(t, i, n);
+        i += n;
+    }
+    return out + "\"";
 }
 
 long long process_id() {
@@ -269,12 +310,9 @@ long long process_id() {
 #endif
 }
 
-std::string activity(Place p, long long started, unsigned nonce) {
-    const bool mp = p != Place::Campaign;
-    std::string a = std::string("{\"type\":0,\"name\":\"") + game().title + "\",\"details\":\"";
-    a += mp ? "Multiplayer" : "Singleplayer";
-    a += "\"";
-    if (mp) a += std::string(",\"state\":\"") + place_text(p) + "\"";
+std::string activity(const Lines &lines, long long started, unsigned nonce) {
+    std::string a = "{\"type\":0,\"name\":" + json_text(game().title) + ",\"details\":" + json_text(lines.details);
+    if (lines.state.size() >= 2) a += ",\"state\":" + json_text(lines.state);   // Discord takes 2 characters or more
     a += ",\"timestamps\":{\"start\":" + std::to_string(started) + "}";
     a += std::string(",\"assets\":{\"large_image\":\"") + kLogo + "\",\"large_text\":\"UCMR\"}";
     a += std::string(",\"buttons\":[{\"label\":\"Join Discord Server\",\"url\":\"") + kDiscordServer +
@@ -287,13 +325,13 @@ void run(const std::string app) {
     using clock = std::chrono::steady_clock;
     const long long started = (long long)std::time(nullptr);
     Socket s;
-    int shown = -1;
+    Lines shown;
+    bool sent = false;
     unsigned nonce = 0;
     bool told_missing = false;
     clock::time_point next_try = clock::now();
     for (;; std::this_thread::sleep_for(std::chrono::seconds(2))) {
-        if (Place (*sampler)() = g_sampler.load()) g_place.store(int(sampler()));
-        const int place = g_place.load();
+        const Lines now = lines_now();
         std::string json;
         if (s.is_open() && s.closed()) {
             note("the connection ended");
@@ -315,22 +353,22 @@ void run(const std::string app) {
             }
             note("connected");
             told_missing = false;
-            shown = -1;
+            sent = false;
         }
-        if (place != shown) {
-            if (!send_frame(s, kFrame, activity(Place(place), started, ++nonce)) || !answer(s, json, 5000)) {
+        if (!sent || now != shown) {
+            if (!send_frame(s, kFrame, activity(now, started, ++nonce)) || !answer(s, json, 5000)) {
                 note("the connection ended");
                 s.close();
                 continue;
             }
-            if (json.find("\"evt\":\"ERROR\"") != std::string::npos) {
+            if (json.find("\"evt\":\"ERROR\"") != std::string::npos)
                 std::printf("Discord: the card was refused: %.300s\n", json.c_str());
-            } else {
-                std::printf("Discord: Playing card: %s%s%s\n", place == int(Place::Campaign) ? "Singleplayer" : "Multiplayer",
-                            place == int(Place::Campaign) ? "" : ", ", place_text(Place(place)));
-            }
+            else
+                std::printf("Discord: Playing card: %s%s%s\n", now.details.c_str(), now.state.empty() ? "" : ", ",
+                            now.state.c_str());
             std::fflush(stdout);
-            shown = place;
+            shown = now;
+            sent = true;
         }
         // what Discord sends on its own (pings); a closed socket is found here as well
         uint32_t op = 0;
@@ -354,8 +392,32 @@ void start() {
     std::thread(run, app).detach();
 }
 
-void set(Place place) { g_place.store(int(place)); }
+void set(Place place, const std::string &game_type, const std::string &map) {
+    std::lock_guard<std::mutex> l(g_lock);
+    g_status.place = place;
+    g_status.game_type = game_type;
+    g_status.map = map;
+}
 
-void set_sampler(Place (*sampler)()) { g_sampler.store(sampler); }
+void set_chapter_from_save(const char *subtitle) {
+    // "<progress> - <chapter>": a campaign save; a profile save's subtitle has no " - "
+    const std::string t = subtitle ? subtitle : "";
+    const size_t dash = t.rfind(" - ");
+    if (dash == std::string::npos || dash + 3 >= t.size()) return;
+    std::lock_guard<std::mutex> l(g_lock);
+    g_chapter = t.substr(dash + 3);
+}
+
+void set_sampler(void (*sampler)()) { g_sampler.store(sampler); }
+
+void game_tick() {
+    void (*sampler)() = g_sampler.load();
+    if (!sampler || !g_started.load()) return;
+    static std::chrono::steady_clock::time_point next;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next) return;
+    next = now + std::chrono::seconds(1);
+    sampler();
+}
 
 }  // namespace discord_presence
