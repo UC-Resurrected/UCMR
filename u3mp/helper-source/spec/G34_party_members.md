@@ -500,7 +500,16 @@ the function, and everything written before it stays.
     - otherwise no target.
 12. When there is a target and it is not the focused control: the u32 at state +708 = 1; F (page, target) is
     called; the u32 at state +708 = 0; "focused" becomes the target, and then, when after the call some control of
-    the list has its focus byte set, the last such control in list order.
+    the list has its focus byte set, the last such control in list order. When the case was **into the box** or **out
+    of the box** (the player pressed a direction) and "focused" is now another control than before: the menu sound 3
+    is played (game function 0x651fa0, one int argument). The other cases are corrections without a press and play
+    nothing. Why: the game plays this sound in its own page navigation when the focused control after a direction
+    differs from the one before (PS4 0x6257a2, in the page input 0x6253f0), as PS3 does for every move into and out of
+    its party box; the keeper moves the focus outside that code, so its moves were silent. The sound function ignores
+    the same sound within 15 ticks of the game clock, so a move the game sounds as well is heard once. Moving between
+    the rows of the box needs nothing: the box is a type 7 control (menu data), whose list input (PS4 0x5de2d0) plays
+    the game's own row sound (0x5de7a0: sound 1 for a vertical list) when Up or Down has changed the selected row
+    (operations 5 and 10, 4.8); with one row nothing changes and nothing is played.
 13. L's last = focused. When focused is not null and neither BOX nor PROFILE: L's previous = focused.
 
 ### 5.5 `u3x_i01_user_party()`
