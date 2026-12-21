@@ -4104,6 +4104,7 @@ std::vector<std::string> member_npids() {
 std::vector<std::string> party_npids() { return session_npids(true); }
 
 int room_players() {
+    if (!active) return 0;
     int n = 0;
     for (const Member &m : members) n += m.used && (m.ps3_npid.empty() || online::in_match_room(m.ps3_npid));
     return n;

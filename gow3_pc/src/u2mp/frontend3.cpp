@@ -847,7 +847,8 @@ void leader_start() {
 }
 
 void on_peer_joined(uint8_t slot) {
-    if (!m.running && session::is_host() && online::active()) session::send_message(slot, {kMsgNoMatchmaking});
+    if (!m.running && session::is_host() && online::active() && top_page() != kMatchmakingPage)
+        session::send_message(slot, {kMsgNoMatchmaking});
     if (!m.running || !session::is_host() || top_page() != kMatchmakingPage) return;
     // Bring the newcomer to where the room is: the page, then the vote or its result.
     session::send_message(slot, {kMsgStart});

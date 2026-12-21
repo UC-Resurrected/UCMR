@@ -320,7 +320,7 @@ Code:
 | code | PC action |
 |---|---|
 | 0x100 reserve | host: the slot manager reserves the NpIds for its room (`reserve_party`), answers 0x101 {granted, room} |
-| 0x102 follow | member of a PS3-led party, from the leader only, while no match runs (NET_SM up to 21) and no follow of ours runs (else ignored, logged): answers 0x10d {link to the room owner up}; on 1 sets up the match session as `on_follow` does, JOINING, NET_SM 12 |
+| 0x102 follow | member of a PS3-led party, from the leader only, while no match runs (NET_SM up to 18) and no follow of ours runs (else ignored, logged): answers 0x10d {link to the room owner up}; on 1 sets up the match session as `on_follow` does, JOINING, NET_SM 12 |
 | 0x10e party in | that member: {1} JoinRoom into the room of the 0x102, then mailbox 0x10e {1} for JOINING; {0} back (as `online_party_in(false)`) |
 | 0x10d link result | leader: its tally (F23); one 0 takes the party back (`abort_custom_lobby`) |
 | 0x103 / 0x117 | member, room equal to ours: posted again with netInfo +0x60 (0x117 also sets "leave with the leader") |
@@ -478,7 +478,6 @@ Refusals and give-ups:
 
 - Not carried:
   - The party merge after a match (0x118..0x11a). Matchmaking with a PS3 is in section 14.
-  - Party merge (0x118..0x11a).
   - Joining a PS3-hosted game from the list, an invite or a friend: refused, with its own log line.
 - 0x105 (10.8): PS3 tracker +0x235 is PS4 tracker +0x26d. A PS3 client's 0x105 sets it as the game's results page
   would. Owner decision: our host keeps its 10 s safety timer (`session.cpp results_hold`, then every other player is

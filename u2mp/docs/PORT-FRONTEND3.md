@@ -88,6 +88,7 @@ from `session::kFrontendMessages` = 0x10, forwarded by session.cpp). PS3 players
 | kMmResult 0x14 | 0x109 | host -> members | s16 game, u32 ticks left |
 | kMmLeave 0x15 | 0x103 / leave room | any | matchmaking ends for the party |
 | kLeaderBack 0x16 | 0x115 | leader -> members | the leader cancelled |
+| kMsgNoMatchmaking 0x1a | 0x108 | leader -> a member that comes back | the leader is not in matchmaking any more |
 
 Host (party leader): Start Match (mode 1) -> `matchmaking::leader_start` (session.cpp `start_match`
 calls it when the port is installed) -> kMmStart + `5eba40` -> NET_SM 19 -> 16 (gather: phase 1,

@@ -116,7 +116,7 @@ constexpr size_t kBlobSize = 48;                     // member bin 0x59 (PS3 0x4
 // kJoinTimeout: how long the link to a room owner may take to come up (not a room request; those: time_limit).
 constexpr double kJoinTimeout = 20.0, kSwitchDelay = 0.3, kRttLogPeriod = 10.0;
 // online message ops (session message type session::kOnlineMessage)
-enum : uint8_t { kOpFollowRoom = 1,     // leader -> party: {u64 room id}: I joined that room, come along
+enum : uint8_t { kOpFollowRoom = 1,     // leader -> party: {u64 room id, u8 kind, u8 hosted by a PS3}: come along
                  kOpPromote = 2,        // leader -> party: {u64 room id, npid}: that player leads now (PS3 GrantRoomOwner)
                  kOpPartyIn = 3,        // leader -> party: {u8 ok}: the whole party is in the custom game room (PS3 0x10e)
                  kOpJoinResult = 4,     // member -> leader: {u8 ok}: joining the custom game room (PS3 0x10d)
@@ -396,6 +396,7 @@ uint64_t ps3_roster_sig = 0;    // the member set last given to session::ps3_par
 // from the room. Its host's NpId while we are in it ("" otherwise).
 std::string ps3_match_owner;
 uint64_t ps3_match_room = 0;
+uint64_t led_to_ps3_room = 0;   // our PC party leader said: the room it moved to is hosted by a PS3
 bool fresh_party_join = false;  // the party room just joined was our own choice (invite, friend, join list)
 
 // identity, friends, invites, presence (ABI 2)
@@ -1138,7 +1139,7 @@ void go_to_owner(const Room &r, uint32_t kind, bool lead_party, double admit) {
     if (lead_party) {
         // PS3: the leader's party followed through member data +0 / mailbox; here a session message,
         // then this PC switches once it went out.
-        std::vector<uint8_t> b{session::kOnlineMessage, kOpFollowRoom, 0, 0, 0, 0, 0, 0, 0, 0, uint8_t(kind)};
+        std::vector<uint8_t> b{session::kOnlineMessage, kOpFollowRoom, 0, 0, 0, 0, 0, 0, 0, 0, uint8_t(kind), uint8_t(ps3)};
         std::memcpy(b.data() + 2, &r.id, 8);
         session::send_message(-1, b);
         if (!ps3) led_party = session::party_npids();   // asked for at the owner's slot manager (session.cpp 0x100)
@@ -1217,6 +1218,7 @@ void join_succeeded(const Pending &p, const U2oRoom &src) {
         }
         return;
     }
+    if (p.kind == Req::JoinLeader && led_to_ps3_room == r.id && r.id) note_room_maker(owner->npid, true);
     go_to_owner(r, kind, p.lead_party, list_join ? kListAdmit : p.kind == Req::JoinLeader && kind == kKindMatchmaking ? kMmAdmit : kJoinTimeout);
     if (kind == kKindParty && p.kind == Req::JoinList && top_page_id() == kPageJoin) {
         // A party: back to PAGE_MULTIPLAYER (PS3 party join 0x4c4704 ended in NET_SM 18).
@@ -3224,6 +3226,7 @@ void on_message(uint8_t from, const uint8_t *data, size_t size) {
         uint64_t room = 0;
         std::memcpy(&room, data + 1, 8);
         following_leader = true;
+        led_to_ps3_room = size >= 11 && data[10] ? room : 0;   // a build before this says nothing
         const auto blob = member_blob();
         const uint64_t id = api.join_room(room, blob.data(), uint32_t(blob.size()), 0);
         log("online: the party leader moved to room %llx: following (request %llu)", (unsigned long long)room,
@@ -3972,6 +3975,7 @@ void mm_slot_answer(const std::string &npid, bool granted, uint64_t room) {
     }
     log("online: matchmaking: 0x101 from %s: %s (room %llx)", npid.c_str(), granted ? "slots reserved" : "refused",
         (unsigned long long)room);
+    if (room != mm_ask.room) return;   // the answer to an earlier request
     if (!granted) mm_room_failed("the owner has no slots for our party (0x101)");
     else mm_ask_join();
 }
