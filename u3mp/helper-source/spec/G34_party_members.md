@@ -523,11 +523,18 @@ service with the configured value.
 What PS3 1.19 does: the Network Profile page (0xe0c0028b, opened from the lobby's Profile row) has a tab bar
 (Customization, Records) on the left and the party box on the right. The tab bar's data source (1.19 enum 0xc8,
 f_34cd58; PS4 enum 0xc3, 0x76bbf0, same rule) reads the menu's direction each refresh: Right moves the selected tab
-one step and does nothing on the last tab; Left steps back only while the focus is in the tab bar's column (with
-the focus elsewhere it keeps or sets the last tab). A Right that no control used goes to the page's own column
-navigation (PS4 0x623730), which moves the focus to the nearest control of another column that can take the focus.
-PS3's party box (1.19 data source f_35350c) always answers "can take the focus" (operation 21) with yes, so on the
-last tab Right lands in the party box, where X on a row opens the member's quick actions (5.1).
+one step and does nothing on the last tab (it then also leaves its "column" word unchanged). Left steps back one
+tab only when the focused control's column is the one the tab bar saw at its previous refresh (the word written at
+the end of each refresh, PS4 image 0x1b6af14); after a column change it selects the last tab, so the Left that takes
+the focus out of the party box does not step the tab back. A Right that no control used goes to the page's own
+column navigation (PS4 0x623730, read on PS4; PS3 runs the same engine code), which moves the focus to the nearest
+control of another column that can take the focus. PS3's party box (1.19 data source f_35350c) answers "can take
+the focus" (operation 21) with yes (G34 port notes, i001), so on the last tab Right lands in the party box, where X
+on a row opens the member's quick actions (5.1).
+
+Leaving the box with Left needs nothing new: the game's own column navigation takes the focus out of the box (the
+left controls can take the focus), as on PS3, and the keeper's "out of the box" case (5.4) only applies when the
+box still has it.
 
 PS4 difference: the helper's party box takes the focus only through the focus keeper (operation 21 answers yes only
 while the user is in the box or the box is alone, 4.8), and the keeper's left-control table (3.8) had no entry for
