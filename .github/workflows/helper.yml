@@ -6,9 +6,8 @@
 # build folder is kept as the run's artifact.
 # A merge to main that changes the helper (the push paths below, the same list as tools/check_helper_built.sh), or a
 # run by hand on main (Actions > Helper > Run workflow): the same build, then the job "version" moves v<old> to v<new>
-# (git mv), puts the new link.json and build.json there and commits that straight to main, with the workflow's own
-# token (the ruleset main-protection lets GitHub Actions past its pull-request rule; nothing else may skip it). No
-# other token or secret is needed. If main does not take the commit, the branch helper-v<new> is pushed instead.
+# (git mv), puts the new link.json and build.json there, opens the pull request helper-v<new> and merges it at once,
+# all with the workflow's own token (no other token or secret; see the job's last step).
 # Runs on main wait for each other (one at a time; a newer one waiting replaces an older one waiting), so a batch of
 # merges ends in one helper version that holds all of them.
 name: Helper
@@ -97,7 +96,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write   # commits the new build folder to main
+      contents: write        # pushes the branch helper-v<new> and merges it
+      pull-requests: write   # opens its pull request
     steps:
       - uses: actions/checkout@v4
         with:
@@ -123,28 +123,33 @@ jobs:
           fi
           { echo 'text<<EOF'; echo "$TITLE"; echo EOF; } >> "$GITHUB_OUTPUT"
 
-      # The new version goes straight onto main: the source it is built from passed its checks in its own pull request,
-      # and the commit only moves the build folder (git mv) and writes its link.json and build.json. A commit made with
-      # the workflow's token starts no workflow, so it never builds another helper. If main moved meanwhile, the commit
-      # is put on top of it (it touches only the build folder; a newer helper change there is built by the next run).
+      # The new version goes onto main through a pull request that this job opens and merges at once, with the workflow's
+      # own token (no other token or secret): main's ruleset asks for a pull request but for no approval and no check,
+      # and the source the version is built from passed its checks in its own pull request. The commit only moves the
+      # build folder (git mv) and writes its link.json and build.json. A pull request or merge made with the workflow's
+      # token starts no workflow, so it never builds another helper. Needs the repository setting "Allow GitHub Actions
+      # to create and approve pull requests"; without it the branch helper-v<new> is left for the maintainer.
       - name: New version on main
         env:
           TITLE: ${{ steps.title.outputs.text }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           bash u3mp/helper-source/tools/ship_helper.sh "$RUNNER_TEMP/helper" "$TITLE"
           new=$(cat "$RUNNER_TEMP/helper/out/VERSION")
-          for attempt in 1 2 3; do
-            if git push -q origin "HEAD:main"; then
-              echo "Helper v$new committed to main: $(git log -1 --format='%h %s')" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            git fetch -q origin main
-            git rebase -q origin/main
-          done
-          # main does not take the commit (its ruleset lets no workflow push): the branch is kept for a pull request
-          git push -q origin "HEAD:refs/heads/helper-v$new"
-          echo "main did not take the commit: branch helper-v$new pushed, open its pull request ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...helper-v$new)" | tee -a "$GITHUB_STEP_SUMMARY"
-          exit 1
+          R=$GITHUB_REPOSITORY
+          # a helper pull request left by an earlier run is replaced: this build holds all of main
+          gh pr list --repo "$R" --state open --json number,headRefName \
+              --jq '.[] | select(.headRefName | startswith("helper-v")) | .number' |
+          while read -r n; do gh pr close "$n" --repo "$R" --delete-branch; done
+          git push -q --force origin "HEAD:refs/heads/helper-v$new"
+          subject=$(git log -1 --format=%s)
+          if ! url=$(gh pr create --repo "$R" --base main --head "helper-v$new" --title "$subject" \
+              --body "Built by the Helper workflow from main ($(git rev-parse --short HEAD~1)), run $GITHUB_SERVER_URL/$R/actions/runs/$GITHUB_RUN_ID; merged by the same run."); then
+            echo "No pull request could be opened (repository setting \"Allow GitHub Actions to create and approve pull requests\" off?): branch helper-v$new is pushed, open and merge its pull request" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          gh pr merge "${url##*/}" --repo "$R" --squash --delete-branch
+          echo "Helper v$new merged into main: $url" >> "$GITHUB_STEP_SUMMARY"
