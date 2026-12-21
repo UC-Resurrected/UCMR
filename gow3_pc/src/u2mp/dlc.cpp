@@ -186,7 +186,17 @@ bool server_map_imported(const uint8_t *rec) {
         registry = read_guest_file(std::string(kRoot) + "pak22_ps4.txt");
     }
     const char *name = reinterpret_cast<const char *>(uintptr_t(*reinterpret_cast<const uint64_t *>(rec + 0x18)));
-    return name && registry_names(registry, name, true);
+    if (!name || !registry_names(registry, name, true)) return false;
+    // and every level of its level list (+0x28: {s32 count; {name *, id} *}, entries of 16 bytes)
+    const uint8_t *list = reinterpret_cast<const uint8_t *>(uintptr_t(*reinterpret_cast<const uint64_t *>(rec + 0x28)));
+    if (!list) return true;
+    const int32_t count = *reinterpret_cast<const int32_t *>(list);
+    const uint8_t *entries = reinterpret_cast<const uint8_t *>(uintptr_t(*reinterpret_cast<const uint64_t *>(list + 8)));
+    for (int32_t i = 0; entries && i < count; ++i) {
+        const char *level = reinterpret_cast<const char *>(uintptr_t(*reinterpret_cast<const uint64_t *>(entries + 16 * uint64_t(i))));
+        if (level && !registry_names(registry, level, true)) return false;
+    }
+    return true;
 }
 
 bool map_available(const uint8_t *rec) {

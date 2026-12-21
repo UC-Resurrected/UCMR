@@ -316,6 +316,7 @@ int netpatch_load() {
         else
             log("netpatch: %s not found; the symbols of the file loaded before stay bound", kModulePath);
         if (!all) own_tables_again();
+        g_tried.clear();   // that server's file back in place later: bound again (its tables too)
         return g_bound;
     }
     if (file == g_tried) return g_bound;   // the same file: bound (or rejected) already
