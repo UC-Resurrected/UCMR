@@ -689,7 +689,11 @@ has three steps on PS3:
      transition's parameters. This is the game's own "request a transition by its final state" (PS4 function
      0xfcd4d0 (layer, state id, parameters, 0), PS3 0x7efdc8): it does nothing when the layer has no current state or
      already is in that state, else it queues the transition the state graph has from the current state. The front-end
-     exit (FrontEndHide, PS4 0x69de60) sets the timer to 0, which ends the idle requests.
+     exit (FrontEndHide, PS4 0x69de60) sets the timer to 0, which ends the idle requests; the lobby camera's per-frame
+     work (PS4 0x5b4920, called from 0x5b79e0) sets an unset timer (0 or below) of each line-up character again, to
+     the clock plus 600 + random, 1200 + random, 1800 + random or 2400 + random ticks (300 ticks = 1 s) for slots 0..3,
+     so the team mates go back to their idles one after another. PS4 kept that part; only the Update that reads the
+     timer is missing.
   2. *Hands.* When the character has a simple layer named `hands` (layer id 0x2dcf3713, type 1): the current state id
      of the base layer chooses a hands animation: `front-end-idle2` or `front-end-idle3` -> `loadout-idle-nw-02--hands`
      (0x96d39916), `front-end-idle-low2` -> `loadout-idle-low-nw-02--hands` (0x8247a76d), `front-end-idle-low` ->
@@ -719,5 +723,8 @@ only sets "running", as PS3's first Update after Enter does. Not done, on purpos
   starts the hands animation at that phase. PS4 has no code for that clock and no known counterpart of the field;
   the hands start at phase 0.0 (PS3's value when the clock has no entry).
 
-Diagnostics: `lu_d[0]` frames with at least one live line-up character, `[1]` idle requests made, `[2]` hands
-animations started, `[3]` live slots seen in the last frame.
+Diagnostics: `lu_d[0]` frames with at least one live line-up character, `[1]` idle requests that queued a
+transition (0xfcd4d0 answers 0xffffff when it queued nothing), `[2]` hands animations started, `[3]` live slots seen
+in the last frame. boot.log, at most 64 lines per run: `U3MP line-up: slot k character, entrance E, idle I` when a
+character is first seen and `U3MP line-up: slot k character is in its idle I` when its base layer first reaches the
+idle (a run with the first line and never the second: the loaded animation data has no transition to the idle).
