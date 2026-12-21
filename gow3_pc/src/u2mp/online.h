@@ -164,6 +164,7 @@ void mm_reset();
 void mm_research();                  // nobody came: leave our gather room, search again
 void mm_leave();                     // matchmaking ends for this PC
 int mm_players();                    // players in our matchmaking room
+bool mm_gathering_now();             // we own a matchmaking room and wait for players in it
 // The recently played net games (PS3 indexes): a match level starts loading (PS3 counts custom games too), and what every
 // member of the match room played lately, us included (each entry once per time played).
 void note_net_game_played(int32_t ps3_index);
@@ -282,6 +283,8 @@ int playlist_room_slots();
 // player chose DLC matchmaking and the playlist has a map-pack map.
 uint32_t mm_common_packs();
 bool mm_packs_in_key();
+// Host: slots are reserved for players who have not arrived yet (0x100): the gathering waits for them.
+bool reservations_open();
 // The NpIds of the other members on our transport (host), in slot order; empty when unknown.
 std::vector<std::string> member_npids();
 // online.cpp -> session.cpp: this player's name is the RPCN online name.

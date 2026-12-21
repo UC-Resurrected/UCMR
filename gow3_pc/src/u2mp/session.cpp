@@ -1114,7 +1114,9 @@ std::vector<std::string> present_npids() {
     if (!online::my_npid_text().empty()) out.push_back(online::my_npid_text());
     for (int s = 1; s < kSlots; ++s) {
         net::Address a;
-        if (members[s].used && transport.peer_address(uint8_t(s), a)) {
+        if (members[s].used && !members[s].ps3_npid.empty()) {
+            out.push_back(members[s].ps3_npid);
+        } else if (members[s].used && transport.peer_address(uint8_t(s), a)) {
             const std::string n = online::npid_at(a);
             if (!n.empty()) out.push_back(n);
         }
@@ -1506,8 +1508,8 @@ void ps3_send_all(uint32_t code, const std::vector<uint8_t> &payload) {
         if (member_is_ps3(m)) ps3_send(m, code, payload);
 }
 
-// R6: the custom game room's member ids become the game's net ids while a PS3 other than us is in it. Trackers and
-// the match session are rewritten only while no match runs (NET_SM up to 18: party, joining, lobby); during a match
+// R6: the match room's member ids become the game's net ids while a PS3 other than us is in it. Trackers and
+// the match session are rewritten only while no match runs (NET_SM up to 21: party, joining, lobby, matchmaking); during a match
 // the ids stay (a member that leaves keeps its id until the match is over).
 bool same_room(const std::vector<ps3s::RoomMember> &a, const std::vector<ps3s::RoomMember> &b) {
     if (a.size() != b.size()) return false;
@@ -1563,7 +1565,7 @@ void ps3_identity_frame() {
     bool in_room = false;
     for (const ps3s::RoomMember &m : v.members) in_room = in_room || m.npid == me;
     const bool want = v.id && in_room && ps3s::room_ids_needed(v.members, me);
-    const bool settled = net_sm() <= 18;
+    const bool settled = net_sm() <= 21;   // lobby, joining, searching, voting: no match runs
     // Shape b: the PS3 that hosts our match left the room (R12). It is remembered (and "not left") only while the room
     // lists it, so once it left this fires once; forgotten in the lobby when we host or the host is no PS3, so a later
     // PC-hosted match never ends for it.
@@ -1582,7 +1584,7 @@ void ps3_identity_frame() {
         ps3_host_npid.clear();
         ps3_host_left = false;
     }
-    if (!hosting && !ps3_host_npid.empty() && !ps3_host_left && v.id && in_room && net_sm() > 18) {
+    if (!hosting && !ps3_host_npid.empty() && !ps3_host_left && v.id && in_room && !settled) {
         bool there = false;
         for (const ps3s::RoomMember &m : v.members) there = there || m.npid == ps3_host_npid;
         if (!there) {
@@ -1615,30 +1617,32 @@ void ps3_identity_frame() {
     ps3_ids = want;
     ps3_room = want ? v.members : std::vector<ps3s::RoomMember>();
     if (want != was)
-        log(want ? "ps3 session: a PS3 is in the custom game room %llx: the game's net ids are the room's member ids (R6)"
-                 : "ps3 session: no PS3 in the custom game room %llx any more: the game's net ids are the session's again",
+        log(want ? "ps3 session: a PS3 is in the match room %llx: the game's net ids are the room's member ids (R6)"
+                 : "ps3 session: no PS3 in the match room %llx any more: the game's net ids are the session's again",
             (unsigned long long)v.id);
     else
-        log("ps3 session: the custom game room %llx changed: %zu member(s)", (unsigned long long)v.id, v.members.size());
+        log("ps3 session: the match room %llx changed: %zu member(s)", (unsigned long long)v.id, v.members.size());
     ps3_apply_ids();
 }
 
 bool showing_results();   // the match state machine is in ShowResults (defined with the state table)
 
-void ps3_on_message(uint32_t key, uint32_t code, const uint8_t *d, size_t n) {
+// `npid`: the sender when the session does not list it (a PS3 that asks for a slot before it joins), else empty.
+void ps3_on_message(uint32_t key, const std::string &npid, uint32_t code, const uint8_t *d, size_t n) {
     Member *from = member_by_key(key);
-    const std::string who = from ? npid_of_member(*from) : "key " + std::to_string(key);
+    const std::string who = from ? npid_of_member(*from) : npid.empty() ? "key " + std::to_string(key) : npid;
     const uint64_t room = online::match_room();
     auto ignored = [&](const char *why) { log("ps3 session: 0x%x from %s (%zu bytes) ignored: %s", code, who.c_str(), n, why); };
     switch (ps3s::incoming(code)) {
     case ps3s::Incoming::Reserve: {   // R2 / F20: our room's slot manager answers 0x101
         ps3s::ReserveRequest r;
-        if (!hosting || !from) return ignored("we do not host");
+        if (!hosting || (!from && npid.empty())) return ignored("we do not host");
         if (!ps3s::parse_reserve_request(d, n, r)) return ignored("not a 0x178-byte request");
+        if (get<int32_t>(g(kNetInfo) + 0x2c4) == 1 && !online::mm_gathering_now()) return ignored("our room does not gather");
         const bool ok = slots_room && r.room == slots_room && !r.npids.empty() && reserve_party(r.npids, gamenet::clock());
         log("ps3 session: 0x100 from %s: %zu slot(s) in room %llx: %s", who.c_str(), r.npids.size(),
             (unsigned long long)r.room, ok ? "reserved" : "refused");
-        ps3_send(*from, ps3s::kReserveReply, ps3s::reserve_reply(ok, r.room));
+        online::send_ps3(who, ps3s::kReserveReply, ps3s::reserve_reply(ok, slots_room));
         return;
     }
     case ps3s::Incoming::Follow: {   // R4 / F22, shape b: the PS3 leader goes into its custom game room
@@ -1837,15 +1841,16 @@ void ps3_mailbox_frame() {
     std::vector<Ps3Mail> mail;
     mail.swap(ps3_inbox);
     for (Ps3Mail &m : mail) {
+        std::string npid;
         if (ps3s::is_unkeyed(m.sender)) {
             // Filed while the PS3's record still had its placeholder key: its key now, if the session knows it.
-            const std::string npid = online::ps3_npid_of_handle(m.sender - ps3s::kPs3Unkeyed);
+            npid = online::ps3_npid_of_handle(m.sender - ps3s::kPs3Unkeyed);
             const uint32_t key = npid.empty() ? 0 : session::ps3_key_of(npid);
             log("ps3 session: 0x%x from PS3 peer %u came before its record key was final: %s", m.code,
                 m.sender - ps3s::kPs3Unkeyed, key ? "taken under its key now" : "the session does not know it yet");
             if (key) m.sender = key;
         }
-        ps3_on_message(m.sender, m.code, m.payload.data(), m.payload.size());
+        ps3_on_message(m.sender, npid, m.code, m.payload.data(), m.payload.size());
     }
 }
 
@@ -4056,6 +4061,7 @@ void ps3_member_remove(const std::string &npid, const char *why) {
         log("party: PS3 member %s left the party (%s)", m.name.c_str(), why ? why : "-");
         if (active) player_left(gid_of(m));
         m = Member();
+        release_reservation(npid);
         transport.hold_slot(uint8_t(s), false);
         if (!active) continue;
         refresh_sessions();
@@ -4241,6 +4247,14 @@ bool mm_packs_in_key() {
         const int32_t pack = dlc_net_game_pack(i, local_ok);
         if (pack == 1 || pack == 2) return true;
     }
+    return false;
+}
+
+bool reservations_open() {
+    const std::vector<std::string> present = present_npids();
+    const double now = gamenet::clock();
+    for (const Reservation &r : reservations)
+        if (r.expiry > now && !contains(present, r.npid)) return true;
     return false;
 }
 

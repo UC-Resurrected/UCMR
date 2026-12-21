@@ -85,7 +85,7 @@ static_assert(sid("PAGE_MULTIPLAYER_JOIN") == kPageJoin, "page id");
 constexpr uint32_t kPageJoining = 0x1af4bdd2;   // PAGE_MULTIPLAYER_JOINING (PS4 0x609790)
 static_assert(sid("PAGE_MULTIPLAYER_JOINING") == kPageJoining, "page id");
 // NET_SM values
-enum : int32_t { kServerLobby = 16, kChooseHostJoin = 18, kUpdate = 26, kReset = 27, kReplay = 28, kResults = 29,
+enum : int32_t { kServerLobby = 16, kChooseHostJoin = 18, kStartMatchmaking = 19, kUpdate = 26, kReset = 27, kReplay = 28, kResults = 29,
                  kRoundResults = 30 };
 
 // ---- room service values (PORT-MATCHMAKING.md 1.3) ---------------------------------------------
@@ -1651,22 +1651,33 @@ bool known_pc(const std::string &npid) {
     return false;
 }
 
+// We own a matchmaking room and wait for players in it (PS3 state 16).
+bool mm_gathering() {
+    return started && match_room_.owned() && match_room_.kind == kKindMatchmaking && G<int32_t>(kNetState) == kServerLobby;
+}
+
 // While we lead the party: a player who joined the party room while we led it, whose link is up and who sent no PC
 // transport datagram within 3 s of both (a PC joiner says Hello at once), is a PS3 (peer_rules.h). Players who were in
 // the room before (a migration's members say Hello to the new leader later) and friends known as PCs are not judged
 // by silence. A PS3 member with an active link is in the session's party list, and leaves it when it leaves the room
-// or its link goes down.
+// or its link goes down. The same for a PS3 in a matchmaking room of ours; one there has always been heard first (it
+// asked us for a slot).
 void ps3_tick(double t) {
     const bool lead = party_room.id && party_room.owned() && session::is_host();
     static double lead_since = 0;
     if (!lead) lead_since = 0;
     else if (!lead_since) lead_since = t;
+    const bool match_host = match_room_.owned() && match_room_.kind == kKindMatchmaking && session::is_host();
     for (Peer &p : peers) {
         if (p.npid.empty() || p.npid == my_npid) continue;
         const Member *m = nullptr;
         for (const Member &x : party_room.members)
             if (x.npid == p.npid) m = &x;
         const bool member = party_room.id && m;
+        if (!m && match_host)
+            for (const Member &x : match_room_.members)
+                if (x.npid == p.npid) m = &x;
+        const bool listed = (lead && member) || (match_host && m);
         const bool up = p.state == U2O_PEER_ACTIVE;
         if (!p.kind.pc && !p.kind.ps3 && lead && member && up) {
             const bool new_joiner = m->joined_at > 0 && m->joined_at >= lead_since;
@@ -1675,10 +1686,10 @@ void ps3_tick(double t) {
                 log("online: peer %s is a PS3 (%s)", p.npid.c_str(), p.kind.why);
         }
         if (!p.kind.ps3) continue;
-        if (lead && member && up) {
+        if (listed && up) {
             session::ps3_member_add(p.npid, m->name.empty() ? p.npid : m->name);
         } else {
-            session::ps3_member_remove(p.npid, !member ? "not in the party room" : !up ? "its link is down" : "we do not lead the party");
+            session::ps3_member_remove(p.npid, !up ? "its link is down" : lead || match_host ? "not in our rooms" : "we do not lead the party");
         }
     }
 }
@@ -1875,8 +1886,10 @@ void ps3_records_tick() {
         Peer &p = peers[i];
         const uint32_t handle = uint32_t(i + 1);
         const bool up = p.state == U2O_PEER_ACTIVE;
+        // Also a PS3 outside our rooms while it asks for a slot in ours.
         const bool member = !p.npid.empty() && p.npid != my_npid &&
-                            ((party_room.id && in_room(party_room, p.npid)) || (match_room_.id && in_room(match_room_, p.npid)));
+                            ((party_room.id && in_room(party_room, p.npid)) || (match_room_.id && in_room(match_room_, p.npid)) ||
+                             mm_gathering());
         if (!up || !member) p.ps3_timed_out = false;
         const bool linked = p.kind.ps3 && game_link(p);
         if (p.kind.ps3 && !linked && up && member && !p.ps3_wait_logged) {
@@ -2411,7 +2424,15 @@ void on_event(const U2oEvent &e) {
         if (e.state == U2O_PEER_DEAD && (e.error || e.cause))
             log("online: peer %s: dead with error %d, cause %u (not described by the ABI)", npid.c_str(), e.error, e.cause);
         const int i = peer_index(npid, true);
+        const int32_t before = i >= 0 ? peers[size_t(i)].state : -1;
         if (i >= 0) note_peer_state(peers[size_t(i)], int32_t(e.state), e.rtt_us);
+        // PS3: a searching player opens the link to a room's owner before it joins; the owner connects back.
+        if (e.state == U2O_PEER_PENDING && before != U2O_PEER_ACTIVE && mm_gathering() && !in_room(match_room_, npid) &&
+            !in_room(party_room, npid)) {
+            const uint8_t known_address[4] = {};   // the library has the address the player came from
+            const int r = connect_peer(npid, known_address, 0);
+            log("online: matchmaking: %s asks for a link to our room: connecting back (u2o_peer_connect %d)", npid.c_str(), r);
+        }
         if (waiting_host && e.state == U2O_PEER_DEAD) {
             Room *r = room_by_id(waiting_room);
             const Member *o = r ? r->member(r->owner_id) : nullptr;
@@ -2623,8 +2644,10 @@ void room_state() {
     for (Room *r : {&party_room, &match_room_}) {
         if (!r->owned()) continue;
         // 0x4d5338: closed during the match, and the party room from the leader's Start Match on (0x43aab0)
+        // A matchmaking room is open only while its host gathers: nobody joins once the vote is open.
         const bool starting = r == &party_room && start_hidden && !match_running;
-        const bool hide = match_running || starting;
+        const bool voting = r->kind == kKindMatchmaking && s != kServerLobby && s != kStartMatchmaking;
+        const bool hide = match_running || starting || voting;
         if (r->hidden != hide) set_hidden(*r, hide, starting);
     }
     if (match_room_.owned()) {
@@ -3722,6 +3745,8 @@ std::vector<int32_t> room_recent_games() {
     return out;
 }
 
+bool mm_gathering_now() { return mm_gathering(); }
+
 int mm_players() { return match_room_.kind == kKindMatchmaking ? int(match_room_.members.size()) : 0; }
 
 // ---- PS3 parity group E (spec parity-e-flow2.md 2.4, 2.6) ----
@@ -3837,7 +3862,7 @@ bool send_ps3(const std::string &npid, uint32_t code, const std::vector<uint8_t>
 
 MatchRoomView match_room_view() {
     MatchRoomView v;
-    if (!started || !match_room_.id || match_room_.kind != kKindCustom) return v;
+    if (!started || !match_room_.id) return v;
     v.id = match_room_.id;
     v.owned = match_room_.owned();
     if (const Member *o = match_room_.member(match_room_.owner_id)) v.owner = o->npid;

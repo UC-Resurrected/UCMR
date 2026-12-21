@@ -558,7 +558,7 @@ void host_gather_online() {
         log("matchmaking: %d player(s) connected: Game starting in %d seconds", n, left > 0 ? left / 300 : 0);
     }
     if (int32_t(now - at) < 0) return;
-    if (online::mm_pending_members() > 0) return;   // an open reservation: wait for it
+    if (online::mm_pending_members() > 0 || session::reservations_open()) return;   // players on their way: wait for them
     // KEPT: our minimum (issue 104), PS3 timing. Owner's rule: the minimum is 2, but every player who joined plays,
     // an odd number included (3 players in Team Deathmatch: 2 v 1). PS3's team balance (tunable +0x7f) removed the
     // last player who came alone, which with few players kept friends from playing together, so the host never kicks
