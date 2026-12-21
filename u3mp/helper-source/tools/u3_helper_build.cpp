@@ -31,6 +31,9 @@
 //       v7.286 or later (u3mp/patcher/build/v*) and the container of P1, without the game or the reference images (see
 //       "P4 relink"); how GitHub builds a helper (tools/ci_build_helper.sh). <out folder> may be the earlier folder
 //       itself: everything is read before anything is written.
+//   u3_helper_build relink-check <ref folder> <earlier image> <helper.bin>
+//       P4 against P2 on the same inputs (test_u3_helper_build.sh, proof 3): <earlier image> relinked with <helper.bin>
+//       must be P2's image of <helper.bin> (LAN loop 0, every hook of v7.294 on) byte for byte.
 //
 // High BSS (on unless --no-high-bss): P1 links .bss.u3ext.x3x (NOBITS) at rw2+EXT_HIGH_OFF, above everything kept at
 // fixed rw2 offsets; P2 grows the rw2 segment to hold it. Without such a section both give the same bytes as before.
@@ -1472,11 +1475,8 @@ i64 find_segment_entry(const Ops &o, i64 end, i64 va, i64 prot) {
     return found;
 }
 
-// the new helper's link.json from an earlier build's (v7.286 on) and the new container
-u3imp::Value relink(const u3imp::Value &old_link, const Bytes &helper) {
-    Ops o = read_ops(old_link);
-    const u3imp::Value *osz = old_link.get("output_size");
-    need(osz && osz->i == o.size(), "link.json size differs from its ops");
+// the new helper's image as ops, from an earlier image's (v7.286 on) and the new container
+void relink_ops(Ops &o, const Bytes &helper) {
     const std::optional<Bytes> hdr = o.known(0, 16);
     need(hdr && std::memcmp(hdr->data(), "G3PROBE5", 8) == 0, "relink: the image header is not the build's own bytes");
     const i64 flat = i64(rd(*hdr, 8, 8)), ip = o.size() - flat;
@@ -1521,7 +1521,14 @@ u3imp::Value relink(const u3imp::Value &old_link, const Bytes &helper) {
     o.put(ip + RW2, slice(c, 0, X_WINDOW0));
     o.put(ip + RW2 + X_WINDOW1, slice(c, X_WINDOW1, i64(c.size())));
     region(D_HELPER, nw.d, nd_len - D_XSTUB);
+}
 
+// the new helper's link.json from an earlier build's (v7.286 on) and the new container
+u3imp::Value relink(const u3imp::Value &old_link, const Bytes &helper) {
+    Ops o = read_ops(old_link);
+    const u3imp::Value *osz = old_link.get("output_size");
+    need(osz && osz->i == o.size(), "link.json size differs from its ops");
+    relink_ops(o, helper);
     const std::string ops = write_ops(o);
     uLongf zn = compressBound(uLong(ops.size()));
     std::string z(zn, '\0');
@@ -1763,6 +1770,23 @@ int main_utf8(std::vector<std::string> a) {
                     u3imp::sha256_hex(link_text).c_str());
         return 0;
     }
+    if (a.size() == 4 && a[0] == "relink-check") {   // relink-check <ref folder> <earlier image> <helper.bin>
+        // P4 against P2 on the same inputs: the earlier image (every byte inserted) relinked with <helper.bin> must be
+        // the image P2 builds from the frozen references for it (LAN loop 0, every hook of v7.294 and later)
+        const fs::path ref = u3imp::P(a[1]);
+        const Bytes helper = u3imp::read_bytes(u3imp::P(a[3]));
+        ImageOptions o = opt;
+        o.xp_hooks = o.ps3net_hooks = o.anim16_hooks = o.nmh48 = o.glass41 = o.latejoin289 = o.weaponnum290 = o.legacy294 = true;
+        const Bytes p2 = build_image(ref_image(ref, 0), u3imp::read_bytes(ref / "profile-helper.bin"), helper, 0, o);
+        Ops ops;
+        Bytes earlier = u3imp::read_bytes(u3imp::P(a[2]));
+        ops.p.push_back({i64(earlier.size()), false, 0, std::move(earlier)});
+        relink_ops(ops, helper);
+        const std::optional<Bytes> p4 = ops.known(0, ops.size());
+        const bool same = p4 && *p4 == p2;
+        std::printf("%s: relink %s P2 (%zu bytes)\n", a[3].c_str(), same ? "=" : "DIFFERS FROM", p2.size());
+        return same ? 0 : 1;
+    }
     if (a.size() == 3 && a[0] == "all") {
         p3_all(u3imp::P(a[1]), u3imp::P(a[2]), do_install, opt);
         return 0;
@@ -1770,7 +1794,8 @@ int main_utf8(std::vector<std::string> a) {
     std::fprintf(stderr, "usage: u3_helper_build link [--no-high-bss] [--Os] [--region-d] <source.c> <out.bin>\n"
                          "       u3_helper_build image [--no-high-bss] <ref folder> <helper.bin> <lan loop 0|1|2> <out.bin> [--xp | --ps3net | --anim16] [--nmh48] [--glass41] [--latejoin289] [--weaponnum290] [--legacy294]\n"
                          "       u3_helper_build all [--no-high-bss] <src folder> <new folder> [--install]\n"
-                         "       u3_helper_build relink <earlier build folder> <helper.bin> <out folder> <new version>\n");
+                         "       u3_helper_build relink <earlier build folder> <helper.bin> <out folder> <new version>\n"
+                         "       u3_helper_build relink-check <ref folder> <earlier image> <helper.bin>\n");
     return 2;
 }
 
