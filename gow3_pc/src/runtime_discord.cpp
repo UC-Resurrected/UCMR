@@ -48,7 +48,7 @@ constexpr const char *kAppU3 = "1584604826468221021";   // Uncharted 3: Drake's 
 
 constexpr const char *kLogo = "https://raw.githubusercontent.com/UC-Resurrected/UCMR/main/launcher-qt/assets/icon.png";
 constexpr const char *kDiscordServer = "https://discord.com/invite/T545xWcpSw";
-constexpr const char *kGitHub = "https://github.com/UC-Resurrected/UCMR";
+constexpr const char *kDownload = "https://github.com/UC-Resurrected/UCMR/releases/latest/";
 
 enum : uint32_t { kHandshake = 0, kFrame = 1, kClose = 2, kPing = 3, kPong = 4 };
 
@@ -278,7 +278,7 @@ std::string activity(Place p, long long started, unsigned nonce) {
     a += ",\"timestamps\":{\"start\":" + std::to_string(started) + "}";
     a += std::string(",\"assets\":{\"large_image\":\"") + kLogo + "\",\"large_text\":\"UCMR\"}";
     a += std::string(",\"buttons\":[{\"label\":\"Join Discord Server\",\"url\":\"") + kDiscordServer +
-         "\"},{\"label\":\"GitHub\",\"url\":\"" + kGitHub + "\"}]}";
+         "\"},{\"label\":\"Download\",\"url\":\"" + kDownload + "\"}]}";
     return "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + std::to_string(process_id()) + ",\"activity\":" + a +
            "},\"nonce\":\"" + std::to_string(nonce) + "\"}";
 }

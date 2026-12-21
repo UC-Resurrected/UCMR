@@ -1,7 +1,7 @@
 /* Discord "Playing" card for the game being played (runtime_discord.cpp): the game's own title (one Discord
  * application per game), whether the player is in the campaign or in multiplayer, and in multiplayer whether they are
  * in the lobby, matchmaking or a custom game, with the launcher's logo and two buttons (the UCMR Discord server and the
- * GitHub page). It talks to the Discord app on this computer over its local socket; without Discord nothing happens. */
+ * download page). It talks to the Discord app on this computer over its local socket; without Discord nothing happens. */
 #pragma once
 
 namespace discord_presence {
