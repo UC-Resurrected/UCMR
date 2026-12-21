@@ -47,6 +47,7 @@
 
 #include "json.h"
 #include "online_section.h"
+#include "fetch_common.h"   // fetchc::read_file (recent_path)
 #include "recent_players.h"
 #include "../../launcher-qt/native/sha256.h"   // the server set id (recent_path)
 #include "u3_online.h"
@@ -1952,7 +1953,16 @@ Value friends_box(const Account &a) {
 // folder of the set id of the game's DNS (the importers' and games' name, "s" + 10 hex digits of its SHA-256), which
 // is where Uncharted 3's runtime puts its helper's file (gow3_pc runtime_file.cpp); the shared files without a DNS.
 std::string server_set_id(const std::string &game) {
-    const std::string dns = strip(text_of(g.config.get(dns_config_key(game))));
+    std::string dns = strip(text_of(g.config.get(dns_config_key(game))));
+    // Uncharted 3 without a DNS in the box: the dns= line of the game's own RPCN settings, as the launcher takes it
+    std::string cfg;
+    if (dns.empty() && game != "u2" && fetchc::read_file(g_user_dir + L"\\data\\u3-rpcn.cfg", cfg))
+        for (size_t a = 0; a < cfg.size();) {
+            size_t b = cfg.find('\n', a);
+            if (b == std::string::npos) b = cfg.size();
+            if (cfg.compare(a, 4, "dns=") == 0) dns = strip(cfg.substr(a + 4, b - a - 4));
+            a = b + 1;
+        }
     if (dns.empty()) return "";
     sha256::Hash h;
     h.update(dns.data(), dns.size());
