@@ -48,6 +48,7 @@
 #include "json.h"
 #include "online_section.h"
 #include "recent_players.h"
+#include "../../launcher-qt/native/sha256.h"   // the server set id (recent_path)
 #include "u3_online.h"
 
 namespace {
@@ -1239,6 +1240,10 @@ std::wstring u2_ticket_path() { return g_user_dir + L"\\u2-ticket.bin"; }
 void u2_ticket() {
     static long long asked = 0;
     static std::string written;
+    // a ticket left by an earlier launcher run (closed while Uncharted 2 ran, or ended) may be another server's: gone
+    // before anything here can hand it to a sync
+    static const bool cleared = (DeleteFileW(u2_ticket_path().c_str()), true);
+    (void)cleared;
     Account *a = game_alive && chosen_game == "u2" ? find_account(id_of("u2")) : nullptr;
     if (!a || !a->client || a->acc_state != "ok") {
         if (asked) DeleteFileW(u2_ticket_path().c_str());
@@ -1943,9 +1948,20 @@ Value friends_box(const Account &a) {
 // ---- Recently played: the players met in online matches (recent_players.h) who are not friends, newest first.
 // Uncharted 3's helper writes u3-recent-players.txt, u2_online.dll u2-recent-players.txt (its path comes with the
 // hand-off). A page lists its own game's players, and the other game's too when both play on one server (one account,
-// one friends list).
+// one friends list). Each community server keeps its own lists, so players met on one never show on another: in the
+// folder of the set id of the game's DNS (the importers' and games' name, "s" + 10 hex digits of its SHA-256), which
+// is where Uncharted 3's runtime puts its helper's file (gow3_pc runtime_file.cpp); the shared files without a DNS.
+std::string server_set_id(const std::string &game) {
+    const std::string dns = strip(text_of(g.config.get(dns_config_key(game))));
+    if (dns.empty()) return "";
+    sha256::Hash h;
+    h.update(dns.data(), dns.size());
+    return "s" + h.hex().substr(0, 10);
+}
 std::wstring recent_path(const std::string &game) {
-    return g_user_dir + (game == "u2" ? L"\\u2-recent-players.txt" : L"\\u3-recent-players.txt");
+    const std::wstring id = wide(server_set_id(game));
+    if (game == "u2") return g_user_dir + (id.empty() ? L"\\u2-recent-players.txt" : L"\\u2mp\\servers\\" + id + L"\\u2-recent-players.txt");
+    return g_user_dir + (id.empty() ? L"\\data\\u3-recent-players.txt" : L"\\data\\servers\\" + id + L"\\u3-recent-players.txt");
 }
 
 // how long ago a file time ("YYYY-MM-DDTHH:MM:SSZ", UTC) was: "just now", "5 minutes ago", ..., else the date
