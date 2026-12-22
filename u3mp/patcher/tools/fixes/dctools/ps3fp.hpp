@@ -119,8 +119,9 @@ struct VertexTint {
 };
 VertexTint vertex_tint(Ps3Programs &P, const std::string &name);
 // U3: linear RGB tint (mR, mG, mB) baked into an sRGB BC1 copy (PS4 tiled, full mip chain) of a PS3 colour texture
-// alpha: keep the texture's alpha (a BC3 copy) when it has one; `bc3` says which it became
-std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3);
+// alpha: keep the texture's alpha (a BC3 copy) when it has one; `bc3` says which it became. mask: multiply by the green of
+// this second texture, read with the same coordinates
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3, const PakTexture *mask = nullptr);
 // U3: the colour layers (1 to `layers`) whose g_colorTint<d> x g_colorBrightness<d> is not 1
 struct LayerTint {
     int layer = 0;

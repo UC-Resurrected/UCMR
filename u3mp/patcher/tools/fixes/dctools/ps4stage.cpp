@@ -31,16 +31,19 @@ const size_t PAGE_LIMIT = 0x1c0000;
 const uint32_t PAD32 = 0xaaaaaaaa;
 const uint32_t MAX_BLOCKS = 20;   // PS4 splits a PS3 material group every 20 blocks
 
-// PS3 attribute id -> (PS4 slot, components, PS4 type); type 6 f32x3, 0x22 f16x2, 0x0a f16x4
+// PS3 attribute id -> (PS4 slot, components, PS4 type); type 6 f32x3, 0x22 f16x2, 0x0a f16x4. 0x78 is the second vertex
+// colour (U3 only): on the retail pairs slot 6 holds its values unchanged, alpha 1 (Desert Village's sliding sand keeps
+// its flow direction there)
 struct AttrMap {
     int slot, nc, ty;
 };
 const std::vector<std::pair<int, AttrMap>> ATTR = {{1, {0, 3, 6}},     {0x11, {1, 2, 0x22}}, {0x12, {12, 2, 0x22}},
                                                    {2, {2, 4, 0x0a}},  {3, {3, 4, 0x0a}},    {0x15, {4, 4, 0x0a}},
-                                                   {0x4c, {8, 4, 0x0a}}, {0x13, {5, 2, 0x22}}, {0x4e, {255, 3, 6}}};
+                                                   {0x4c, {8, 4, 0x0a}}, {0x13, {5, 2, 0x22}}, {0x4e, {255, 3, 6}},
+                                                   {0x78, {6, 4, 0x0a}}};
 const AttrMap *attr_map(int aid) {
     for (const auto &[a, m] : ATTR)
-        if (a == aid) return &m;
+        if (a == aid && !(g_u2 && a == 0x78)) return &m;
     return nullptr;
 }
 bool inst_attr(int aid) { return aid == 0x4c || aid == 0x13 || aid == 0x4e; }
@@ -210,7 +213,7 @@ Mat to_ps4(int aid, const Mat &val, size_t nv) {
     if (val.rows != nv) throw Stop("ValueError: attribute rows");
     for (size_t i = 0; i < nv; i++)
         for (size_t c = 0; c < k; c++) v.at(i, c) = val.at(i, c);
-    if ((aid == 2 || aid == 0x15) && val.cols < 4)
+    if ((aid == 2 || aid == 0x15 || aid == 0x78) && val.cols < 4)
         for (size_t i = 0; i < nv; i++) v.at(i, 3) = 1.0;
     if (aid == 0x15 && val.cols < 3)
         for (size_t i = 0; i < nv; i++)
@@ -225,7 +228,7 @@ Mat to_ps4(int aid, const Mat &val, size_t nv) {
 Mat attr_values(const Pak &p, uint32_t fpg, uint64_t fmt, const bg::Attr &a, const ORef &data, uint32_t nv, const std::map<int, int> &prec) {
     auto pi = prec.find(a.id);
     Mat val = bg::decode_attr(p, fpg, fmt, a, data ? data->first : 0, data ? data->second : 0, nv, pi == prec.end() ? -1 : pi->second);
-    if ((a.id == 0x15 || a.id == 0x4e) && (a.fmt & 0xf0) == 0)
+    if ((a.id == 0x15 || a.id == 0x4e || a.id == 0x78) && (a.fmt & 0xf0) == 0)
         for (double &x : val.v) x = (x + 1.0) / 2.0;   // colour / instance constant: unorm
     return val;
 }
@@ -1281,6 +1284,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
     // U3: materials whose PS3 program multiplies layer 1 diffuse colour by vertex colour (COLOR_1_APPLY_VERTEX_TINT,
     // e.g. Oasis' oas-rock-simple-smooth-01-tint with brightness 5 on pow(vcol, 2.2) ~0.13): mean linear vertex tint
     std::map<std::string, std::array<double, 3>> vcol_tint;
+    std::set<std::string> flow_crust;   // U3: materials whose flowing hot layer is masked by a flowing map (Ruins' lava)
     if (!g_u2 && opt.fixes) {
         std::map<std::string, std::pair<std::array<double, 3>, size_t>> acc;
         std::map<std::string, fp::VertexTint> vt_cache;
@@ -1368,6 +1372,14 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 auto it = own.find(r);
                 return it == own.end() || it->second.empty() ? nullptr : &it->second;
             };
+            // U3: Ruins' lava has no colour map: its flowing layer 1 is the '-detail' map times the '-trans' map (both at the
+            // same moving coordinates) times g_flowMaskStrength and the second vertex colour, over the dark layer 2. The
+            // colour slots take the '-detail' map, layer 1 a copy with the '-trans' map multiplied in, its brightness the
+            // strength, and the vertex blend, which on PS4 is the amount of layer 2, the inverse of the vertex colour
+            if (!g_u2 && opt.fixes && !pe->twin && !own_get("color") && own_get("detail") && own_get("trans") && bg::param(pe->ps3params, "g_flowMaskStrength")) {
+                own["color"] = own["detail"];
+                flow_crust.insert(n);
+            }
             // U3: when a material lists multiple '-normal' textures, pass 0 (main lighting pass) may list a
             // normal map only read for its .z specular mask (e.g. Lab maps: des-vil-stucco-002-normal.tga in pass 0,
             // lab-concrete-001-normal.tga in pass 1 G-buffer normal pass). Put pass 1's normal map(s) first so
@@ -1799,7 +1811,8 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
             if (!g_u2 && opt.fixes && rec0.shader == "prime-shader.fx") {
                 for (int d = 1; d <= 2; d++) {
                     const std::string ds = std::to_string(d);
-                    if (has_feat(("COLOR_" + ds + "_APPLY_COLOR_TINT").c_str())) continue;
+                    const PakTexture *crust = d == 1 && flow_crust.count(n) ? ps3tex_get(own["trans"][0]) : nullptr;
+                    if (has_feat(("COLOR_" + ds + "_APPLY_COLOR_TINT").c_str()) && !crust) continue;
                     const bool alpha = transp || has_feat(("COLOR_4_APPLY_MASK_COLOR_MAP_" + ds + "_A").c_str()) || has_feat(("COLOR_5_APPLY_MASK_COLOR_MAP_" + ds + "_A").c_str());
                     const std::vector<double> *t3p = bg::param(pe->ps3params, "g_colorTint" + ds);
                     const std::vector<double> *b3p = bg::param(pe->ps3params, "g_colorBrightness" + ds);
@@ -1815,7 +1828,8 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         mG *= vt[1];
                         mB *= vt[2];
                     }
-                    if (std::fabs(mR - 1.0) <= 0.02 && std::fabs(mG - 1.0) <= 0.02 && std::fabs(mB - 1.0) <= 0.02) continue;
+                    if (crust && has_feat("COLOR_1_APPLY_COLOR_TINT")) mR = mG = mB = 1.0;
+                    if (!crust && std::fabs(mR - 1.0) <= 0.02 && std::fabs(mG - 1.0) <= 0.02 && std::fabs(mB - 1.0) <= 0.02) continue;
                     const std::string cslot = "g_tNdFetchColor" + ds + "Map";
                     for (auto &bd : mw.binds) {
                         if (bd.param != cslot || !bd.e) continue;
@@ -1826,13 +1840,13 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         std::string stem = s_.substr(s_.rfind('/') == std::string::npos ? 0 : s_.rfind('/') + 1);
                         if (ends_with(stem, ".tga")) stem = stem.substr(0, stem.size() - 4);
                         const std::string st_ = u3::fmt("art/generated/u3mp/tint/%s-t%d-%d-%d%s.tga", stem.c_str(), int(std::nearbyint(mR * 1000.0)),
-                                                        int(std::nearbyint(mG * 1000.0)), int(std::nearbyint(mB * 1000.0)), alpha ? "a" : "");
+                                                        int(std::nearbyint(mG * 1000.0)), int(std::nearbyint(mB * 1000.0)), crust ? "x" : alpha ? "a" : "");
                         const std::string path_ = cook_prefix() + st_ + "/" + u3::fmt("%016llX", (unsigned long long)sidu(st_)) + ".ndb";
                         TexP et_;
                         if (auto te = tex_entries.find(path_.substr(0, path_.size() - 4)); te != tex_entries.end()) et_ = te->second;
                         else {
                             bool bc3 = false;
-                            const auto tv = fp::tint_texels(p, *t3_, mR, mG, mB, alpha, bc3);
+                            const auto tv = fp::tint_texels(p, *t3_, mR, mG, mB, alpha, bc3, crust);
                             if (!tv) continue;
                             const auto &[tl_, w_, h_, mp_] = *tv;
                             const uint32_t hsh_ = sidu(after_prefix(path_));
@@ -2229,6 +2243,14 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     }
                 }
             }
+            if (flow_crust.count(n)) {
+                const double k = (*bg::param(pe->ps3params, "g_flowMaskStrength"))[0];
+                for (MatParam &mp : mw.rec.params) {
+                    if (mp.name == "g_colorBrightness1") set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * k));
+                    if (mp.name == "g_blendSoftness_blendOffset_linearBlendOffset") set_first_float(mp.vals, 1.0);
+                    if (uv_kept && (mp.name == "g_colorBrightness1" || starts_with(mp.name, "g_blendSoftness"))) (*uv_kept)[n].insert(mp.name);
+                }
+            }
             if (auto so = soft_override.find(n); so != soft_override.end())
                 for (MatParam &mp : mw.rec.params)
                     if (mp.name == "g_blendSoftness_blendOffset_linearBlendOffset") set_first_float(mp.vals, so->second);
@@ -2258,10 +2280,14 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 if (cs.size() == 1 && *cs.begin() == "TEX0.xy") k = 1;
                 else if (cs.size() == 1 && *cs.begin() == "TEX0.zw") k = 2;
                 else if (!g_u2 && has_t0xy && has_t0zw && cs.size() == 1 && *cs.begin() == "TEX6.xy") k = 3;
+                else if (!g_u2 && cs.count("TEX6.xy") && cs.count("TEX6.zw") && bg::param(pe->ps3params, "g_flowTimeIntervalInSecs")) k = 9;   // (flowing)
                 auto [it, fresh] = slot3.emplace(s, k);
                 if (!fresh && it->second != k) it->second = 0;
             }
             auto scale3 = [&](int k) {
+                if (k == 9)   // the vertex program scales the flowing coordinates by the first UV scale of the main pass
+                    for (const auto &[pn, pv] : pe->ps3params)
+                        if (starts_with(pn, "g_uvScale") && !pv.empty()) return pv[0];
                 const std::vector<double> *v = bg::param(pe->ps3params, "g_uvScale" + std::to_string(k));
                 if (!v && k == 1) v = bg::param(pe->ps3params, "g_uvScale");
                 return v && !v->empty() ? (*v)[0] : 1.0;
@@ -2286,7 +2312,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     continue;
                 int uv = 1;
                 for (int d = 2; d <= 4; d++)
-                    if (has_feat(pre + std::to_string(d))) uv = d;
+                    if (has_feat(pre + std::to_string(d)) || (has_feat(pre + "FLOW") && has_feat("UV_FLOW_USE_UV" + std::to_string(d)))) uv = d;
                 const double s = scale3(si->second);
                 vote_any[uv].insert(s);
                 if (starts_with(bd.param, "g_tNdFetchColor")) vote_col[uv].insert(s);
@@ -2471,7 +2497,8 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
         }
         return it->second;
     };
-    for (const auto &[aid, m] : ATTR) fmt_entry(m.slot, m.ty);
+    for (const auto &[aid, m] : ATTR)
+        if (aid != 0x78) fmt_entry(m.slot, m.ty);   // (the second vertex colour: only when a mesh has one)
     P.item("RAW_DATA", fmt_blob);
     std::unordered_map<Bytes, std::shared_ptr<Blob>, BytesHash> stream_cache;
     struct StreamIn {
@@ -2651,10 +2678,13 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                             Mat d(b->nv, size_t(am.nc));
                             if (aid == 2 || aid == 0x15)
                                 for (size_t i = 0; i < b->nv; i++) d.at(i, 3) = 1;
+                            if (aid == 0x78) std::fill(d.v.begin(), d.v.end(), 1.0);
                             parts.push_back(d);
                         }
                     }
                     Mat arr = concat(parts, size_t(am.nc));
+                    if (aid == 0x78 && flow_crust.count(g.mat))
+                        for (size_t i = 0; i < arr.rows; i++) arr.at(i, 0) = 1.0 - arr.at(i, 0);
                     st.push_back({am.slot, am.ty, stream_bytes(am.ty, arr)});
                     if (aid == 1) posarr = arr;
                 }

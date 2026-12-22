@@ -1992,7 +1992,7 @@ std::vector<LayerTint> own_tints(const bg::Params &p3, int layers) {
     return out;
 }
 
-std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3) {
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3, const PakTexture *mask) {
     auto decoded = [&](const PakTexture &x) {   // the largest level as the PS3 sampler returns it; empty: not a DXT picture
         const auto f = tc::ps3_format(x);
         if (!f || (f->kind != "DXT1" && f->kind != "DXT5" && f->kind != "DXT3") || x.type == 2) return tc::Img();
@@ -2019,6 +2019,15 @@ std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const
             lv[i * 4 + c] = std::min(std::max(srgb2lin(double(img.px[i * 4 + c]) / 255.0) * mult[c], 0.0), 1.0);
         lv[i * 4 + 3] = img.px[i * 4 + 3] / 255.0;
         bc3 = bc3 || (alpha && img.px[i * 4 + 3] != 255);
+    }
+    if (mask) {   // (read linear)
+        const tc::Img mi = decoded(*mask);
+        if (mi.px.empty()) return std::nullopt;
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                const double g = mi.px[(size_t(uint64_t(y) * mi.h / h) * mi.w + size_t(uint64_t(x) * mi.w / w)) * 4 + 1] / 255.0;
+                for (int c = 0; c < 3; c++) lv[(size_t(y) * w + x) * 4 + c] *= g;
+            }
     }
     Bytes all;
     uint32_t lw = w, lh = h, n = 0;

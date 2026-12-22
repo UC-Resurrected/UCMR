@@ -928,6 +928,7 @@ struct M3 {
     // U3: the features that carry the PS3 material's glow, ripples and caustics (own_effects), each with what losing it costs
     std::vector<std::pair<std::string, int>> effect3;
     bool glow3 = false, anim3 = false;   // U3: the PS3 material glows (strength x mask strength above 0) / sets g_anim* constants
+    bool flow3 = false;                  // U3: its colour or blend map flows along the vertex colour's direction (two phases)
     bool facing2 = false;                // U3: it has a facing tint on layer 2 (two layers of one colour map: a lamp and its lit glass)
     // U3: the lighting / layer features the PS3 program decides (fp::program_features) and the layers whose own colour
     // map masks the specular light (fp::colour_spec_mask)
@@ -1103,7 +1104,7 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
         if (f.bad[i]) {
             bool skip = (m.dis3 && f.dist[i]) || (m.ov && has(f.feats[i], "OVERLAY")) || (m.caustics3 && has(f.feats[i], "CAUSTICS"));
             skip = skip || (ripples3 && has(f.feats[i], "RIPPLES") && !has(f.feats[i], "VERTEX"));
-            skip = skip || aovf.count(f.feats[i]);
+            skip = skip || aovf.count(f.feats[i]) || (m.flow3 && (has(f.feats[i], "USE_UVFLOW") || starts_with(f.feats[i], "UV_FLOW_USE_")));
             if (m.vovl > 0) {
                 const std::string ds = std::to_string(m.vovl);
                 skip = skip || f.feats[i] == "COLOR_" + ds + "_APPLY_OVERLAY_TEXTURE" || f.feats[i] == "COLOR_" + ds + "_VERTEX_OVERLAY_CONTROL" ||
@@ -1885,6 +1886,19 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     else it->second++;
                 }
                 m.effect3 = own_effects(p3);
+                // a surface that flows: the PS3 program reads its maps twice, half a period apart, at the two coordinate
+                // pairs its vertex program moves along the vertex colour's direction, and fades between them (the crust on
+                // Ruins' lava)
+                if (bg::param(p3, "g_flowTimeIntervalInSecs"))
+                    for (const auto &[full, cs] : fp::texture_coords(progs3, n)) {
+                        if (!cs.count("TEX6.xy") || !cs.count("TEX6.zw")) continue;
+                        const std::string r = tex_role_final(std::regex_replace(short_of(full), std::regex(R"(/[0-9A-F]{16}(\.ndb)?(\.error)?$)"), "")).value_or("");
+                        const std::string f = r == "color" ? "COLOR_1_COLOR_MAP_USE_UVFLOW" : r == "blend" || r == "trans" ? "BLEND_FACTOR_USE_UVFLOW" : "";
+                        if (f.empty()) continue;
+                        m.flow3 = true;
+                        m.effect3.push_back({f, 60});
+                    }
+                if (m.flow3) m.effect3.push_back({"UV_FLOW_USE_VERTEX_COLOR", 60});
                 m.glow3 = !m.effect3.empty() && m.effect3[0].first == "FINAL_COLOR_INCANDESCENCE";
                 for (const auto &[k, v] : p3) m.anim3 = m.anim3 || starts_with(k, "g_anim");
                 m.need3 = fp::program_features(progs3, n);
@@ -1939,7 +1953,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     int d;
                     if (!uvp(k, d) || v.empty() || d < 1 || d > 4 || (d >= 2 && !m.two3) || (d == 2 && zw_grime_only)) continue;
                     const double a = std::fabs(v[0]);
-                    if (a >= 1.5 || a <= 1.0 / 1.5) m.uvfar |= 1u << d;
+                    if (!m.flow3 && (a >= 1.5 || a <= 1.0 / 1.5)) m.uvfar |= 1u << d;
                 }
         }
         struct Best {
