@@ -101,6 +101,17 @@ double channel_mean(const Pak &p, const std::string &full, char c, bool gamma);
 // U3: colour layer (1 or 2, else 0) whose PS3 program blends an overlay colour map over it using f[COL0].y
 // (retail: COLOR_<d>_APPLY_OVERLAY_TEXTURE + COLOR_<d>_VERTEX_OVERLAY_CONTROL, e.g. horse-cliff-rock-two-layer-sand-slope-*)
 int vertex_overlay_layer(Ps3Programs &P, const std::string &name);
+// U3: an overlay whose colour map carries its own mask in the alpha channel, read with UV set 2 (f[TEX0].zw): colour =
+// lerp(below, overlay.rgb, overlay.a) (painted markings, logos, stencils), in the order the program lays them on. layer: the
+// colour layer it lies on (1 or 2), 3 when it covers the finished blend of the two or another overlay. vertex: the alpha is
+// scaled by the vertex colour. Retail: COLOR_<layer>_OVERLAY_MASK_OVERLAY_TEXTURE_A with COLOR_<layer>_OVERLAY_USE_UV2 (and
+// COLOR_<layer>_VERTEX_OVERLAY_CONTROL)
+struct AlphaOverlay {
+    int layer = 0;
+    bool vertex = false;
+    std::string full;
+};
+std::vector<AlphaOverlay> alpha_overlays(Ps3Programs &P, const std::string &name);
 // U3: colour layer (1, else 0) whose PS3 program multiplies its diffuse colour by f[COL0].rgb (retail: COLOR_1_APPLY_VERTEX_TINT)
 struct VertexTint {
     int layer = 0;
@@ -108,7 +119,15 @@ struct VertexTint {
 };
 VertexTint vertex_tint(Ps3Programs &P, const std::string &name);
 // U3: linear RGB tint (mR, mG, mB) baked into an sRGB BC1 copy (PS4 tiled, full mip chain) of a PS3 colour texture
-std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB);
+// alpha: keep the texture's alpha (a BC3 copy) when it has one; `bc3` says which it became. mask: multiply by the green of
+// this second texture, read with the same coordinates
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3, const PakTexture *mask = nullptr);
+// U3: the colour layers (1 to `layers`) whose g_colorTint<d> x g_colorBrightness<d> is not 1
+struct LayerTint {
+    int layer = 0;
+    double rgb[3] = {1, 1, 1};
+};
+std::vector<LayerTint> own_tints(const bg::Params &p3, int layers);
 // U3: a '-detail' (grime / streak) map that the PS3 program multiplies straight into one colour map's layer: one channel
 // of the detail read is a factor of the colour read (only copies and scalings in between: the layer's tint and
 // brightness), so on PS3 the layer is colour * tint * brightness * detail. Fort's stone ground: brightness 5 on a dark
