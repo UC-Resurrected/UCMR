@@ -87,7 +87,7 @@ given there.
 | `u3x_level_want_entry` | `uint8_t *u3x_level_want_entry(uintptr_t base, uint32_t sid)` | G39 4.1: the first entry of the **level** want list with this sid, or null (also null when that list's pointer is not plausible or its count is above 4096); reads only |
 | `u3x_actor_want` | `int u3x_actor_want(uintptr_t base, void *s, const char *name)` | G39 4.2 with Clarification 1: wants an actor package without waiting (appends {hash, sid, 0, flags 1} to the actor want list); 1 = already in a want list, 2 = added, 0 = cannot |
 | `u3x_level_state` | `uint32_t u3x_level_state(uintptr_t base, void *s, uint32_t sid)` | G39 2.4: low 8 bits of the level's state (8 = loaded) through native 42, 0xff without the level or without native 42 |
-| `u3x_netgame_type` | `int32_t u3x_netgame_type(uintptr_t base, void *s)` | the existing one-liner (G40 2.4): the s32 at +0xc of the current net game entry, 0 when there is none |
+| `u3x_netgame_type` | `int32_t u3x_netgame_type(uintptr_t base, void *s)` | the existing one-liner (G40 section 4): the s32 at +0xc of the current net game entry, 0 when there is none |
 | `u3h_stage_unwant` | `int u3h_stage_unwant(uintptr_t base, uint32_t sid)` | removes every entry with this sid from both want lists, closing the gaps; result = number of entries removed |
 | `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *text)` | the game's 32-bit name id of a text (G39 2.4: CRC-32, polynomial 0x04C11DB7, MSB first, start 0, no final inversion) |
 | `u3h_so_note` | `void u3h_so_note(const char *a, const char *name, int32_t v, const char *b)` | one line for the session log: a fixed prefix, `a` (when not null), `name` (when not null, at most 20 characters), `v` in decimal (only when v ≥ 0), `b` (when not null) |

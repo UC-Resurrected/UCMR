@@ -49,14 +49,14 @@ net update, also main thread).
 |---|---|---|
 | late join, time | `int u3x_round_mostly_over(int32_t limit, int32_t elapsed)` | as G35 2.2 |
 | late join, score | `int u3x_match_nearly_decided(int32_t lead_wins, int32_t rounds, int32_t round)` | as G35 2.2 |
-| weapon bar answer | `int u3x_comp_weapon_answer(uint32_t query, uint32_t weapon, int locked, int32_t *answer)` | as G23 2.2 |
+| weapon bar answer | `int u3x_comp_weapon_answer(uint32_t query, uint32_t weapon, int locked, int32_t *answer)` | as G23 section 3 |
 | LAN address book | `void u3x_lan_address(uint32_t *count, uint8_t *records, const char *name, uint32_t ip)` | C `lnb_cm_lanaddr` passes (CM + 0x488c, CM + 0x4890, name, ip), CM = image 0x17f31b0 |
 | net player id | `uint32_t u3x_net_player_id(const uint8_t *np)` | as G12 2.2 |
 | tracker id | `uint32_t u3x_rp_trk_id(const uint8_t *tr)` | same value as `u3x_net_player_id`; may simply call it |
 | tag test | `int u3x_has_tag(const uint8_t *bucket_head, const uint8_t *tags, uint32_t id)` | as G46 2.2 |
 | score member | `int u3x_score_member(const uint8_t *S, uint32_t id)` | as G44 2.2 |
 | weapon → number | `uint32_t u3x_weapon_stat_number(const uint32_t *fixed, const uint32_t *extra, uint32_t weapon)` | as G46 2.2 |
-| number → weapon | `uint32_t u3x_weapon_for_stat(const uint32_t *fixed, const uint32_t *extra, uint32_t number)` | as G45 2.2 |
+| number → weapon | `uint32_t u3x_weapon_for_stat(const uint32_t *fixed, const uint32_t *extra, uint32_t number)` | as G45 section 3 |
 | entry by address | `uint8_t *u3x_entry_by_address(uint8_t *entries, uint32_t ip, uint32_t port)` | as G11 2.2 |
 | entry by id | `uint8_t *u3x_entry_by_id(uintptr_t base, int32_t id)` | as G12 2.2 |
 | connection state | `int32_t u3x_connection_state(uintptr_t base, int32_t id)` | as G14 2.2 |
@@ -91,7 +91,7 @@ net update, also main thread).
 | `u3h_bc_state` | `volatile uint32_t *u3h_bc_state(int which)` | address of a C diagnostic word: 0 = "where", 1 = "reads" |
 | `u3x_loc_now` | `int32_t u3x_loc_now(uintptr_t base)` | s32 at image 0x17b4ba4 (local clock, 300 ticks per second) |
 | `u3x_np_has_effect` | `int u3x_np_has_effect(void *s, uint8_t *p, uint32_t h)` | G40: one native 56 call; non-zero when `p` has effect `h` |
-| `u3x_handle_obj_valid` | `int u3x_handle_obj_valid(uint8_t *h)` | G40 3.4: a game handle still names its object |
+| `u3x_handle_obj_valid` | `int u3x_handle_obj_valid(uint8_t *h)` | G40 5.5: a game handle still names its object |
 | `u3x_respawn_tick` | `void u3x_respawn_tick(uintptr_t base, void *s, uint8_t *p, int idx)` | G40: the respawn state machine of one local player |
 | `u3x_net_player_in_game` | `int u3x_net_player_in_game(const uint8_t *np)` | u8 +0xe1 non-zero and u8 +0x5e4 zero |
 | `GtStream` | `struct GtStream { uint32_t *words; uint32_t pos, max, x, pad; }` | G12 3.8 |

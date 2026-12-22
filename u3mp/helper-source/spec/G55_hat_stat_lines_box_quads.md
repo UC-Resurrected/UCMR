@@ -243,7 +243,7 @@ The C wrappers stay as they are.
 | 0x1b6a7c0 | u32: number of rows of the hat list shown |
 | 0x1b6a7c8 | pointer to the hat table (may be null): +0 u32 entry count, +8 pointer to the entries (may be null); an entry is 0x38 bytes with the hat's u32 item id at +0 |
 | 0x2208000 | array of u32, one per list row: the row's index into the hat table |
-| 0x640ac0 | game function "lay an item out" (as G22 3.8): integers 1 = address of the laid-out item it fills (0x80 bytes, 16-byte aligned; +0x3c float word width, +0x40 float word height), 2 = address of an item description of 12 words (16-byte aligned), 3 = text or 0, 4 = address of two float words (box width, height; 16-byte aligned), 5 = address of four zero words (16-byte aligned), 6 = 0xffffffff; two stack words 0 and 0; float register 0 = a scale |
+| 0x640ac0 | game function "lay an item out" (as G22 10.1): integers 1 = address of the laid-out item it fills (0x80 bytes, 16-byte aligned; +0x3c float word width, +0x40 float word height), 2 = address of an item description of 12 words (16-byte aligned), 3 = text or 0, 4 = address of two float words (box width, height; 16-byte aligned), 5 = address of four zero words (16-byte aligned), 6 = 0xffffffff; two stack words 0 and 0; float register 0 = a scale |
 | 0x63d6f0 | game function "draw a laid-out item" (A.3): integers 1 = the UI object, 2 = draw context, 3 = address of a style block of 10 float words (16-byte aligned), 4 = address of the laid-out item, 5 = address of the rectangle (4 float words, 16-byte aligned), 6 = horizontal alignment; stack words: vertical alignment, then 0xffffffff; float register 0 = 0.0 |
 
 Both are called through the call block: i[0..5] = the integers (32-bit values zero-extended), x[0] = the float
