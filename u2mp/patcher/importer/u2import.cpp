@@ -3123,7 +3123,18 @@ int main(int argc, char **argv) {   // Linux: the arguments are UTF-8 already
             std::fprintf(stderr, "usage: u2import --ps4 <folder> --ps3 <folder> --out <folder> [options] | --shipped-id\n");
             return 2;
         }
-        return Importer(a).run();
+        const std::string server = a.server_only || !a.only.empty() ? std::string() : servers::last_used(P(a.out));
+        const int done = Importer(a).run();
+        // then the files of the server the player had last, from its game data on this PC (no server asked): PLAY finds
+        // them ready (Importer::place) and does not make them while the player waits for the game
+        if (done == 0 && !server.empty()) {
+            Args s = a;
+            s.dns = server;
+            s.server_only = s.no_fetch = true;
+            s.update = s.keep_ps3 = false;
+            Importer(s).run();
+        }
+        return done;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "u2import: %s\n", e.what());
         return 1;

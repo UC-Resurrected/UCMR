@@ -29,7 +29,11 @@
 
 namespace u3imp::servers {
 
-std::string id_of(const std::string &dns);                    // "" -> "local"
+std::string id_of(const std::string &dns);                    // "" -> "local"; a server's <id> is taken as it is
+// The server whose files the player had last: the one in place, else (the import's own set is in place, as after an
+// update) the one whose set was made last. "" when none was used yet. Read before an import, which makes that server's
+// set again after its own files: the game then finds it ready at PLAY instead of making it there.
+std::string last_used(const fs::path &data);
 inline const char *const BASE = "base";                       // the import's own set (u3import / u2import, no server)
 fs::path folder(const fs::path &data, const std::string &id);   // <data>/servers/<id>
 
