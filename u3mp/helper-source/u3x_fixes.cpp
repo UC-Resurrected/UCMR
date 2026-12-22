@@ -7027,7 +7027,7 @@ namespace r2_G20 {
 // Invites tab, the click on an invite row, Accept, the "let me join your party" request and the end of the
 // "Creating Party..." popup. The invite manager (part B) is reached only through the C part's u3h_fi_... exports.
 
-// ---- existing type of the C++ part (G18 2.2); drop this definition where the file already has it
+// ---- existing type of the C++ part (G18 section 3); drop this definition where the file already has it
 
 // ---- functions of the C part, of other groups and of the shared tools (spec 2.2)
 extern "C" {

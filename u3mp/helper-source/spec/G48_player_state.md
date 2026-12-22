@@ -544,7 +544,7 @@ Mask 0x23b; one message sent with mask 0x23b; ec[60] = 1, ec[61] = 1, ec[64] = 1
 
 | Case | Outcome |
 |---|---|
-| same world, `np`'s +0x1e8 = 1 (SCR 1), every screen-0 W = +infinity | slot 0 (`np`, +0x1e8 = 1) has no part; slots 1..9 due by their screen-1 W; mask 0x3fe |
+| plain world (the line above the slot table, without its setups), `np`'s +0x1e8 = 1 (SCR 1), every screen-0 W = +infinity | slot 0 (`np`, +0x1e8 = 1) has no part; slots 1..9 due by their screen-1 W; mask 0x3fe |
 | SCR = 2 | no slot takes part; ec[60] = 1, nothing sent |
 | multiplayer byte 0 | ec[60] = 1, nothing sent |
 | ec[0] bit 0x100 set, or `player` null, or `player` + 0x138 null | nothing at all, ec[60] unchanged |

@@ -391,24 +391,23 @@ None.
 
 ## 9. Clarifications (tester, 2026-11-14)
 
-Facts confirmed by the old-versus-new test `reimpl2\film_block\test_film.cpp` (old = the v7.212 functions, new =
-`reimpl2\film_helpers\part.cpp`, `reimpl2\film_maths\part.cpp`, `reimpl2\film_cameras\part.cpp`).
+Facts confirmed by the old-versus-new test (old = the v7.212 functions, new = `reimpl2/film_helpers/part.cpp`).
 
 1. The helpers part holds 4.7 to 4.12.
-4. 4.12: the screenshot step is delivered as
+2. 4.12: the screenshot step is delivered as
    `extern "C" int u3x_rp_screenshot_step(uintptr_t base, uint8_t *st, uint8_t *own)`, not as the file-private
    `rp_screenshot_step`; its caller `u3x_rp_update` has to use that name. Behaviour as described.
-5. 4.7, camera types: the new part keeps one 0x28-byte object per kind in its zero-initialised storage, 16-aligned
+3. 4.7, camera types: the new part keeps one 0x28-byte object per kind in its zero-initialised storage, 16-aligned
    and apart from each other; the first call per kind makes exactly one hash call, later calls none (checked on the
    new part's own objects as loaded).
-6. 4.11 and section 6 item 9, without a net game (byte 0x17d5c61 = 0): the old code compiled for the host does not
+4. 4.11 and section 6 item 9, without a net game (byte 0x17d5c61 = 0): the old code compiled for the host does not
    fault. The compiler drops the null case (a read through a null pointer cannot happen in a valid program), so
    the network id is read from the first tracker at 0x17cb3f0 whatever the byte says. The new code reads it the
    same way, without looking at the byte. What the shipped helper does in that case was not checked; it cannot
    occur while a film plays.
-7. 4.10, `u3x_ovr_byte`: "(old value AND 0xdb) OR 4" clears bit 0x20 and sets bit 0x04; the other bits stay.
+5. 4.10, `u3x_ovr_byte`: "(old value AND 0xdb) OR 4" clears bit 0x20 and sets bit 0x04; the other bits stay.
    `frames + 1` and the time sum wrap as 32-bit values in all three override functions.
-8. Everything else of 4.7 to 4.12 is confirmed as described: block contents, bridge slots, the order and the
+6. Everything else of 4.7 to 4.12 is confirmed as described: block contents, bridge slots, the order and the
    arguments of the game calls, the fields written.
-9. Not covered: `u3x_rp_hud_fade` (inventory group G01, C++ "moved as written", next to `u3x_rp_hud_flag` in the
+7. Not covered: `u3x_rp_hud_fade` (inventory group G01, C++ "moved as written", next to `u3x_rp_hud_flag` in the
    old source) is described by none of the three film specs.

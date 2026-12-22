@@ -441,7 +441,7 @@ The cost is not taken from the cash, the level is not checked (that is `can`'s j
 - The two entry points are `extern "C"` with the exact signatures of section 2. Put internals in your own namespace
   (not `g26`, which the remaining G26 functions of section 3 keep using) inside an anonymous namespace.
 - The text buffer at `s` + 0x2c80 is shared; write nothing outside it. The texts this group composes itself are at
-  most 27 bytes with the NUL; game texts are bounded by the size passed to `u3h_text_num` / written by
+  most 28 bytes with the NUL; game texts are bounded by the size passed to `u3h_text_num` / written by
   `u3x_mission_time_text` (at most 64 bytes).
 
 ## 11. Kept functions

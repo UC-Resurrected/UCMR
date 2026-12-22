@@ -156,7 +156,7 @@ in count and order, as long as every handle is released and the outcomes below h
 
 | Where | Arguments | Meaning |
 |---|---|---|
-| party lock = the pointer at (table + 0x40), table = the pointer at backend + 0 (may be null) | (backend, party session = address of image offset 0x17dc298, s32 1); result unused | Locks the party session. |
+| party lock = the pointer at (table + 0x40), which may be null; table = the pointer at backend + 0 | (backend, party session = address of image offset 0x17dc298, s32 1); result unused | Locks the party session. |
 | native 2 = the pointer at `s` + 784 (may be null) | (net game manager = address of image offset 0x17cb060, s32 index, null pointer, u32 0xc); result unused | Selects a net game; index -1 = none. |
 | image offset 0x652200 | (the menu = address of image offset 0x17bd080, s32 0); result unused | Steps the menu back one page. |
 
