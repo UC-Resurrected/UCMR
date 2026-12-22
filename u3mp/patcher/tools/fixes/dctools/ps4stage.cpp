@@ -796,6 +796,58 @@ std::shared_ptr<Blob> convert_light_table(const Pak &p, AutoPages &P, const std:
                                           const std::string &stage = "");
 std::shared_ptr<Blob> water_blob(const Pak &p, const std::function<std::string(const std::string &)> &matkey);
 
+// CAMERA_TABLE_1: {name, 13 words, 0} per camera, then the names, each 16-aligned; nothing when the PS3 level has none
+std::shared_ptr<Blob> camera_blob(const Pak &p) {
+    const auto its = p.items_of("CAMERA_TABLE_1");
+    const uint32_t n = its.empty() ? 0 : p.pu32(its[0].page, its[0].data_off());
+    if (!n) return nullptr;
+    auto o = blob("cameras");
+    o->u32(n).u32(PAD32).ptr(o, 0x10);
+    const Ref cams = bg::need(p, its[0].page, its[0].data_off() + 4);
+    auto align16 = [](uint64_t v) { return (v + 15) / 16 * 16; };
+    uint64_t at = align16(0x10 + 0x48ull * n);
+    std::vector<std::string> names;
+    for (uint32_t k = 0; k < n; k++) {
+        const uint64_t c = cams.second + 0x3cull * k;
+        const Ref s = bg::need(p, cams.first, c);
+        names.push_back(p.pstr(s.first, s.second));
+        o->ptr(o, int64_t(at));
+        for (uint32_t j = 1; j < 14; j++) o->u32(p.pu32(cams.first, c + 4 * j));
+        o->u32(PAD32).u64(0);
+        at = align16(at + names.back().size() + 1);
+    }
+    for (const std::string &s : names) {
+        while (o->size() % 16) o->u32(PAD32);
+        o->cstr(s);
+        o->raw(Bytes(align16(o->size()) - o->size(), 0));
+    }
+    return o;
+}
+// ATTACHED_FG_MAPPING: the background pieces that follow a movable object (Graveyard's boats and buoys). PS3: the count,
+// a pointer to one 4x4 matrix per piece, then {instance, 0, object id, joint id} each. PS4 names the instance by its
+// place in the instance list and has the matrices right behind the entries.
+std::shared_ptr<Blob> attached_blob(const Pak &p, const std::map<Ref, uint32_t> &inst_index) {
+    auto o = blob("afm");
+    const auto its = p.items_of("ATTACHED_FG_MAPPING");
+    const uint32_t pg = its.empty() ? 0 : its[0].page;
+    const uint64_t b = its.empty() ? 0 : its[0].data_off();
+    const uint32_t n = its.empty() ? 0 : p.pu32(pg, b);
+    if (!n) {
+        o->u32(0).u32(PAD32).u64(0).u64(0);
+        return o;
+    }
+    const uint64_t mats = (0x18 + 0x18ull * n + 15) / 16 * 16;
+    o->u32(n).u32(PAD32).ptr(o, int64_t(mats)).u64(0);
+    for (uint32_t k = 0; k < n; k++) {
+        const uint64_t e = b + 0x10 + 0x10ull * k;
+        o->u64(0).u32(inst_index.at(bg::need(p, pg, e))).u32(p.pu32(pg, e + 8)).u32(p.pu32(pg, e + 12)).u32(PAD32);
+    }
+    while (o->size() < mats) o->u32(PAD32);
+    const Ref m = bg::need(p, pg, b + 4);
+    for (uint32_t k = 0; k < 16 * n; k++) o->u32(p.pu32(m.first, m.second + 4ull * k));
+    return o;
+}
+
 Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, const Bundle &bundle, const Options &opt, Uni &U, bool build,
                    std::map<std::string, std::set<std::string>> *uv_kept = nullptr) {
     auto approx = [&] {   // counted in the writing pass (each pass has its own report)
@@ -2448,6 +2500,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
     std::vector<Submesh> subs;
     std::vector<ProtoW> protos;
     std::vector<InstW> insts;
+    std::map<Ref, uint32_t> inst_index;   // PS3 instance -> its place in the list
     for (size_t pi = 0; pi < C.size(); pi++) {
         const bg::Proto &pr = C[pi];
         const std::string pname = "Prototype" + std::to_string(pi) + "." + stage;
@@ -2819,6 +2872,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
             ins.proto = pname;
             ins.id = I.x8 & 0xffff;
             ins.x8 = I.x8;
+            inst_index.emplace(x, uint32_t(insts.size()));
             insts.push_back(std::move(ins));
         }
     }
@@ -3039,17 +3093,19 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
     li->u32(liv);
     auto level_info = P.item("LEVEL_INFO_1", li);
     auto lp = blob("levelpats");
-    lp->u64(0);
+    // the PS3 value with its two words swapped, as every retail U3 level has it (445 of 445)
+    const auto lpi = p.items_of("LEVEL_PATS_1");
+    if (!g_u2 && !lpi.empty()) lp->u32(p.pu32(lpi[0].page, lpi[0].data_off() + 4)).u32(p.pu32(lpi[0].page, lpi[0].data_off()));
+    else lp->u64(0);
     auto level_pats = P.item("LEVEL_PATS_1", lp);
     auto di = blob("debuginfo");
     di->ptr(di, 0x10).u32(PAD32).u32(PAD32);
     di->cstr(bg::utf8_of(stage));
     auto debug_info = P.item("DEBUG_INFO_1", di);
-    std::shared_ptr<PakWItem> afm, tagf;   // retail U2 stages have neither
+    std::shared_ptr<PakWItem> afm, tagf, cams;   // retail U2 stages have none of them
     if (!g_u2) {
-        auto af = blob("afm");
-        af->u32(0).u32(PAD32).u64(0).u64(0);
-        afm = P.item("ATTACHED_FG_MAPPING", af);
+        if (auto cb = camera_blob(p)) cams = P.item("CAMERA_TABLE_1", cb);
+        afm = P.item("ATTACHED_FG_MAPPING", attached_blob(p, inst_index));
         auto tf = blob("tagfloat");
         tf->u32(0);
         tagf = P.item("TAG_FLOAT", tf);
@@ -3141,6 +3197,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
         for (const auto &x : {debug_info, level_pats, et_item, ttab, geo}) targets.push_back(x);
         if (vis) targets.push_back(vis);
         if (light) targets.push_back(light);
+        if (cams) targets.push_back(cams);
         targets.push_back(afm);
         for (const auto &c : colls) targets.push_back(c);
         if (water) targets.push_back(water);
