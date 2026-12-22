@@ -1509,7 +1509,7 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
         if (auto it = tcache.find(key); it != tcache.end()) return it->second;
         tc::Img img;
         if (x.retail && !opt.texdict.empty())
-            if (const auto d = stage::dict_texture_short(opt.texdict.parent_path(), name, 2 * t->width, 2 * t->height)) {
+            if (const auto d = stage::dict_texture_short(opt.texdict.parent_path(), x.retail->path, 2 * t->width, 2 * t->height)) {
                 const auto &[kind, bpb] = tc::DXGI.at(rd32le(&d->desc[0x1c]));
                 const uint32_t w = rd32le(&d->desc[0x28]), h = rd32le(&d->desc[0x2c]);
                 if (const std::string bc = kind.substr(0, 3); bc == "BC1" || bc == "BC2" || bc == "BC3") img = tc::decode(tc::ps4_mip0_linear(d->texels, w, h, bpb), w, h, bc);
