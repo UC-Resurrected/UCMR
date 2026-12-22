@@ -3768,6 +3768,39 @@ std::set<uint32_t> missing_gobos(const Pak &p) {
     return out;
 }
 
+Bytes lights_convert(const fs::path &ps3, const std::string &level) {
+    const Pak p(ps3);
+    PakWriter w;
+    AutoPages P(w);
+    auto words = [&](const char *type, size_t n, bool swap = false) {   // a small item's words; 0 without the PS3 item
+        auto b = blob(type);
+        const auto its = p.items_of(type);
+        for (size_t k = 0; k < n; k++) b->u32(its.empty() ? 0 : p.pu32(its[0].page, its[0].data_off() + 4 * (swap ? n - 1 - k : k)));
+        return P.item(type, b);
+    };
+    std::vector<std::shared_ptr<PakWItem>> targets = {words("LEVEL_INFO_1", 1)};
+    if (!p.items_of("LEVEL_OFFSET_1").empty()) targets.push_back(words("LEVEL_OFFSET_1", 3));
+    auto di = blob("debuginfo");
+    di->ptr(di, 0x10).u32(PAD32).u32(PAD32);
+    di->cstr(bg::utf8_of(level));
+    targets.push_back(P.item("DEBUG_INFO_1", di));
+    targets.push_back(words("LEVEL_PATS_1", 2, true));
+    std::shared_ptr<PakWItem> light;
+    convert_light_table(p, P, [](const std::vector<uint32_t> &) { return std::nullopt; }, light, false, nullptr, level);
+    if (!light) throw Stop("lights: " + level + " has no light table");
+    targets.push_back(light);
+    targets.push_back(P.item("ATTACHED_FG_MAPPING", attached_blob(p, {})));
+    auto tf = blob("tagfloat");
+    tf->u32(0);
+    targets.push_back(P.item("TAG_FLOAT", tf));
+    make_login_and_vram_page(w, w.page(), targets, {});
+    Bytes data = w.build();
+    for (const auto &pg : w.pages)   // break the self-reference cycles (blobs pointing into themselves)
+        for (auto &part : pg->parts)
+            if (auto *it = std::get_if<std::shared_ptr<PakWItem>>(&part)) (*it)->data->relocs.clear();
+    return data;
+}
+
 Bytes stage_convert(const fs::path &ps3, const Options &o) {
     // a projector light can name a texture only another level of its area carries (co-op Syria): its name from there
     std::map<uint32_t, std::string> gobos;

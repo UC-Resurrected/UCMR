@@ -539,6 +539,7 @@ Bytes build(const Row &row, const std::map<std::pair<std::string, std::string>, 
         o.default_lightmaps = default_lightmap_texels();
         return stage::sky_convert(sp, lv, o, upath(g_here + "/data/water_templates.json"));
     }
+    if (m == "lights") return stage::lights_convert(ps3_source(row, idx), row.at("name"));   // C++ (dctools/ps4stage.cpp)
     if (m == "vischeat") return vischeat_convert(ps3_source(row, idx));   // C++ (dctools/vischeat.cpp)
     if (m == "copy") {   // another plan row of this overlay built under this name (Lab map 34's stage is map 14's)
         for (const Row &s : g_plan)
@@ -846,7 +847,7 @@ int levels(const std::vector<std::string> &argv) {
     }
     for (const Row &row : todo) {   // PS3 sources first (one reader at a time); with the RAM cache the prefetch pass extracts them
         const std::string &m = row.at("method");
-        if ((m == "stage" || m == "ingame" || m == "vischeat" || m == "hud" || m == "sky") && (!cache_mb || m == "sky"))
+        if ((m == "stage" || m == "lights" || m == "ingame" || m == "vischeat" || m == "hud" || m == "sky") && (!cache_mb || m == "sky"))
             ps3_source(row, idx);
         // the Lab slices and the copies: their sources here, so no two workers write one scratch file
         if (m == "slice" || m == "havok") ps3_source(row, idx);
@@ -916,7 +917,7 @@ int levels(const std::vector<std::string> &argv) {
         for (size_t i = s; i < e; i++) {
             const Row &r = todo[i];
             const std::string &m = r.at("method");
-            if (m == "stage" || m == "ingame" || m == "vischeat" || m == "hud") {   // straight from the psarc, no scratch file
+            if (m == "stage" || m == "lights" || m == "ingame" || m == "vischeat" || m == "hud") {   // straight from the psarc, no scratch file
                 const fs::path p = ps3_path(r);
                 // pinned in this batch's generation: the cache never drops it while the batch converts (there is no
                 // scratch copy to fall back to); provided again even when an earlier batch has it, since that one's
