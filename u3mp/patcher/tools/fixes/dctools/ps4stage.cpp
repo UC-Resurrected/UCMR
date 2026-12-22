@@ -3674,8 +3674,32 @@ Bytes convert_two_pass(const fs::path &ps3, const std::string &lv, const Plan &p
 
 }  // namespace
 
+uint32_t gobo_hash(const std::string &ps3_path) {
+    const size_t a = ps3_path.find("art/");
+    return a == std::string::npos ? 0 : sid(ps3_path.substr(a));
+}
+// the projector lights' texture hashes the level's own textures do not have (the hash is the string id of 'art/...ndb')
+std::set<uint32_t> missing_gobos(const Pak &p) {
+    std::set<uint32_t> out;
+    for (const PakItem &it : p.items_of("LIGHT_TABLE_1")) {
+        const uint64_t b = it.data_off();
+        const uint32_t n = p.pu32(it.page, b + 0x18);
+        const ORef e = bg::res(p, it.page, b + 0x38);
+        for (uint32_t k = 0; e && k < n; k++) out.insert(p.pu32(e->first, e->second + 0xa0ull * k + 0x3c));
+    }
+    if (!out.empty())
+        for (const PakTexture &t : p.textures()) out.erase(gobo_hash(t.path));
+    return out;
+}
+
 Bytes stage_convert(const fs::path &ps3, const Options &o) {
-    Plan plan = make_plan(ps3, o.res, o.fixes ? o.water_templates : fs::path(), o.exclude, o.fixes ? o.pak_dir : fs::path(), o.pins, o.ptwins, o.u2_any_twin);   // fixes: water templates scored (batch98)
+    // a projector light can name a texture only another level of its area carries (co-op Syria): its name from there
+    std::map<uint32_t, std::string> gobos;
+    if (o.gobo_names)
+        if (const std::set<uint32_t> miss = missing_gobos(Pak(ps3)); !miss.empty()) gobos = o.gobo_names(miss);
+    std::vector<std::string> gobo_shorts;
+    for (const auto &[h, s] : gobos) gobo_shorts.push_back(s);
+    Plan plan = make_plan(ps3, o.res, o.fixes ? o.water_templates : fs::path(), o.exclude, o.fixes ? o.pak_dir : fs::path(), o.pins, o.ptwins, o.u2_any_twin, gobo_shorts);   // fixes: water templates scored (batch98)
     const std::string lv = plan.stage;
     if (o.plan_summary) {
         size_t ne = 0;
@@ -3690,30 +3714,7 @@ Bytes stage_convert(const fs::path &ps3, const Options &o) {
         write_text(o.plan_dir / upath(lv + ".plan.json"), pj);   // as json.dump wrote it (text mode)
     }
     Bundle bundle = extract(o.pak_dir, plan);
-    if (o.gobo && o.gobo->kind == json::Value::Object) {
-        // gobo textures of another level (co-op Syria): the retail PS4 copy goes into the bundle; 'gobo_tex' maps the
-        // PS3 hash the projector light names to it
-        for (const auto &[pk, m] : o.gobo->fields) {
-            const Pak q(o.pak_dir / upath(pk));
-            std::map<std::string, PakTexture> tx;
-            for (const PakTexture &t : q.textures()) tx[short_of(t.path)] = t;
-            for (const auto &[hx, s_] : m.fields) {
-                auto ti = tx.find(s_.s);
-                if (ti == tx.end()) throw Stop("KeyError: gobo texture " + s_.s);
-                const PakTexture &t = ti->second;
-                const uint64_t b_ = q.pbase(t.page) + t.off + 0x20;
-                BundleTex bt;
-                bt.pak = pk;
-                bt.path = t.path;
-                bt.desc = Bytes(q.d.begin() + std::ptrdiff_t(b_), q.d.begin() + std::ptrdiff_t(std::min<uint64_t>(b_ + 0x40, q.d.size())));
-                bt.texels = q.vram_bytes(t.vramOffset, t.vramSize);
-                bundle.tex.push_back(std::move(bt));
-                auto gi = std::find_if(bundle.gobo_tex.begin(), bundle.gobo_tex.end(), [&](const auto &g) { return g.first == hx; });
-                if (gi == bundle.gobo_tex.end()) bundle.gobo_tex.push_back({hx, s_.s});
-                else gi->second = s_.s;
-            }
-        }
-    }
+    for (const auto &[h, s] : gobos) bundle.gobo_tex.push_back({fmt("%08x", h), s});
     std::map<std::string, std::set<std::string>> uv_kept;
     Bytes data = convert_two_pass(ps3, lv, plan, bundle, o, &uv_kept);
     if (o.mapbuild) {

@@ -12,7 +12,6 @@ the latest converter).
 | `levels.cpp` | the driver: skip a file already at its sha256, build the rest, install only a matching build (no backup of the replaced file; an older import's `work/backup-pak23-levels/` is removed) |
 | `data/conv_anim_actors.json` | actor names the converter treats as animated |
 | `data/water_templates.json` | the retail water.fx templates the sky planner scores PS3 water materials against |
-| `data/overrides/overlay-r3/coop-syria-area1.json`, `-area2.json` | `gobo`: the projector-light gobo textures taken from the retail PS4 syria paks |
 
 Methods (C++ files in `dctools/`):
 

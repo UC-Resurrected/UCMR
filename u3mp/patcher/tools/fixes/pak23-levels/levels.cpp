@@ -462,6 +462,33 @@ Bytes hud_convert(const fs::path &retail, const fs::path &ps3) {
     return out;
 }
 
+// The short paths of projector-light textures a level names by hash (stage::gobo_hash) without carrying them: on the PS3
+// another level of its area has the texture. Looked for in the PS3 level paks whose names begin like the row's, the
+// longest common beginning first ("coop-" aside: a co-op level's area is the campaign's), until all are known.
+std::map<uint32_t, std::string> gobo_names(const Row &row, std::set<uint32_t> want, const std::map<std::pair<std::string, std::string>, std::vector<std::string>> &idx) {
+    auto area = [](const std::string &n) { return n.rfind("coop-", 0) == 0 ? n.substr(5) : n; };
+    const std::string own = row.at("src"), me = area(own);
+    std::set<std::pair<int64_t, std::pair<std::string, std::string>>> order;   // (-common length, index key)
+    for (const auto &[k, v] : idx) {
+        const std::string n = area(k.first);
+        size_t c = 0;
+        while (c < n.size() && c < me.size() && n[c] == me[c]) c++;
+        if (k.first != own && c >= me.find('-') && n.find("-ingame") == std::string::npos) order.insert({-int64_t(c), k});
+    }
+    std::map<uint32_t, std::string> out;
+    for (const auto &[c, k] : order) {
+        if (want.empty()) break;
+        const std::vector<std::string> &e = idx.at(k);
+        const Pak q(Psarc(upath(e[5])).read(size_t(std::stoull(e[3]))), k.first + ".pak");
+        for (const PakTexture &t : q.textures())
+            if (want.erase(stage::gobo_hash(t.path))) {
+                const std::string s = t.path.substr(t.path.find("art/"));
+                out[stage::gobo_hash(t.path)] = s.substr(0, s.rfind('/'));   // without the '/<hash>.ndb'
+            }
+    }
+    return out;
+}
+
 Bytes build(const Row &row, const std::map<std::pair<std::string, std::string>, std::vector<std::string>> &idx) {
     const std::string m = row.at("method"), opts_s = row.at("opts"), ver = version_of(row);
     Env opts;
@@ -565,11 +592,11 @@ Bytes build(const Row &row, const std::map<std::pair<std::string, std::string>, 
     o.fixes = true;   // the fixes the old cloud / lost batches made (cloud-batches-r3 / lost-batches-r3) are converter rules now
     o.water_templates = upath(g_here + "/data/water_templates.json");
     o.default_lightmaps = default_lightmap_texels();
-    // data/overrides/<overlay>/<name>.json: 'gobo' = gobo textures taken from another retail pak (co-op Syria)
+    o.gobo_names = [&](const std::set<uint32_t> &want) { return gobo_names(row, want, idx); };
+    // data/overrides/<overlay>/<name>.json
     const fs::path ovf = upath(g_here + "/data/overrides/" + row.at("overlay") + "/" + row.at("name") + ".json");
     json::Value ov;
     if (fs::exists(ovf)) ov = read_json(ovf);
-    if (const json::Value *g = ov.get("gobo"); g && g->truthy()) o.gobo = g;
     // 'templates': {PS3 material: retail template key} the owner approved for a material (kept by the planner)
     if (const json::Value *t = ov.get("templates"))
         for (const auto &[k, v] : t->fields)   // (ASCII names)

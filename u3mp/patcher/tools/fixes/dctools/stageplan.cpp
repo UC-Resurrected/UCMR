@@ -1258,7 +1258,8 @@ const PlanMat *Plan::get(const std::string &n) const {
 }
 
 Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &water_templates, const std::vector<std::string> &also_exclude, const fs::path &pak_dir,
-               const std::map<std::string, std::string> &pins, const std::map<std::string, std::string> &ptwins, bool u2_any_twin) {
+               const std::map<std::string, std::string> &pins, const std::map<std::string, std::string> &ptwins, bool u2_any_twin,
+               const std::vector<std::string> &extra_tex) {
     std::optional<json::Value> wtpl;
     // (no "reed": retail draws its reed mats, thatch and reed plants with non-leaf templates; a GLOBAL_LEAF template
     // sways, and Desert Village's still PS3 thatch moved on one)
@@ -2065,6 +2066,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
     for (const PakTexture &t : p.textures()) shorts.push_back(short_of(t.path));
     for (const std::string &n : order)
         for (const auto &b : out[n].binds) shorts.push_back(b.second);
+    shorts.insert(shorts.end(), extra_tex.begin(), extra_tex.end());
     std::set<std::string> want_done;
     std::set<std::pair<std::string, std::string>> want;
     auto is_srgb_fmt = [](uint32_t fmt) -> int {
