@@ -10,6 +10,8 @@ namespace g57b {
 
 U3X_RO const char name_mark[] = "-multi-emblem-";   // 14 characters
 U3X_RO const char board_mark[] = "boa";             // straight after the mark: a board
+// v7.254 (SPEC-families2 8.1, N17): Airport's blackboard has no mark; PS3 gives it the second emblem block (+0x7e8)
+U3X_RO const char blackboard[] = "art/levels/airport/prototypes/multi/objects/office/air-multi-blackboard.ma";
 
 constexpr int MARK_LENGTH = 14;
 constexpr int MARK_SEARCH_END = 40;      // start positions tried: 0..39
@@ -40,6 +42,13 @@ U3X_FN bool is_board(const char *rest) {
     return true;
 }
 
+// the art name is exactly Airport's blackboard
+U3X_FN bool is_blackboard(const char *name) {
+    int k = 0;
+    while (blackboard[k] && name[k] == blackboard[k]) k++;
+    return !blackboard[k] && !name[k];
+}
+
 // The player whose emblem is shown: the leading team's in a match, else (or when there is none) the local one.
 U3X_FN const uint8_t *shown_player(uintptr_t b) {
     const uint8_t *player = nullptr;
@@ -64,8 +73,9 @@ U3X_FN void wall_object(uint8_t *object, const uint8_t *player, uint64_t default
     const char *name = rd<const char *>(art, 0x48);
     if (!name) return;
     const char *rest = after_mark(name);
-    if (!rest) return;
-    const bool board = is_board(rest);
+    const bool blackboard_object = !rest && is_blackboard(name);
+    if (!rest && !blackboard_object) return;
+    const bool board = blackboard_object || is_board(rest);
 
     uint32_t *ec = ec_words();
     uint64_t record = player ? rd<uint64_t>(player, board ? 0x7e8 : 0x7f0) : 0;

@@ -25,6 +25,7 @@ uint8_t u3x_member_status(int custom_game, int guest_waiting, int host_playing);
 uint8_t u3x_member_start(int at_start, uint64_t followed, uint64_t room);
 int u3x_session_host(const uint8_t *s);
 int64_t u3x_lnb_s12(void *be, uint8_t *ss, const uint8_t *data, uint32_t len);
+uint64_t u3x_start_md_room(uintptr_t base, uint64_t room);   // v7.253 start block (end of the file, A5 R9)
 
 // this part (spec 2.3)
 int64_t u3x_onb_s8(void *be, uint8_t *ss, uint32_t v);
@@ -112,24 +113,7 @@ U3X_FN static void send_room_name(uint8_t *ss) {
 
 // Match start (spec 6.3 step 2): a net player for every member, unless the local one exists already.
 U3X_FN static void make_net_players(uintptr_t base, uint8_t *ss) {
-    if (at<void *>(base + IMG_LOCAL_NET_PLAYER)) {
-        u3h_cg_log(t_there, -1);
-        return;
-    }
-    int32_t made = 0;
-    for (uint32_t i = 0; i < 10; ++i) {
-        uint8_t *member = ss + SS_MEMBERS + i * SS_MEMBER_SIZE;
-        if (!member[0x25]) continue;   // slot not in use
-        uint8_t *player = game_call<uint8_t *>(base + IMG_MAKE_NET_PLAYER, reinterpret_cast<void *>(base + IMG_NET_GAME_MANAGER),
-                                               ss, member, uint32_t{0}, uint32_t{0});
-        if (!player) continue;
-        put<int32_t>(player, 0x21c, -1);   // no team
-        player[0x365] = 0;                 // not ready
-        ++ext_eb()[93];
-        ++made;
-    }
-    u3h_cg_log(t_made, made);
-    u3h_cg_log(t_local, at<void *>(base + IMG_LOCAL_NET_PLAYER) ? 1 : 0);
+    split_players::u3x_online_start_players(base, ss);
 }
 
 // ---- the exported functions (C names; defined inside the namespace so that its helpers are found first)
@@ -140,6 +124,7 @@ U3X_FN int64_t u3x_onb_s8(void *be, uint8_t *ss, uint32_t v) {
     u3x_onb_note(8);
     if (!attached(be, ss)) return -1;
     const uint8_t value = static_cast<uint8_t>(v);
+    if (!value && lockhold::held(room_of(ss))) return -1;   // v7.305: the late-join lock keeps it closed
     if ((value != 0) == (ss[SS_ATTR] != 0)) return -1;   // no change
     ss[SS_ATTR] = value;
     const uint64_t room = room_of(ss);
@@ -166,7 +151,11 @@ U3X_FN int64_t u3x_onb_s10(void *be, uint8_t *ss, uint32_t id) {
 U3X_FN int64_t u3x_onb_s11(void *be, uint8_t *ss, uint32_t v) {
     u3x_onb_note(11);
     const uintptr_t base = base_of(be);
-    if (v && ss == reinterpret_cast<uint8_t *>(base + IMG_MATCH_SESSION)) make_net_players(base, ss);
+    // v7.252 (SPEC-host-leaves C3): during a match (net state 0x1d, or 0x1e while it resets) this call is the new
+    // match host's SetRoomFlags(1) after a 317 for the match room, not a match start: it is logged as such and makes
+    // no net players
+    if (v && ss == reinterpret_cast<uint8_t *>(base + IMG_MATCH_SESSION) && !u3x_v52_new_host_note(base))
+        make_net_players(base, ss);
     if (!attached(be, ss)) return -1;
     const uint64_t room = room_of(ss);
     if (room) {
@@ -194,7 +183,7 @@ U3X_FN void u3x_onb_md_stamp(uintptr_t base, uint8_t *md) {
     uint64_t followed = 0;
     u3h_lnb_marks(&guest_wait, &host_playing, &at_start, &followed);
     const uint64_t match_room = *u3h_lnb_match_room();
-    put<uint64_t>(md, 0x34, match_room);
+    put<uint64_t>(md, 0x34, u3x_start_md_room(base, match_room));   // v7.253 start (A5 R9): none before play on the PS3 path
     put<int16_t>(md, 0x30, at<int16_t>(base + IMG_NET_GAME_INDEX));
     md[0x32] = u3x_member_status(at<uint32_t>(base + IMG_MENU_MODE) == 2, guest_wait, host_playing);
     md[0x33] = u3x_member_start(at_start, followed, match_room);
@@ -217,6 +206,9 @@ U3X_FN int64_t u3x_onb_s12(void *be, uint8_t *ss, const uint8_t *data, uint32_t 
     for (uint32_t i = 0; i < len; ++i) m[16 + i] = data[i];
     const uintptr_t base = base_of(be);
     if (ss == reinterpret_cast<uint8_t *>(base + IMG_PARTY_SESSION) && len == 0x40) u3x_onb_md_stamp(base, m + 16);
+    if ((ss == reinterpret_cast<uint8_t *>(base + IMG_PARTY_SESSION) || ss == reinterpret_cast<uint8_t *>(base + IMG_MATCH_SESSION)) &&
+        len == 0x40)
+        u3x_hs_md_mark(base, m + 16);   // v7.253 hs: the net level byte (+0x2c), the release gate
     u3x_onb_send(m, 80);
     return 0;
 }
@@ -260,11 +252,9 @@ U3X_FN int64_t u3x_onb_s13(void *be, uint8_t *ss, uint32_t v) {
 U3X_FN int64_t u3x_onb_s14(void *be, uint8_t *ss, const uint16_t *rank, uint32_t n) {
     u3x_onb_note(14);
     const uintptr_t base = base_of(be);
-    if (ss == reinterpret_cast<uint8_t *>(base + IMG_MATCH_SESSION) && at<uint32_t>(base + IMG_NET_STATE) == 0x30 &&
-        !ss[SS_START_LOADING] && rd<uint32_t>(ss, SS_OWN_ID) == rd<uint32_t>(ss, SS_HOST_ID)) {
-        ss[SS_START_LOADING] = 1;
-        u3h_cg_log(t_loaded, static_cast<int32_t>(n));
-    }
+    // v7.253 hs (SPEC-handshake R5): on the match session only the owner sends it, once per start; the start-load raise
+    // that was here (a LAN-era stand-in) is gone: the owner's settings send raises the flag itself
+    if (ss == reinterpret_cast<uint8_t *>(base + IMG_MATCH_SESSION) && !u3x_hs_rank(base, rank, n)) return 0;
     if (!attached(be, ss)) return -1;
     const uint64_t room = room_of(ss);
     if (!room) {

@@ -290,7 +290,9 @@ extern "C" U3X_FN void u3x_fi_mark_seen(uintptr_t base, void *s) {
     ext_ea()[103]++;
 }
 
-// leave our invite for the selected player and tell that player
+// leave our invite for the selected player; v7.234 #91: the "you were invited" message (0x11d) goes out once the
+// invite-server has stored the invite (C so_game_tick), as PS3 sends it after the invite-send, so the player's list
+// request cannot reach the server before the invite does
 extern "C" U3X_FN void u3x_fi_send(uintptr_t base) {
     using namespace g20b;
     Invite invite;
@@ -302,7 +304,6 @@ extern "C" U3X_FN void u3x_fi_send(uintptr_t base) {
     const uint8_t *target = &at<uint8_t>(base + SELECTED_ID);
     const int32_t result = u3h_inv_send(base, target, reinterpret_cast<const uint8_t *>(&invite));
     ext_ea()[result < 0 ? 106 : 105]++;
-    u3x_queue_send(base, target, MESSAGE_INVITED, nullptr, 0);
 }
 
 // ask the service to delete listed invite i

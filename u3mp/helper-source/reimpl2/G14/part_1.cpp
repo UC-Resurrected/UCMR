@@ -20,6 +20,7 @@ void u3x_onb_strcpy(char *d, const char *s, uint32_t n);
 void u3x_onb_note(int slot);
 int u3x_onb_bound(void *be, uint8_t *ss);
 uint32_t u3x_onb_cookie(void *be, uint8_t *ss);
+uint32_t u3x_room_cookie_out(void *be, int k);   // v7.244: the cookie of binding k (end of the file)
 int32_t u3x_onb_send(const void *msg, uint32_t n);
 void u3x_onb_wire(uintptr_t base, const char *what, uint8_t *ss, uint64_t room, const char *b, int32_t v);
 void u3x_onb_rx(const uint8_t *p, uint32_t n);
@@ -109,8 +110,9 @@ U3X_FN int u3x_onb_bound(void *be, uint8_t *ss) {
 }
 
 // 4.4: binding index + 1, or 0 when the session is not attached
+// (v7.244: for the match / party session the PS3 game's cookie when the import supplied it, u3x_room_cookie_out)
 U3X_FN uint32_t u3x_onb_cookie(void *be, uint8_t *ss) {
-    return static_cast<uint32_t>(u3x_onb_bound(be, ss) + 1);
+    return u3x_room_cookie_out(be, u3x_onb_bound(be, ss));
 }
 
 // 4.5: one room message, over the session socket while that is in use, else as a community-link frame

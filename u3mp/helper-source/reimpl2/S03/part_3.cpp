@@ -158,9 +158,11 @@ extern "C" U3X_FN const char *u3x_lg01_slot0(uintptr_t base, const uint8_t *desc
 
 // 4.20: make the lobby's net game selection the match's net game. The selection and the selected net game are the
 // same word in the game, so want = was and the select call never runs there; the full rule is kept (spec 6.1).
+extern "C" void u3x_ng_match_log(uintptr_t base, void *s);   // v7.232 #92
 extern "C" U3X_FN void u3x_cg_commit_selection(uintptr_t base, void *s) {
     using namespace s03_p3;
     if (at<uint32_t>(base + NET_MENU_MODE) != 2) return;
+    u3x_ng_match_log(base, s);   // v7.232 #92: the host's line of the net game it starts
     uint8_t *table = u3x_sym_table(s, SYM_NET_GAMES);
     using Select = void (*)(void *ngm, int32_t index, const void *kept, uint32_t size);
     Select sel = rd<Select>(s, 768 + 2 * 8);

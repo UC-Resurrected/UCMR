@@ -28,6 +28,7 @@ void u3x_message_events(uintptr_t base);
 void u3x_join_hold(uintptr_t base, const uint8_t *id, const uint8_t *d);
 void u3x_join_hold_tick(uintptr_t base);
 void u3x_join_reply_tick(uintptr_t base);
+int u3x_fam_join_rule(uint32_t lobby_mode, int busy, uint32_t state, int in_party);   // v7.254 fam block (end)
 }
 
 namespace g21a {
@@ -51,10 +52,12 @@ constexpr uint32_t HOLD_MAX = 4;
 
 U3X_RO static const char t_join[] = "join: ";
 U3X_RO static const char t_locked[] = " party locked (presence): not asked";
+U3X_RO static const char t_offline[] = " is offline on the account server: not asked";   // v7.305
 U3X_RO static const char t_held[] = "held join request from ";
 U3X_RO static const char t_accepted[] = " accepted";
 U3X_RO static const char t_refused_locked[] = " refused: locked";
-U3X_RO static const char t_refused_late[] = " refused after 5 s, state ";
+U3X_RO static const char t_refused_late[] = " refused (lobby mode 1 or busy), state ";   // v7.254 fam (PL-R1)
+U3X_RO static const char t_expired[] = " dropped unanswered after 20 s (the joiner's window), state ";   // v7.254 fam
 U3X_RO static const char t_to_game[] = " to the game (state 0)";
 U3X_RO static const char t_request[] = "join request from ";
 U3X_RO static const char t_party_up[] = " answered: new party up";
@@ -103,6 +106,11 @@ extern "C" U3X_FN void u3x_join_party(uintptr_t base, void *s, uintptr_t callbac
     zero(presence, sizeof presence);
     if (u3h_presence(base, target, presence) != 0) {   // no presence: ask without a party id
         u3x_send_join(base, target, 0, callback);
+        return;
+    }
+    if (rd<uint32_t>(presence, 0x188) == 0) {   // v7.305: offline on the account server: nobody can answer
+        u3h_show_dialog(base, s, 0x4d972420u, 0xc6467f2du, 0xa8cda6e0u, 0, 0, 0xe1e040aau);
+        u3h_fj_note(t_join, target, t_offline, -1);
         return;
     }
     const uint8_t *data = presence + 0x100;   // the presence data, taken as it is
@@ -167,16 +175,26 @@ extern "C" U3X_FN void u3x_join_hold_tick(uintptr_t base) {
         const bool fresh = helper && e.request[10] == 2;   // "make a fresh party"
         const int32_t waited = static_cast<int32_t>(static_cast<uint32_t>(now) - static_cast<uint32_t>(e.since));
 
+        // v7.254 fam (SPEC-families PL-R1): answered as PS3 1.19 only in party state 6 (or handed to the game in state
+        // 0, refused there in lobby mode 1 / busy); every other state holds it with no 5-s refusal; dropped unanswered
+        // once the joiner's 20-s window is over
         Verdict verdict;
+        const int rule = u3x_fam_join_rule(at<uint32_t>(base + 0x17d603c), rd<uint8_t>(ses, 0x12ec), state,
+                                           u3h_join_can_accept(ses, 6));
         if (u3h_join_locked(base)) verdict = Verdict::refuse_locked;
         else if (fresh && state == 6 && waited <= FIVE_SECONDS) verdict = Verdict::wait;
-        else if (u3h_join_can_accept(ses, state)) verdict = Verdict::accept;
-        else if (state == 0) verdict = Verdict::to_game;
-        else if (waited > FIVE_SECONDS) verdict = Verdict::refuse_late;
+        else if (rule == 1) verdict = Verdict::accept;
+        else if (rule == 2) verdict = Verdict::to_game;
+        else if (rule == 3) verdict = Verdict::refuse_late;
         else verdict = Verdict::wait;
 
         if (verdict == Verdict::wait) {
-            ++i;
+            if (waited > 4 * FIVE_SECONDS) {   // 20 s: the joiner has given up
+                u3h_fj_note(t_held, e.id, t_expired, static_cast<int32_t>(state));
+                drop(i);
+            } else {
+                ++i;
+            }
             continue;
         }
         if (verdict == Verdict::accept) {

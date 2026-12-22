@@ -40,7 +40,7 @@ Callers (all stay as they are):
 | `u3x_kill_popup`, `u3x_add_score`, `u3x_team_score`, `u3x_award`, `u3x_ai_kill_points` | G46 |
 | `u3x_booster_kill`, `u3x_weapon_boosters`, `u3x_category_medals`, `u3x_three_of_each` | G46 |
 | `u3x_weapon_definition` (exported form of `weapon_definition`) | only a C declaration and the dead C wrapper `kr_wdef`; this group itself |
-| `give_grenades` (file-private) | `u3x_booster_kill`, `u3x_weapon_boosters` |
+| the grenades of a booster | part of the boosters themselves (`S17_session_bits.md`, 9) |
 
 The dead one-line C wrappers `kr_popup`, `kr_addscore`, `kr_teamscore`, `kr_award`, `kr_5b62c`, `kr_booster_kill`,
 `kr_37d1cc`, `kr_37ae3c`, `kr_3814d8`, `kr_wdef` of `kr_port.inc` only forward to the `u3x_` names; they stay.
@@ -87,7 +87,6 @@ functions, so every caller reaches the new code without a change.
 | Function | Signature | Status |
 |---|---|---|
 | weapon definition | `uint8_t *u3x_weapon_definition(uintptr_t base, uint32_t w)` | existing (the private `weapon_definition` is the same function; deliver one) |
-| give grenades | `void u3x_give_grenades(uintptr_t base, uint8_t *inventory, int32_t n, void *out)` | new name for the file-private `give_grenades`; only this part calls it, it may stay file-private |
 | booster kill rewards | `void u3x_booster_kill(uintptr_t base, void *s, uint8_t *knp, uint32_t flags, uint32_t w)` | existing |
 | weapon boosters | `void u3x_weapon_boosters(uintptr_t base, void *s, uint8_t *S, uint8_t *knp)` | existing |
 | category medals | `void u3x_category_medals(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, const uint8_t *info, int team_mode)` | existing |
@@ -490,7 +489,7 @@ inventory I with (pointer to the order, o), then counter 0x2d94 + 1.
 "Add kickback points (P, v)": the s32 at image 0x17d79f0 + 0x20·(u32 at P + 0x1e8) becomes itself + v, or 0 when
 that sum is negative (32-bit signed, wrapping); counter 0x2d9c + 1.
 
-### 4.16 `u3x_give_grenades(base, inventory, n, out)`
+### 4.16 The grenades of a booster
 
 Gone in December 2026: the boosters of `S17_session_bits.md`, 9 give the grenades themselves.
 
@@ -560,7 +559,7 @@ Part B (stubs for `u3h_kr_np_by_id`, `u3h_kr_prec`, `u3h_kr_stat`, `u3h_kr_statw
 
 13. `u3x_weapon_definition`: null table; n = 0; w = 0 (the lookup call is still made); home slot hit; hit after a
     collision and after the wrap; empty slot met first; full table without the key; a null definition stored.
-14. `u3x_give_grenades`: the block bytes, its alignment, the argument order, n negative.
+14. The grenades of a booster: the block bytes, its alignment, the argument order, n negative.
 15. `u3x_booster_kill`: linked player missing; not local; switch set; no character; null inventory (kickback
     part still runs for the stealth id); normal kill with d = 0, negative, NaN, positive (null weapon, null
     definition, product truncation such as 30 × 0.35); grenade kill with value 0, 0.9, 2.0; stealth id with a sum

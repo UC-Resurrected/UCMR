@@ -7,6 +7,7 @@ extern "C" {
 void u3x_onb_note(int slot);
 int u3x_onb_bound(void *be, uint8_t *ss);
 uint32_t u3x_onb_cookie(void *be, uint8_t *ss);
+uint32_t u3x_room_cookie_out(void *be, int k);   // v7.244: the cookie of binding k (end of the file)
 int32_t u3x_onb_send(const void *msg, uint32_t n);
 void u3x_onb_wire(uintptr_t base, const char *what, uint8_t *ss, uint64_t room, const char *b, int32_t v);
 void u3x_onb_name_time(uintptr_t base, char *out);
@@ -37,12 +38,15 @@ namespace g14_room_life {
 U3X_RO const char t_create[] = "Create (303): ";
 U3X_RO const char t_old[] = " (the old one), cookie ";
 U3X_RO const char t_join[] = "Join (304) asked by the ";
+U3X_RO const char t_zero[] = "Join (304): the game gave no room, using the followed match room 0x";   // v7.305
 U3X_RO const char t_cookie[] = ", cookie ";
 U3X_RO const char t_leave[] = "Leave (307) of the ";
 U3X_RO const char t_game[] = " room asked by the game at ";
 U3X_RO const char t_outside[] = " room asked from outside the game image (helper or runtime), first return ";
 U3X_RO const char t_state[] = "  ... net state then ";
 U3X_RO const char t_link[] = ", link to the match host + 10: ";
+U3X_RO const char t_request[] = "  ... party leave request then ";   // v7.299
+U3X_RO const char t_pstate[] = ", party state ";
 U3X_RO const char t_kick[] = "Kick (311) of member ";
 U3X_RO const char t_from[] = " from the ";
 U3X_RO const char t_entry[] = " room, its link state+1 ";
@@ -65,6 +69,7 @@ U3X_BSS uint32_t kicks_not_ours;      // this PC does not lead the room, or the 
 // ---- image offsets
 constexpr uintptr_t G_NET_STATE = 0x1b68810;       // u32: the game's net state word
 constexpr uintptr_t G_MATCH_SESSION = 0x17d6420;   // the match session object
+constexpr uintptr_t G_PARTY_SESSION = 0x17dc298;   // the party session object
 constexpr uintptr_t G_CLEAR_MEMBERS = 0x7a25f0;    // game function (session)
 
 // ---- session fields
@@ -134,6 +139,7 @@ U3X_FN void refuse_kick(uint32_t &counter, const char *text) {
 
 }  // namespace g14_room_life
 
+extern "C" uint32_t u3x_svc_region(uintptr_t base);   // v7.254 svc block (SPEC-open O8)
 // ---- slot 4, Create
 extern "C" U3X_FN int64_t u3x_onb_s4(void *be, uint8_t *ss, uint32_t cap, uint32_t a4, uint32_t a5, uint32_t a6) {
     using namespace g14_room_life;
@@ -142,7 +148,7 @@ extern "C" U3X_FN int64_t u3x_onb_s4(void *be, uint8_t *ss, uint32_t cap, uint32
     const int k = u3x_onb_bound(be, ss);
     if (k < 0) return -1;
     const uintptr_t base = base_of(be);
-    const uint32_t cookie = static_cast<uint32_t>(k) + 1;
+    const uint32_t cookie = u3x_room_cookie_out(be, k);   // v7.244: k + 1, or the PS3 match / party cookie
 
     u3h_onb_pj()[k] = 0;
     u3x_onb_wire(base, t_create, ss, field<uint64_t>(ss, S_ROOM), t_old, static_cast<int32_t>(cookie));
@@ -152,6 +158,7 @@ extern "C" U3X_FN int64_t u3x_onb_s4(void *be, uint8_t *ss, uint32_t cap, uint32
     field<uint32_t>(m, 8) = cookie;
     field<uint32_t>(m, 12) = field<uint32_t>(ss, S_POOL);
     field<uint32_t>(m, 20) = field<uint32_t>(ss, S_GAME_TYPE) | (a6 ? GAME_TYPE_BIT15 : 0);
+    field<uint32_t>(m, 16) = u3x_svc_region(base);   // v7.254 SPEC-open O8: the account region word (as PS3's create)
     field<uint16_t>(m, 28) = static_cast<uint16_t>(a5);
     u3x_onb_geo(base, &field<uint16_t>(m, 32), &field<uint16_t>(m, 34));
     field<uint16_t>(m, 36) = static_cast<uint16_t>(cap);
@@ -169,7 +176,7 @@ extern "C" U3X_FN int64_t u3x_onb_s4(void *be, uint8_t *ss, uint32_t cap, uint32
 }
 
 // ---- slot 5, Search (sent also for a session that is not attached, then with cookie 0)
-extern "C" U3X_FN int64_t u3x_onb_s5(void *be, uint8_t *ss, uint32_t a3, uint32_t, int32_t level, int32_t below, int32_t above,
+extern "C" U3X_FN int64_t u3x_onb_s5(void *be, uint8_t *ss, uint32_t a3, uint32_t a4, int32_t level, int32_t below, int32_t above,
                                      uint32_t a8) {
     using namespace g14_room_life;
     u3x_onb_note(5);
@@ -188,6 +195,7 @@ extern "C" U3X_FN int64_t u3x_onb_s5(void *be, uint8_t *ss, uint32_t a3, uint32_
         field<uint16_t>(m, 28) = static_cast<uint16_t>(lowest > 0 ? lowest : 0);
         field<uint16_t>(m, 30) = static_cast<uint16_t>(highest);
     }
+    field<uint32_t>(m, 32) = a4 ? u3x_svc_region(base) : 0;   // v7.254 SPEC-open O8: same region asked -> region word
 
     field<uint32_t>(ss, S_SEARCH_COUNT) = 0;
     u3x_onb_send(m, 36);
@@ -204,7 +212,19 @@ extern "C" U3X_FN int64_t u3x_onb_s6(void *be, uint8_t *ss, uint64_t room) {
     const int k = u3x_onb_bound(be, ss);
     if (k < 0) return -1;
     const uintptr_t base = base_of(be);
-    const uint32_t cookie = static_cast<uint32_t>(k) + 1;
+    const uint32_t cookie = u3x_room_cookie_out(be, k);   // v7.244: k + 1, or the PS3 match / party cookie
+
+    // v7.305: a match join with no room (the game's target cleared after the follow wrote it) takes the followed room.
+    // The service answers a Join of room 0 with the player's own old room, alone, and the follow then waited 20 s
+    // for a link to itself.
+    if (!room && ss == reinterpret_cast<uint8_t *>(base + G_MATCH_SESSION)) {
+        const uint8_t *target = reinterpret_cast<const uint8_t *>(at<uintptr_t>(base + 0x1b69050));
+        room = target ? rd<uint64_t>(target, 0) : 0;
+        if (room) {
+            at<uint64_t>(base + 0x17d5c58 + 0x78) = room;
+            u3h_fw_line(t_zero, static_cast<uint32_t>(room), 8, nullptr, -1);
+        }
+    }
 
     u3h_onb_pj()[k] = room;
     u3x_onb_wire(base, t_join, ss, room, t_cookie, static_cast<int32_t>(cookie));
@@ -243,6 +263,8 @@ extern "C" U3X_FN int64_t u3x_onb_s7(void *be, uint8_t *ss) {
         u3h_fw_line(finish(line), static_cast<uint32_t>(return_address - base), 8, nullptr, -1);
     const int32_t host_link = u3h_fw_host_link(base);
     u3h_fw_line(t_state, at<uint32_t>(base + G_NET_STATE), 2, t_link, host_link + 10);
+    if (ss == reinterpret_cast<uint8_t *>(base + G_PARTY_SESSION))   // v7.299: whether a leave request ended this party room
+        u3h_fw_line(t_request, ss[0x1334], 1, t_pstate, static_cast<int32_t>(field<uint32_t>(ss, 0x1338)));
 
     const int k = u3x_onb_bound(be, ss);
     if (k < 0) return -1;
@@ -273,6 +295,7 @@ extern "C" U3X_FN int64_t u3x_onb_s9(void *be, uint8_t *ss, uint32_t id, uint32_
     uint8_t *member = u3x_find_member(ss, id);
     if (!member) {
         refuse_kick(kicks_not_in_room, t_gone);
+        u3x_v52_kick_absent(base, ss, id);   // v7.252 (SPEC-net-pool 3.1): the local half of the removal still runs
         return 0;
     }
     const uint32_t own_id = field<uint32_t>(ss, S_OWN_ID);

@@ -8,6 +8,7 @@ extern "C" int u3x_rp_isa(uintptr_t base, uint8_t *obj, uint32_t hash);  // clas
 // ---- this part's exports
 extern "C" void u3x_solo_patch_tick(uintptr_t base, const uint8_t *s, Log log);
 extern "C" void u3x_mk02_tick(uintptr_t base, Log log);
+extern "C" void u3x_solo_key_tick(uintptr_t base, Log log);   // v7.308 solo key block (end of the file)
 extern "C" uint64_t u3x_mk03_process(uintptr_t base, uint32_t name);
 extern "C" uint32_t u3x_mk03_edge(uintptr_t base, uint64_t p, uint32_t *owner, uint32_t *edge, uint32_t *handle,
                                   uint32_t *up);
@@ -127,6 +128,7 @@ extern "C" U3X_FN void u3x_solo_patch_tick(uintptr_t base, const uint8_t *s, Log
     if (m & SW_SOLO_COOP) {
         w[0] += 1;
         u3x_mk02_tick(base, log);
+        u3x_solo_key_tick(base, log);   // v7.308: a let-go church key keeps counting as held (block at the end of the file)
         if (at<uint8_t>(base + DEBUG_OPTIONS) == 0) {
             at<uint8_t>(base + DEBUG_OPTIONS) = 1;
             w[6] += 1;

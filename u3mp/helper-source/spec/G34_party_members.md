@@ -36,7 +36,7 @@ Callers (all stay as they are):
 | `u3x_i01_focus` | `u3x_i01_party` (operation 6); C wrapper `i01_focus` (no caller left) | every frame while the box is shown |
 | `u3x_i01_user_party` | C wrapper `i01_user_party`, called by the C function `lobby_focus` (its "first 120 frames" guard does not pull the focus back when the user went into the box) | every frame on the lobby page |
 | `u3x_report_popup` (new) | C function `rpt_popup` (becomes a wrapper), used by the C export `u3h_report_popup`, which `u3x_menu_action` (C++, other group) calls for action 0x0ecbd5bd | "Report Player" chosen in a quick-action menu |
-| `u3x_i01_type`, `u3x_i01_np_by_code`, `u3x_i01_strcmp`, `u3x_i01_row_colour`, `u3x_i01_canfocus`, `u3x_i01_leftctl` | this group only; their C wrappers (`i01_type`, ...) have no caller left | - |
+| `u3x_i01_row_colour`, `u3x_i01_canfocus`, `u3x_i01_leftctl` | this group only; their C wrappers (`i01_row_colour`, ...) have no caller left | - |
 | `u3x_pp_tab_end` (new, block "profile-party-nav" at the end of `u3x_fixes.cpp`) | `u3x_i01_focus` (5.4 step 10) | once per look of the focus keeper |
 
 Threading: everything runs on the game thread that runs the menu (data-source requests, the click stub, the menu
@@ -57,12 +57,10 @@ Existing names; name and signature stay; the C wrappers already pass their argum
 | Function | Signature | Result |
 |---|---|---|
 | net player by code | `uint8_t *u3x_np_by_id(uintptr_t base, uint32_t id)` | net player record or null (4.1) |
-| the same, second name | `uint8_t *u3x_i01_np_by_code(uintptr_t base, uint32_t id)` | identical to `u3x_np_by_id` |
 | "is this PC" (stray) | `int u3x_i01_self(uintptr_t base, uint8_t *m)` | 1 or 0 (4.2) |
 | rebuild the rows | `void u3x_i01_rows(uintptr_t base)` | - (4.3) |
-| shown game type (stray) | `int32_t u3x_i01_type(uintptr_t base, void *s)` | game type, -1 for none (4.4) |
+| shown game type | `int32_t u3x_netgame_type(uintptr_t base, void *s)` | game type, -1 for none; another group's function, in the place of `i01_type` |
 | team colour | `uint32_t u3x_i01_colour(uintptr_t base, int32_t idx)` | colour word, 0 for a team outside 0..4 (4.5) |
-| text compare (stray) | `int u3x_i01_strcmp(const uint8_t *a, const uint8_t *b)` | 0 = equal (4.6) |
 | row colour | `void u3x_i01_row_colour(uintptr_t base, void *s, int32_t *event, uint8_t *m, int guest, uint32_t row)` | - (4.7) |
 | the list source | `int u3x_i01_party(uintptr_t base, int32_t *event, void *s, const char *selfname)` | 1 answered, 0 not (4.8) |
 
@@ -92,7 +90,6 @@ The C function `rpt_popup(base, s)` becomes one statement that calls `u3x_report
 | `u3x_i01_md` | `uint8_t *u3x_i01_md(uintptr_t base, uint8_t *m)` | stays (one game call): game function 0x7a3400 with (party session, m): the member's lobby data (3.6) or null. "Lobby data of m" below means this call; each mention is one call |
 | `u3x_i01_ngi_push` | `int16_t u3x_i01_ngi_push(uintptr_t base)` | stays (one read): the s16 at NGM +0x661c |
 | `u3x_i01_ngi_pop` | `void u3x_i01_ngi_pop(uintptr_t base, int16_t keep)` | stays (one write): stores `keep` into the s16 at NGM +0x661c |
-| `u3x_i01_coop` | `int u3x_i01_coop(int32_t t)` | **to be removed** together with its unused C wrapper `i01_coop` and the C declaration (integrator). It holds a literal set of game type numbers; the new row colour asks `u3x_pm_coop` instead (4.7, section 8) |
 
 "Bracketed" below means: the s16 at NGM +0x661c is read before the bracketed call (`u3x_i01_ngi_push`) and the
 value read is written back after it (`u3x_i01_ngi_pop`). On PS4 the lobby's choice is that field itself, so the
@@ -112,7 +109,7 @@ Not to be described or reimplemented here. `u3h_` are exports of the C part.
 | `u3h_set_text` | `void u3h_set_text(int32_t *ev, const char *t)` | stores `t` as the request's text answer (pointer at byte 0x40) | A |
 | `u3h_fmt_append` | `char *u3h_fmt_append(char *o, char *e, const char *t)` | copies the text `t` to `o` up to its NUL but never to `e` or beyond; returns the position after the last byte written (no NUL is written) | A |
 | `u3h_player_profile` | `uint8_t *u3h_player_profile(uintptr_t base)` | pure read: the menu user's profile object, or null (G07 2.3) | A |
-| `u3h_ox_rank_of` | `int32_t u3h_ox_rank_of(const char *nm)` | pure read: the rank word fetched from the account service for the player of that name, or -1 when there is none (yet) | A |
+| `u3x_member_rank` | `int u3x_member_rank(const uint8_t *slot, uint32_t *rank, int ps3_paw)` | the rank word from a member's data block; 0 when there is none. Stands in the place of `u3h_ox_rank_of` (gone) in 4.8, operation 4 | A |
 | `u3h_rank_icon` | `void u3h_rank_icon(uintptr_t base, void *s, int32_t *ev)` | turns a rank icon answer (word 2 = 0x29, word 6 = rank word) into the badge picture answer (other group; G22) | A |
 | `u3h_gt_conn_state` | `int32_t u3h_gt_conn_state(uintptr_t base, int32_t id)` | pure read (G21 2.2): 2 when the connection entry with that id exists, is in use and has a peer link handle; else -1 | A |
 | `u3h_clan_tag_poll` | `void u3h_clan_tag_poll(uintptr_t base, void *s)` | per-frame job of another group (clan tag keyboard) | A |
@@ -297,7 +294,7 @@ stays valid).
 
 ## 4. Behaviour, part A
 
-### 4.1 `u3x_np_by_id(base, id)` and `u3x_i01_np_by_code(base, id)`
+### 4.1 `u3x_np_by_id(base, id)`
 
 Null when `id` is 0. Otherwise the first of the ten net player records, in index order, whose code
 (`u3h_np_code`) equals `id`; null when none does. No other effect.
@@ -310,9 +307,9 @@ Null when `id` is 0. Otherwise the first of the ten net player records, in index
 
 Described in `S19_menu_bits.md`, 1 (written again in December 2026).
 
-### 4.4 `u3x_i01_type(base, s)`: the shown game type
+### 4.4 The shown game type
 
-The game type of the shown net game; gone as a function in December 2026.
+`u3x_netgame_type(base, s)`; the function of its own is gone since December 2026.
 
 ### 4.5 `u3x_i01_colour(base, idx)`: a team's colour
 
@@ -320,7 +317,7 @@ The game type of the shown net game; gone as a function in December 2026.
 (record, NGM, idx, 0) is called bracketed (2.3), and the result is the u32 at +0xc of the record, unchanged (the
 callers apply the "shown colour" mask).
 
-### 4.6 `u3x_i01_strcmp(a, b)`
+### 4.6 Text compare
 
 Gone in December 2026.
 
@@ -358,10 +355,7 @@ Every other op (2, 4, 11, 20, 9 and unknown ones) is a row request:
      looked for:
      - own row: native 21 is read from the state, then `u3h_player_profile(base)` is called; when both are not
        null, R = native 21 (profile); else no answer;
-     - another member: when `u3h_ox_rank_of(name of m)` is 0 or more, R = that value (the function is a pure
-       read; it may be asked once or twice); else, when the slot's member data length (u32 at +0x3c) is 0x40 and
-       the u32 W at slot +0x7c has bit 29 set: R = W AND 0xffff when bit 3 of the u8 at slot +0x72 is set, else
-       R = W with bit 29 cleared; else no answer.
+     - another member: `u3x_member_rank(m, &R, 1)`; when it gives 0, no answer.
      With an R: the request becomes the image answer of kind 0x29 with value R (3.5), the rank counter (3.1) is
      incremented, and `u3h_rank_icon(base, s, event)` is called.
    - **11 (value)**: word 0x13 = 0: word 0xe = 1. Word 0x13 = 1 and the slot's connection id (s32 at +0x34) is
@@ -609,11 +603,10 @@ Part B:
 
 Strays (in no work group of the inventory), covered here:
 
-- `u3x_i01_self` (4.2), `u3x_i01_type` with its private part `shown_type` (4.4), `u3x_i01_strcmp` (4.6),
+- `u3x_i01_self` (4.2),
   `u3x_i01_canfocus` with `can_focus` (5.2), `u3x_i01_user_party` (5.5), the private `shown_colour` (3.5);
 - the private `rank_icon` of the party list (4.8, operation 4). The inventory lists this function under G37 by
   its name; it belongs here (its only caller is the list source);
-- `u3x_i01_coop`: removed (2.3).
 
 Named but not delivered: `u3x_i01_md`, `u3x_i01_ngi_push`, `u3x_i01_ngi_pop` (one-line functions, 2.3);
 `u3x_netgame_cur`, `u3x_netgame_type`, `u3x_report_rows` (and its sibling `u3x_report_reason`): exported C++
@@ -666,8 +659,7 @@ stand-in that changes the value inside the call named; the real functions behind
 3. 4.7 step 9, d[3]. The low byte is D's team number byte as it is at that moment: v7.212 reads it again after
    the calls of steps 6 and 8. The value read in step 6 gives the same unless one of those calls changes the
    lobby data.
-4. 4.8, operation 4, another member. v7.212 asks `u3h_ox_rank_of` twice when the first answer is 0 or more and
-   uses the second answer as R; once when the first answer is negative.
+4. 4.8, operation 4, another member: gone, the rank comes from `u3x_member_rank` now.
 5. 4.3. v7.212 sets the member count and the row count of L to 0 at the start of a rebuild (before d[0] is
    incremented) and lets them grow entry by entry, so a function called during the rebuild would find the lists
    half built. Counts written once at the end give the same final state; none of the called functions reads L.

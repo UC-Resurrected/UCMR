@@ -12,6 +12,7 @@ int u3x_n32_mode(uintptr_t base);
 int u3x_new_marker(int32_t *event, uint32_t flags);
 void u3x_retag_net_profile(uint8_t *page);
 int u3x_net_profile_source(uintptr_t base, int32_t *ev, void *s);
+int u3x_cg_dlc_row(void);   // v7.268 cg block: this PC has one of the map packs 1..5 (the DLC row is shown)
 int u3x_n32_call(uintptr_t base, int32_t *ev, void *s, void (*native)(int32_t *));
 void u3x_n32_retag(uint8_t *page);
 int u3x_n32_source(uintptr_t base, int32_t *ev);
@@ -133,7 +134,9 @@ extern "C" U3X_FN int u3x_net_profile_source(uintptr_t base, int32_t *ev, void *
     }
 
     game_call<void, int32_t *>(base + FN_NET_PROFILE, ev);
-    if (op == OP_LAST_ROW && ev[W_ROW] == 9) ev[W_ROW] = 11;   // twelve rows
+    // rows 0..9 and Hat Stats (10); v7.268 (SPEC-dlc-profile A14 1, owner 2026-11-28, replacing decision a008): the DLC
+    // row 11 too, as on PS3 1.19, while this PC has one of the map packs 1..5 (u3x_cg_dlc_row)
+    if (op == OP_LAST_ROW && ev[W_ROW] == 9) ev[W_ROW] = u3x_cg_dlc_row() ? 11 : 10;
     return 1;
 }
 

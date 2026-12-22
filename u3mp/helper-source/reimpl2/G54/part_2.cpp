@@ -131,15 +131,35 @@ U3X_FN int u3x_pkg_taunt_slot(uint8_t *m, uint32_t *slot, const char *name) {
     return 1;
 }
 
-// The taunt part of the tick: the equipped taunts of the two local users as list entries.
+// v7.248: the taunt last hovered on the TAUNT page, which the page previews on the lobby character; 0 when there is none.
+// The taunt list source (0x75a6d0) keeps the taunt table it shows at 0x1b6ac48 ({u32 count, rows at +8: 12 bytes each,
+// the taunt id first}) and the hovered row at 0x1b6ac50 (read live: row 24 of 44 = multi-celebrate-facepalm).
+U3X_FN uint32_t u3x_lobby_taunt(uintptr_t base) {
+    using namespace g54_part2;
+    const uint8_t *table = at<const uint8_t *>(base + 0x1b6ac48);
+    if (!plausible(table)) return 0;
+    const uint32_t count = rd<uint32_t>(table, 0), row = at<uint32_t>(base + 0x1b6ac50);
+    const uint8_t *rows = rd<const uint8_t *>(table, 8);
+    if (!plausible(rows) || count > 64 || row >= count) return 0;
+    return rd<uint32_t>(rows, 12ull * row);
+}
+
+// The taunt part of the tick: the equipped taunts of the two local users (opt-in, ec[0] bit 4) and, since v7.248, the
+// taunt the TAUNT page previews, as list entries. The 29 taunts PS3 1.19 added each have their own package
+// ("multi-celebrate-<name>"); the match setup wants the equipped one, but nothing wanted the one the TAUNT page previews,
+// so the lobby character stood in a T-pose for every taunt but the 14 disc taunts (those are in anim-proto-multiplayer).
+// The preview plays as soon as its package is logged in; the last hovered one stays listed while the lobby is up.
 U3X_FN int u3x_pkg_taunt_tick(uintptr_t base, void *s, uint8_t *m) {
     using namespace g54_part2;
     uint32_t *t = ts();
     const FindActor find = rd<FindActor>(s, 768 + 8 * 50);
     int changed = 0;
 
-    if (!(ec()[0] & 16)) {   // taunt packages in the lobby list are off: release all owners
-        for (int k = 0; k < 3; k++) changed |= u3x_pkg_taunt_slot(m, t + 2 * k, nullptr);
+    char preview[64];
+    changed |= u3x_pkg_taunt_slot(m, t + 4, u3x_pkg_taunt_name(u3x_lobby_taunt(base), preview));
+
+    if (!(ec()[0] & 16)) {   // the equipped taunts' packages in the lobby list are off: release their owners
+        for (int k = 0; k < 2; k++) changed |= u3x_pkg_taunt_slot(m, t + 2 * k, nullptr);
         return changed;
     }
 
@@ -168,7 +188,6 @@ U3X_FN int u3x_pkg_taunt_tick(uintptr_t base, void *s, uint8_t *m) {
         }
         changed |= u3x_pkg_taunt_slot(m, t + 2 * p, name);
     }
-    changed |= u3x_pkg_taunt_slot(m, t + 4, nullptr);   // the retired owner is only released
     return changed;
 }
 

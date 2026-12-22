@@ -7,7 +7,6 @@ extern "C" int u3x_strcasecmp(const char *a, const char *b);
 
 // Quick-action menu (layout fixed by spec 2.1; the full declaration lives with G18 / G20 / G34, so it is only named
 // here and accessed by offset): u32 argument +0, u32 page +4, s32 count +8, up to 8 (text, action) u32 pairs at +0xc.
-struct QuickActions;
 
 // ---- part A exports (spec 2.1)
 extern "C" {

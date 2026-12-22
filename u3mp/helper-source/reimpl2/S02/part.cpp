@@ -56,11 +56,37 @@ U3X_BSS uint32_t ma_x[8];
 U3X_BSS uint32_t ma_sid[64];
 U3X_BSS uint32_t ma_n;
 U3X_BSS uint32_t ml_d[4];
+// mp-campaign-reset: per actor of the list (bit i), what the first look of this multiplayer session found:
+//  seen     looked at in this session;
+//  held     the game wanted it already, keep bit set (start-up wants with flags 3: dummy-camera-object, pistol-base,
+//           rifle-base, baseball-grenade): its entries are left exactly as the game set them;
+//  borrowed the game wanted it already without the keep bit: the helper adds the bit for the session and only takes
+//           the bit away again at NetShutdown.
+// The rest the helper wanted itself and drops at NetShutdown. PS3's NetShutdown likewise drops only its own levels.
+U3X_BSS uint64_t ma_seen;
+U3X_BSS uint64_t ma_held;
+U3X_BSS uint64_t ma_borrowed;
 
 [[gnu::always_inline]] inline uint32_t switches() { return ext_eb()[1]; }
 [[gnu::always_inline]] inline uint32_t &sw_word(uint32_t off) { return *reinterpret_cast<uint32_t *>(u3h_ext() + off); }
 [[gnu::always_inline]] inline uintptr_t native(void *s, uint32_t k) { return rd<uintptr_t>(s, 768 + 8 * k); }
 [[gnu::always_inline]] inline uint8_t &flags_of(uint8_t *e) { return e[0xe]; }
+
+// mp-campaign-reset: the actor want entries with this sid that carry all bits of `need`: counted, or with `clear`
+// given, those bits taken away from them
+U3X_FN uint32_t want_entries(uintptr_t base, uint32_t sid, uint8_t need, uint8_t clear = 0) {
+    const uint32_t count = at<uint32_t>(base + ACTOR_COUNT);
+    uint8_t *list = at<uint8_t *>(base + ACTOR_LIST);
+    if (!ptr_ok(list) || count > LIST_MAX) return 0;
+    uint32_t found = 0;
+    for (uint32_t j = 0; j < count; j++) {
+        uint8_t *x = list + ENTRY_SIZE * j;
+        if (rd<uint32_t>(x, 8) != sid || (flags_of(x) & need) != need) continue;
+        flags_of(x) &= static_cast<uint8_t>(~clear);
+        found++;
+    }
+    return found;
+}
 
 }  // namespace s02
 
@@ -139,6 +165,20 @@ extern "C" U3X_FN void u3x_multi_all_actors_keep(uintptr_t base, void *s) {
     for (uint32_t i = 0; i < n; i++) {
         const uint32_t sid = ma_sid[i];
         uint8_t *e = u3x_actor_want_entry(base, sid);
+        // mp-campaign-reset: the first look in this session, before anything below changes an entry, tells whether the
+        // game wants the actor itself; once its entries are gone the actor is the helper's like the others
+        const uint64_t bit = uint64_t{1} << i;
+        if (!(ma_seen & bit)) {
+            ma_seen |= bit;
+            const uint32_t keep_entries = want_entries(base, sid, KEEP);
+            if (keep_entries) ma_held |= bit;
+            else if (e) ma_borrowed |= bit;
+        }
+        if (!e) {
+            ma_held &= ~bit;
+            ma_borrowed &= ~bit;
+        }
+        const bool held = (ma_held & bit) != 0;
         if (!e && !u3x_level_want_entry(base, sid)) {
             // past the list's end (bit 26 with a short list, spec open question 3) the old code passed an empty name
             const char *name = u3h_multi_all_actor(i);
@@ -149,10 +189,10 @@ extern "C" U3X_FN void u3x_multi_all_actors_keep(uintptr_t base, void *s) {
         }
         if (e && !(flags_of(e) & KEEP)) ma_d[1]++;
 
-        // keep bit on every entry of this sid, duplicates included
+        // keep bit on every entry of this sid, duplicates included (a held actor's entries stay as the game set them)
         const uint32_t count = at<uint32_t>(base + ACTOR_COUNT);
         uint8_t *list = at<uint8_t *>(base + ACTOR_LIST);
-        if (ptr_ok(list) && count <= LIST_MAX) {
+        if (!held && ptr_ok(list) && count <= LIST_MAX) {
             for (uint32_t j = 0; j < count; j++) {
                 uint8_t *x = list + ENTRY_SIZE * j;
                 if (rd<uint32_t>(x, 8) == sid) flags_of(x) |= KEEP;
@@ -188,11 +228,22 @@ extern "C" U3X_FN void u3x_multi_all_actors_keep(uintptr_t base, void *s) {
     ma_x[6] = proto ? flags_of(proto) : 0xffu;
 }
 
-// 4.6: remove the remembered multi-all actors that still carry the keep bit
+// 4.6: remove the remembered multi-all actors that still carry the keep bit; the ones the game held before the
+// session (mp-campaign-reset) stay wanted, keep bit and all: the campaign's player camera needs dummy-camera-object
 extern "C" U3X_FN void u3x_multi_all_actors_drop(uintptr_t base) {
     using namespace s02;
     if (switches() & SW_MULTI_ALL_OFF) return;
+    const uint64_t seen = ma_seen, held = ma_held, borrowed = ma_borrowed;
+    ma_seen = 0;   // the next session looks again
+    ma_held = 0;
+    ma_borrowed = 0;
     for (uint32_t i = 0; i < ma_n; i++) {
+        const uint64_t bit = uint64_t{1} << i;
+        if (!(seen & bit) || (held & bit)) continue;   // not touched in this session / the game's as it was
+        if (borrowed & bit) {                          // the game's entries, back without the keep bit
+            want_entries(base, ma_sid[i], KEEP, KEEP);
+            continue;
+        }
         uint8_t *e = u3x_actor_want_entry(base, ma_sid[i]);
         if (e && (flags_of(e) & KEEP)) {
             flags_of(e) &= static_cast<uint8_t>(~KEEP);

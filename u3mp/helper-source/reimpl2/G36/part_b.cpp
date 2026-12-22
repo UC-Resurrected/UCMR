@@ -31,6 +31,8 @@ uint8_t *u3x_mmv_netgame(void *s, int16_t i);
 int u3x_difficulty_vote_for(uintptr_t base, uint32_t game_type);
 void u3x_vote_open(uint8_t *vote);
 int u3x_stand_in_vote(uint32_t now);
+uint32_t u3x_cg_playlist_gate(uintptr_t base, const uint8_t *playlist);   // v7.253 cg block (end of the file)
+void u3x_gaps_vote_result(uintptr_t base, int32_t winner);   // v7.254 gaps block (end of the file)
 
 // ---- delivered here
 int u3x_m03_startmatch(uintptr_t base, void *s);
@@ -175,6 +177,11 @@ U3X_FN int u3x_onb_startmatch(uintptr_t base, void *s) {
     using namespace g36b;
     if (u3h_onb_mode() != 1) return 0;
     if (at<uint32_t>(base + NET_MENU_MODE) != 1) return 0;
+    // v7.253 cg R4: a member lacks a content pack the playlist requires -> "content missing", nothing starts
+    if (const uint32_t body = u3x_cg_playlist_gate(base, picked_playlist(base, s))) {
+        u3h_show_dialog(base, s, body, 0xc6467f2du, 0, 0, 0, 0xe1e040aau);
+        return 1;
+    }
 
     volatile uint32_t *diag = u3h_k44_diag();
     diag[3] = diag[3] + 1;
@@ -237,6 +244,8 @@ U3X_FN int u3x_n04_close(uintptr_t base, void *s) {
     uint8_t *ngm = &at<uint8_t>(base + NGM);
     select(ngm, winner, nullptr, 0xc);
     *chosen = winner;
+    u3x_sync_player_info(base);   // v7.253 sync (R17): PS3's map result sends the owner's player info
+    u3x_gaps_vote_result(base, winner);   // v7.254 gaps (G2): and the owner's team descriptions (24)
     volatile uint32_t *diag = u3h_n04_diag();
     diag[0] = diag[0] + 1;
     diag[1] = static_cast<uint32_t>(winner);

@@ -17,7 +17,7 @@ the same time.
 
 | Part | Subject | Exported names to deliver |
 |---|---|---|
-| 1 | Play Online entry, sign-in wait, online NetInit, backend object setup, connection table reset | `u3x_play_online`, `u3x_lan_chosen`, `u3x_signin_wait`, `u3x_online_netinit`, `u3x_onb_setup` (new), `u3x_cm_online_reset` (new) |
+| 1 | Play Online entry, sign-in wait, online NetInit, backend object setup | `u3x_play_online`, `u3x_lan_chosen`, `u3x_signin_wait`, `u3x_online_netinit` (`S18_small_rest.md`, 1), `u3x_onb_setup` (new) |
 | 2 | Room messages in: member link, member record, one received message, the Update slot, the ping clock | `u3x_onb_member_link`, `u3x_onb_peer_begin`, `u3x_onb_info`, `u3x_onb_msg_in`, `u3x_onb_s1`, `u3x_onb_ping_restart`, `u3x_onb_ping_due` |
 
 ## 1. Purpose and callers
@@ -45,9 +45,8 @@ initialised (part 1) and how received room messages are applied to the game's se
   `u3x_lan_netinit`, G08). Before the call that step has stored 0 in the u8 at image offset 0x17d5c60 (LAN flag),
   1 in the u8 at image offset 0x17d5c61 ("multiplayer active") and has run the game's session initialisation on the
   match session. The caller ignores the result.
-- `u3h_onb_setup` (C): builds the online backend object and registers it. Called by `u3x_online_netinit` only.
-- `u3h_cm_online_reset` (C): sets the game's connection table up for online play. Called by `u3x_online_netinit`
-  only.
+- `u3x_onb_setup`: builds the online backend object and registers it. Called by `u3x_online_netinit` only.
+- The game's connection table is set up for online play in `u3x_online_netinit` itself (`S18_small_rest.md`, 1).
 
 **Part 2.**
 
@@ -82,8 +81,7 @@ online backend object (3.4); `ss` is a session object.
 | LAN chosen (stray) | `void u3x_lan_chosen(void)` | none | nothing |
 | sign-in wait | `int u3x_signin_wait(uintptr_t base, void *s)` | 1 = still waiting, 0 = go on with NetInit, −1 = failed (dialog shown, startup stopped) | base, state object |
 | online NetInit | `int u3x_online_netinit(uintptr_t base, void *s)` | 0 = done, −1 = failed | base, state object |
-| backend setup | `void *u3x_onb_setup(uintptr_t base)` (new name; replaces the C body of `u3h_onb_setup`) | the backend object | `u3h_onb_setup(base)` becomes "return `u3x_onb_setup(base)`" |
-| table reset | `void u3x_cm_online_reset(uintptr_t base)` (new name; replaces the C body of `u3h_cm_online_reset`) | none | `u3h_cm_online_reset(base)` becomes "call `u3x_cm_online_reset(base)`" |
+| backend setup | `void *u3x_onb_setup(uintptr_t base)` | the backend object | none: called directly, the C function `u3h_onb_setup` is gone |
 
 `u3x_online_netinit` may call the two new functions directly or through the kept exports; the effects are the same.
 
@@ -472,7 +470,7 @@ PS3 shows its server contact before NetInit at step 0; 8..18 are the live-data l
 
 Described in `S18_small_rest.md`, 1 (written again in December 2026).
 
-### 4.5 Backend setup: `u3x_onb_setup(base)` (old `u3h_onb_setup`)
+### 4.5 Backend setup: `u3x_onb_setup(base)`
 
 In this order:
 
@@ -488,9 +486,9 @@ In this order:
 
 An object that was set up before is not shut down first: its bindings, buffer and ping time are simply cleared.
 
-### 4.6 Connection table reset: `u3x_cm_online_reset(base)` (old `u3h_cm_online_reset`)
+### 4.6 Connection table reset
 
-The connection table is set up for online play in `u3x_online_netinit`: `S18_small_rest.md`, 1 (written again in December 2026; the function `u3x_cm_online_reset` is gone).
+The connection table is set up for online play in `u3x_online_netinit`: `S18_small_rest.md`, 1 (written again in December 2026).
 
 ## 5. Behaviour, part 2
 
@@ -831,7 +829,7 @@ the member link; both transports (session socket and community link); a second N
 
 ## 8. What stays as it is
 
-- Every exported name and signature of 2.1 and 2.2 and the C exports `u3h_onb_setup`, `u3h_cm_online_reset`,
+- Every exported name and signature of 2.1 and 2.2 and the C exports
   `u3h_onb_signin_wait`, `u3h_onb_netinit`, `u3h_lan_chosen` (other groups call them).
 - The backend object's storage, its function table and the pending-join array in the C part; the object's layout
   (3.4), which the C part asserts.
@@ -844,13 +842,8 @@ the member link; both transports (session socket and community link); a second N
 
 ## 9. Open questions
 
-1. `u3h_onb_addr_reset` does not exist as an export in v7.212 (the C body calls the file-private `onb_addr_reset`).
-   Either the integrator adds this one-line export (assumed above), or the C wrapper `u3h_onb_setup` keeps that
-   call and makes it before calling `u3x_onb_setup` (same effects: nothing between steps 1 and 3 of 4.5 depends on
-   it).
-2. `u3x_cm_reset_entry` is the new name G07 proposes for the C function `lnb_cm_reset_entry`; until G07 is
-   integrated the C wrapper of 4.6 can pass that function's address, or `u3x_cm_online_reset` is integrated
-   together with G07's block C.
+1. `u3h_onb_addr_reset` is an export of the C part; the setup (4.5) calls it itself.
+2. `u3x_cm_reset_entry` (G07) stands in the place of the C function `lnb_cm_reset_entry`.
 3. `u3x_onb_send`, `u3x_onb_wire`, `u3x_onb_note` and `u3x_onb_strcpy` (behaviour in 2.3) and the backend slots 0, 2,
    3, 15 and 16 are in no work group; to be assigned (G14 is the natural place).
 4. The meaning of the two 16-bit row values of a search result (u16 at 12 and 16 of a row, stored at 44 and 52 of

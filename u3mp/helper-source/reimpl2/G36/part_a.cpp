@@ -10,7 +10,7 @@ uint32_t *u3h_onm(void);
 int u3h_onb_mode(void);
 const char *u3h_text(uintptr_t base, void *s, uint32_t id);
 uint8_t *u3h_player_profile(uintptr_t base);
-int32_t u3h_ox_rank_of(const char *name);
+int u3x_member_rank(const uint8_t *slot, uint32_t *rank, int ps3_paw);   // v7.228
 void u3h_rank_icon(uintptr_t base, void *s, int32_t *ev);
 uint32_t u3h_team_colour(uintptr_t base, int32_t team);
 void u3h_hud_alias_names(uintptr_t base, void *s);
@@ -202,9 +202,9 @@ extern "C" U3X_FN int u3x_onm_players(uintptr_t base, int32_t *ev, void *s, cons
     int32_t rank;
     if (row == 0) {
         if (!own_rank(base, s, &rank)) return 1;
-    } else {
-        rank = u3h_ox_rank_of(name);
-        if (rank < 0) rank = 1;
+    } else {   // v7.228 #82: from the member's data block (it was a download, and a co-op star read as no rank)
+        uint32_t word;
+        rank = u3x_member_rank(reinterpret_cast<const uint8_t *>(name), &word, 0) ? static_cast<int32_t>(word) : 1;
     }
     u3x_icon_answer(ev, KIND_RANK, rank, 0, 0, -1);
     u3h_rank_icon(base, s, ev);

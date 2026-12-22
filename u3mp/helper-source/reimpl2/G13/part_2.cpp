@@ -27,6 +27,8 @@ void u3h_smn_got(const uint8_t *m, uint32_t id);
 void u3h_smn_unknown(const uint8_t *m, uint32_t n);
 int u3h_smn_up(void);
 int u3h_ol_up(void);
+int u3x_lso_active(void);   // v7.239: the launcher has the account signed out (end of the file)
+int u3x_room_cookie_index(void *be, uint32_t cookie);   // v7.244: the binding a room cookie names, or -1 (end of the file)
 
 // this part (spec 2.2)
 void u3x_onb_member_link(uintptr_t base, uint8_t *ss, const char *name);
@@ -36,6 +38,7 @@ uint32_t u3x_onb_msg_in(void *be);
 int64_t u3x_onb_s1(void *be);
 void u3x_onb_ping_restart(void *be);
 int u3x_onb_ping_due(void *be);
+void u3x_jip2_room_lost(uintptr_t base, const uint8_t *ss, uint64_t room, uint32_t type);   // v7.254 open O5 (jip block)
 }
 
 namespace g13p2 {
@@ -176,8 +179,10 @@ U3X_FN static uint32_t room_joined(void *be, uintptr_t base, uint8_t *m, uint32_
     const uint64_t room = rd<uint64_t>(m, 16);
 
     // which session: the cookie's, unless another binding's pending join asked for this room
-    const bool cookie_ok = cookie >= 1 && cookie <= 4;
-    uint8_t *ss = cookie_ok ? binding(be, cookie - 1) : nullptr;
+    // (v7.244: the cookie's binding: 1..4, or a PS3 player's match / party cookie, u3x_room_cookie_index)
+    const int cookie_k = u3x_room_cookie_index(be, cookie);
+    const bool cookie_ok = cookie_k >= 0;
+    uint8_t *ss = cookie_ok ? binding(be, cookie_k) : nullptr;
     uint64_t *pending = u3h_onb_pj();
     int asked = -1;
     if (room)
@@ -191,7 +196,7 @@ U3X_FN static uint32_t room_joined(void *be, uintptr_t base, uint8_t *m, uint32_
         }
         pending[asked] = 0;
     } else if (cookie_ok) {
-        pending[cookie - 1] = 0;
+        pending[cookie_k] = 0;
     }
     if (!ss) {
         ext_eb()[148]++;
@@ -338,6 +343,7 @@ U3X_FN static void room_lost(void *be, uintptr_t base, const uint8_t *m, uint32_
         put_number(t, type);
         put(t, t_state);
         u3h_fw_line(finish(t), at<uint32_t>(base + NET_STATE), 2, nullptr, -1);
+        u3x_jip2_room_lost(base, ss, room, type);   // v7.254 open O5: the late join's abort flag
         raise(ss, EV_DISCONNECTED);
         if (type == 312) raise(ss, EV_KICKED);
         fld<uint64_t>(ss, SS_ROOM) = 0;
@@ -373,7 +379,7 @@ U3X_FN static void room_changed(void *be, uintptr_t base, const uint8_t *m, uint
         ext_eb()[146]++;
         u3x_onb_peer_begin(base, ss);
     } else if (type == 319) {
-        fld<uint8_t>(ss, SS_ATTRIBUTE) = rd<uint8_t>(m, 4) & 1;
+        fld<uint8_t>(ss, SS_ATTRIBUTE) = lockhold::held(room_of(ss)) ? 1 : rd<uint8_t>(m, 4) & 1;   // v7.305
     } else {
         fld<uint32_t>(ss, SS_ROOM_FLAGS) = value;
     }
@@ -444,36 +450,14 @@ U3X_FN void u3x_onb_info(void *in, const uint8_t *r) {
 
 // Applies the one message at the start of the receive buffer; answers the bytes it used (0 = incomplete or unknown).
 U3X_FN uint32_t u3x_onb_msg_in(void *be) {
-    using namespace g13p2;
-    uint8_t *m = static_cast<uint8_t *>(be) + BE_BUFFER;
-    const uint32_t n = rd<uint32_t>(be, BE_COUNT);
-    const uintptr_t base = rd<uint64_t>(be, BE_BASE);
-    if (n < 4) return 0;
-    const uint32_t type = rd<uint32_t>(m, 0);
-
-    if (type == 305) return room_joined(be, base, m, n);
-    if (type == 310) return search_results(be, m, n);
-
-    uint32_t size = 0;
-    if (type == 306) size = 120;
-    else if (type == 308) size = 24;
-    else if (type == 312 || type == 313 || type == 317 || type == 319 || type == 321) size = 16;
-    else if (type == 315) size = 80;
-    else if (type == 324) size = 144;
-    if (!size || n < size) return 0;
-
-    if (type == 306) member_joined(be, base, m);
-    else if (type == 308) member_left(be, base, m);
-    else if (type == 312 || type == 313) room_lost(be, base, m, type);
-    else if (type == 315) member_data(be, m);
-    else if (type == 324) room_name(be, m);
-    else room_changed(be, base, m, type);
-    return size;
+    return invite_room::u3x_receive_room_message(be, rd<uint64_t>(be, g13p2::BE_BASE), static_cast<uint8_t *>(be) + g13p2::BE_BUFFER, rd<uint32_t>(be, g13p2::BE_COUNT), r2_G21::g21b::join_state);
 }
 
 // The backend's Update slot: takes in what arrived, message by message.
+// v7.239 (launcher sign-out): "no connection" while the launcher has the account signed out (u3x_lso_active).
 U3X_FN int64_t u3x_onb_s1(void *be) {
     using namespace g13p2;
+    if (u3x_lso_active()) return -1;
     uint8_t *buffer = static_cast<uint8_t *>(be) + BE_BUFFER;
     uint32_t *count = &fld<uint32_t>(be, BE_COUNT);
 

@@ -294,6 +294,7 @@ extern "C" U3X_FN void u3x_m05_tick(uintptr_t base, void *s, uint32_t now, uint3
             m[M_PHASE] = 4;
             m[M_PCLOCK] = now;
             *u3h_m05_vt() = now;
+            u3x_sync_player_info(base);   // v7.253 sync (R17): PS3's vote open sends the owner's player info
         }
         break;
     case 4: {   // map vote: stand-in votes, then its end

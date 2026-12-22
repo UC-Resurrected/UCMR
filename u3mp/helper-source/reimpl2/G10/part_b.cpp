@@ -279,27 +279,7 @@ extern "C" U3X_FN int64_t u3x_lnb_s9(void *be, uint8_t *ss, uint32_t id) {
 
 // 5.6: slot 11, the net players of a solo match
 extern "C" U3X_FN int64_t u3x_lnb_s11(void *be, uint8_t *ss, int32_t lock) {
-    using namespace g10b;
-    using CreatePlayer = uint8_t *(*)(void *manager, uint8_t *session, uint8_t *member, uint32_t, uint32_t);
-    u3x_lnb_note(be, 11);
-    if (!solo_on()) return 0;
-    uint8_t *const state = state_of(be);
-    if (!state || !lock || !ss) return 0;
-    const CreatePlayer create_player = rd<CreatePlayer>(state, 768 + 8 * 8);   // native 8
-    if (!create_player) return 0;
-    const uintptr_t base = image_base(be);
-    if (at<void *>(base + IMG_NET_PLAYERS)) return 0;   // the net players exist already
-
-    for (int i = 0; i < MEMBER_COUNT; ++i) {
-        uint8_t *const member = ss + SS_MEMBERS + static_cast<uintptr_t>(i) * MEMBER_SIZE;
-        if (!rd<uint8_t>(member, MB_IN_USE)) continue;
-        uint8_t *const player = create_player(reinterpret_cast<void *>(base + IMG_NET_MANAGER), ss, member, 0, 0);
-        if (!player) continue;
-        fld<int32_t>(player, 0x21c) = -1;   // no team
-        fld<uint8_t>(player, 0x365) = 0;    // not ready
-        ext_eb()[93] += 1;
-    }
-    return 0;
+    return split_players::u3x_lan_start_players(be, ss, lock);
 }
 
 // 5.7: slot 12, MemberData

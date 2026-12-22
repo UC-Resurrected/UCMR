@@ -1,12 +1,6 @@
 // G34 part B: row click of the party member list, the focus keeper and the report popup.
 // Written from spec G34_party_members.md (sections 2.2, 3, 5).
 
-// The quick-action list is an existing type at file scope of the C++ part (G18 section 3); it is only defined here for a
-// stand-alone compile of this part.
-#ifdef G34_STANDALONE
-struct QuickActions { uint32_t argument, page; int32_t count; uint32_t pairs[16]; };
-#endif
-
 extern "C" {
 // part A and the pieces of this group that stay
 void u3x_i01_rows(uintptr_t base);
@@ -65,7 +59,9 @@ inline PartyList &party_list() { return *static_cast<PartyList *>(u3h_i01_state(
 
 // image offsets (spec 3.6, 3.7)
 constexpr uintptr_t GAME_CLOCK = 0x17b4ba4, MENU = 0x17bd080, PARTY_LOCKED = 0x17c3570, SELECTED_ID = 0x17c3871,
-                    CLICK_WORD = 0x17c3898, NET = 0x17d5c58, PARTY_SESSION = 0x17dc298, SHOW_QUICK_ACTIONS = 0x6528d0;
+                    CLICK_WORD = 0x17c3898, NET = 0x17d5c58, PARTY_SESSION = 0x17dc298, SHOW_QUICK_ACTIONS = 0x6528d0,
+                    MENU_SOUND = 0x651fa0;
+constexpr int32_t SOUND_MOVE = 3;           // the menu sound of the focus moving to another control
 constexpr uint32_t ID_BYTES = 0x24;
 constexpr uint32_t ROW_GUEST = 0x100;
 
@@ -119,6 +115,8 @@ extern "C" U3X_FN int u3x_i01_leftctl(uint32_t pid, uint32_t id) {
     if (pid == 0x53cbb5f2u) return id == 0xf75ffe57u;
     if (pid == 0xb99a3235u)
         return id == 0x70e80076u || id == 0xef031de1u || id == 0x9247257au || id == 0x382fa1fdu || id == 0x002b2bd6u;
+    if (pid == 0xe35f0f1au)   // v7.259: the matchmaking page: its menu, map vote, difficulty vote and tips lists
+        return id == 0xa01a2a26u || id == 0xdc6e89d8u || id == 0x30a4b8f3u || id == 0xcad0ae76u;
     return 0;
 }
 
@@ -188,6 +186,9 @@ extern "C" U3X_FN void u3x_i01_click(uintptr_t base, int32_t *ev) {
              (static_cast<uint32_t>(own) << 16) | (static_cast<uint32_t>(lan) << 24);
     u3h_fr_qa_push(base, &q);
 }
+
+// 5.7 (block "profile-party-nav" at the end of the file): Right past the last tab of the Network Profile page
+extern "C" int u3x_pp_tab_end(uintptr_t base, void *s, uint32_t pid);
 
 // 5.4: the focus keeper: Right goes from the left controls into the party box, Left goes back
 extern "C" U3X_FN void u3x_i01_focus(uintptr_t base, void *s) {
@@ -269,17 +270,21 @@ extern "C" U3X_FN void u3x_i01_focus(uintptr_t base, void *s) {
 
     const uint32_t pressed = u3h_pad_pressed(base, 0);
     L.d[11] = (focused ? (control_id(focused) & 0xffff) : 0xffffu) | (pressed << 16);
+    const int tab_end = u3x_pp_tab_end(base, s, pid);   // every look, so it sees each tick
 
     uint8_t *back = previous ? previous : first;
     uint8_t *target = nullptr;
+    bool by_player = false;                 // a direction press moves the focus (the other cases are corrections)
     if (focused && focused != box && focused != profile && (pressed & PAD_RIGHT) &&
-        u3x_i01_leftctl(pid, control_id(focused)) == 1) {
+        (u3x_i01_leftctl(pid, control_id(focused)) == 1 || tab_end)) {
         L.in_box = 1;                       // into the box
         target = box;
+        by_player = true;
         L.d[6]++;
     } else if (focused && focused == box && first && (pressed & PAD_LEFT)) {
         L.in_box = 0;                       // out of the box
         target = back;
+        by_player = true;
         L.d[7]++;
     } else if (focused && focused == profile) {
         if (first) {                        // the profile box never keeps the focus
@@ -298,9 +303,12 @@ extern "C" U3X_FN void u3x_i01_focus(uintptr_t base, void *s) {
         busy = 1;
         set_focus(page, target);
         busy = 0;
+        const uint8_t *before = focused;
         focused = target;
         uint8_t *now = focused_control(list, n);
         if (now) focused = now;
+        // the sound the game's own page navigation plays when a direction moves the focus; this move bypasses it
+        if (by_player && focused != before) game_call<void>(base + MENU_SOUND, static_cast<int32_t>(SOUND_MOVE));
     }
 
     L.last = focused;

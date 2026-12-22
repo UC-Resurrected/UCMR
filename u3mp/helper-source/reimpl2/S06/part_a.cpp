@@ -2,7 +2,6 @@
 // sections 4.1 to 4.17). Written from the behaviour description only.
 
 // ---- other groups, C part and shared functions (S06 2.2)
-struct GtStream;   // G12 3.8 (defined by G12; only pointers are used here)
 extern "C" uint8_t *u3h_cm_entry(uintptr_t base, int i);
 extern "C" void u3x_gt_write(GtStream *s, uint32_t value, int count);
 extern "C" int u3x_gt_base_header(uintptr_t base, uint8_t *sub, void *b);
