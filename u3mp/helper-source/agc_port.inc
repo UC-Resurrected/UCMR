@@ -669,23 +669,24 @@ EXT static int emb_ed119(uintptr_t b,ProfileState *s,uint64_t *regs){
  return 0;}
 /* kind 127: match setup 0x72bdf1 (r23 == 0, r18 != 0): f_27d790 (PS3 0x31fad4) */
 EXT static void emb_ms119(uintptr_t b,ProfileState *s){if(!EMB_OFF119){emb_d790_119(b,s);X.ec[130]++;}}
-/* ===== c012 (agent C): unlock condition type 6 "DLC pack installed" for the 1.19 packs (index 0x100..0x3ff) =====
+/* ===== c012 (agent C): unlock condition type 6 "DLC pack installed" =====
  * PS4 evaluator 0x7bb5b0 (PS3 1.10 f_38b508, 1.19 f_39b238), type 6 (jump table 0x7bba48 entry 6 -> 0x7bb708):
  *  owned = byte (0x17c3930 + 0x110 + value) != 0, with no bound. That is the 1.10 layout (f_29c500: lbzx mgr+272+idx),
  *  a 0x100-byte array 0x17c3a40..0x17c3b3f; BoosterMgr 0x17c3b40 follows.
  * PS3 1.19 f_39b238 0x39b4e0: type 6 -> f_2a2adc(mgr 0x121b6e8-equiv, value) = bit (value & 63) of the u64 at
  *  mgr+0x110+(value>>6)*8. That is a 1024-bit array: the setter f_2a2b00 ignores value > 1023, and 0x2a2b70 clears 16 u64.
  *  The 1.19 unlock table (net.bin 0xe2e8998e) gates 194 items on packs 278..535.
- * Port: packs < 0x100 keep PS4's byte (the helper's pack marking, s010, writes those bytes). Packs 0x100..0x3ff are the
- *  1.19 array's range: installed, the user decision that every player owns all DLC in LAN, co-op and competitive
- *  (the same thing the s010 marking does for the packs below 0x100). Packs >= 0x400 are not installed: 1.19 can never
- *  set them.
+ * Port: the import brings the content of every pack, and every player owns all of it in LAN, co-op and competitive (the user
+ *  decision). So every pack from 2 to 0x3ff counts as installed, without a list of their numbers; from 0x400 on none does:
+ *  1.19 can never set them. Two stay closed, 51 and 52: the one entry of each names a helmet where a hero belongs, and the
+ *  game has no such hero. Packs 0 and 1 (the base game; m04_tick marks 1) keep PS4's own byte.
+ *  While U3MP_UNLOCK_ALL is on (the default) no condition gets this far: all of them pass at the evaluator's entry.
  * Not changed: PS4's other readers of 0x17c3a40 (levels/playlists +0x2c, 0x75e45e, 0x7bf800, unlock entry +0x20 at
- *  0x7bb976 / 0x7bba93). Their data stays < 0x100: retail and dc3 write entry +0x20 only when the PS3 value is < 100.
- * Switch U3MP_DLC119=0 (ec[0] bit16): PS4's own read for every value. Diagnostics: ec[131] calls, ec[132] calls with
- *  value >= 0x100. ===== */
+ *  0x7bb976 / 0x7bba93, the fixed packs 5 and 22). They find what the game itself has there; the helper marks pack 1 only.
+ * Switch U3MP_DLC119=0 (ec[0] bit16): PS4's own read for every value. Diagnostics: ec[131] calls, ec[132] calls answered
+ *  without it. ===== */
 EXT static int dlc_cond119(uintptr_t b,const int32_t *cond){
  int32_t v=cond[2];X.ec[131]++;
- if(!(X.ec[0]&0x10000u)&&v>=0x100){X.ec[132]++;return v<0x400;}
+ if(!(X.ec[0]&0x10000u)&&v>=2){X.ec[132]++;return v<0x400&&v!=51&&v!=52;}
  return *(const uint8_t*)(b+0x17c3a40u+(intptr_t)v)!=0;}   /* PS4 0x7bb708: movsxd; cmp byte [0x17c3930+rax+0x110],0 */
 #pragma clang section rodata=""

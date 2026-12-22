@@ -9528,7 +9528,7 @@ EXT static void h05_playlist_img(uintptr_t base,int32_t *ev,ProfileState *s){
  * (1) Find Game > PAGE_PLAYLISTS was empty. PS4's playlist source (enum 0x24, 0x752630 = 1.19 f_341570) counts DC 0xc1b0be0d
  *     entries whose content pack (+0x2c) is installed (0x17c3a40[pack], PS3 f_2a2adc(ent, pack)) and, when the LAN byte
  *     0x17d5c60 is set, whose co-op byte (+0x28) equals 0x17d6065. Every playlist is pack 1, the base multiplayer pack; PS3
- *     owns it on every retail disc, the Collection never sets it (v4.90 only marks the DLC packs), so the list was empty.
+ *     owns it on every retail disc, the Collection never sets it, so the list was empty.
  *     m04_tick marks pack 1 installed. And PS3 lists playlists only online (LAN byte 0: all 12, co-op included, see the user's
  *     PS3 1.19 shot); offline mode runs Play Online on the LAN backend with the LAN byte set, so m04_source answers the widget
  *     (BUTTON_MULTIPLAYER_STARTMATCH 0x70e80076 on PAGE_PLAYLISTS, retagged 0xcf / 0x4d4d0024 at menu load) by running the
@@ -11646,11 +11646,6 @@ U3H int u3h_mp_load(uintptr_t base,void *s_,uint32_t slot,uint8_t *lan_copy){   
  int r=onp_on?onp_load(base,s,slot,lan_copy):mp_read(base,s,slot,lan_copy);
  return onp_fail?-2:r;}   /* op03: no record from the server */
 U3H void u3h_l01_apply(uintptr_t base,void *s,uint8_t *profile,uint32_t slot){l01_apply(base,(ProfileState*)s,profile,slot);}
-#pragma clang section rodata=".rodata.ext"
-/* the content packs the overlay ships (the v7.212 list) */
-static const uint8_t content_packs[]={19,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,50,70,53,54,56,57,58,59,60,72,73,74,75,76,77,78,95,97,99,20,55,66,67,90,15,79,80,104,105,106,107,108,109,111,112,113,114,115,116,117,118,119,121,122,123,124};
-#pragma clang section rodata=""
-U3H const uint8_t *u3h_content_packs(uint32_t *count){*count=(uint32_t)sizeof content_packs;return content_packs;}
 /* ===== r2 exports (merge-prep p3: G30-G40, S01-S03): one-line U3H exports the reimpl2 parts call ===== */
 U3H void u3h_n09_reset(uintptr_t base){n09_reset(base);}   /* G30, G36 */
 U3H void u3h_n02_arm(uint32_t now){n02_gone=0;n02_tarm=now;}   /* G30, G36 */

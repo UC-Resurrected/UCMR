@@ -5247,8 +5247,7 @@ U3H_IMPORT void u3h_s19_count(int what, uint32_t v);
 // 0x17f9938: names at +0xe00 + player * 0x58, 11 slots) go into its package list (+4 sids / +0xcc names of 64 bytes,
 // 50 entries), entries no current look or taunt slot owns are dropped first (U3MP_PKG_PRUNE, eb[2] bit 28), and the list is
 // requested (0x996db0) when it changed (or every 64 ticks while the lobby shows). Optional (ec[0] bit 4): the equipped
-// taunts' packages ("multi-celebrate-<name>": the 29 taunts 1.19 added, which PS4 has no table of). The DLC packs whose
-// content ships in the overlay are marked installed (U3MP_DLC_PACKS=0, state +0x20c0 bit 7, leaves them).
+// taunts' packages ("multi-celebrate-<name>": the 29 taunts 1.19 added, which PS4 has no table of).
 // State +0x3e40: [0] ticks, [1] list changes, [2] requests, [3] used entries, [4..47] per-slot / first failing slot.
 // ExtState taunt (+0xb80): {index + 1, sid} for the three taunt slots, [8] added, [9] / [10] unknown taunt, [11] dropped
 // failing packs, [12..15] packs that failed to load.
@@ -5649,7 +5648,6 @@ extern "C" {
 U3H_IMPORT int u3h_stat_class(uint32_t stat);
 U3H_IMPORT uint32_t u3h_stat_flag2_id(void);
 U3H_IMPORT const char *u3h_taunt_row_name(uint32_t row);
-U3H_IMPORT const uint8_t *u3h_content_packs(uint32_t *count);
 }
 
 // ===== r2 shared begin =====
@@ -23062,7 +23060,6 @@ namespace r2_G54 {
 extern "C" uint32_t u3h_crc_sid(const char *text);
 extern "C" void u3h_s19_count(int what, uint32_t v);
 extern "C" const char *u3h_taunt_row_name(uint32_t row);
-extern "C" const uint8_t *u3h_content_packs(uint32_t *count);
 
 extern "C" const char *u3x_pkg_taunt_name(uint32_t sid, char out[64]);
 extern "C" int u3x_pkg_taunt_slot(uint8_t *m, uint32_t *slot, const char *name);
@@ -23074,7 +23071,6 @@ namespace g54_part2 {
 // image offsets
 constexpr uintptr_t LEVEL_FLAG = 0x1afcf0a;       // byte in front of the level manager
 constexpr uintptr_t LEVEL_MANAGER = 0x1afcf10;
-constexpr uintptr_t CONTENT_FLAGS = 0x17c3a40;    // one byte per content pack number
 constexpr uintptr_t SAVED_SEED = 0x17cb3b0;       // s32, -1 = no synced random sequence open
 constexpr uintptr_t PROFILES = 0x17dd610;         // pointer to the local users' profile objects
 constexpr uintptr_t PACKAGE_MANAGER = 0x17f9938;
@@ -23251,7 +23247,7 @@ U3X_FN int u3x_pkg_taunt_tick(uintptr_t base, void *s, uint8_t *m) {
     return changed;
 }
 
-// The package list tick: content flags, kit parts in and out of the list, the list request, diagnostics.
+// The package list tick: kit parts in and out of the list, the list request, diagnostics.
 U3X_FN void u3x_loadout_tick(uintptr_t base, void *s) {
     using namespace g54_part2;
     uint8_t *m = reinterpret_cast<uint8_t *>(base + PACKAGE_MANAGER);
@@ -23265,11 +23261,6 @@ U3X_FN void u3x_loadout_tick(uintptr_t base, void *s) {
     if (at<int32_t>(base + SAVED_SEED) == 0) {
         at<int32_t>(base + SAVED_SEED) = -1;
         ec()[30]++;
-    }
-    if (!(rd<uint32_t>(s, 0x20c0) & 0x80)) {
-        uint32_t count = 0;
-        const uint8_t *packs = u3h_content_packs(&count);
-        for (uint32_t i = 0; i < count; i++) at<uint8_t>(base + CONTENT_FLAGS + packs[i]) = 1;
     }
     d[0]++;
 
