@@ -3855,6 +3855,21 @@ Bytes sky_convert(const fs::path &ps3, const std::string &lv, const Options &o, 
                     if (!exact || x.nfeat < exact->nfeat) exact = &x;   // the fewest features: none the PS3 sky shows no sign of
                 }
                 if (!mapped && exact) t = {exact->pak, exact->key};
+                // no such retail sky, and the mapped template has no sun disc although the PS3 sky draws one (Train Wreck,
+                // Shambhala, Cave): the retail sky that has everything but the cloud brightness. The PS3 program multiplies
+                // the summed cloud colours by that value, so it goes into both colours instead
+                static const std::string SUN = "g_fSunIntensity", BRIGHT = "g_fCloudsBrightness";
+                const bool sunless = std::any_of(R.begin(), R.end(), [&](const SkyTemplate &x) { return x.pak == t.first && x.key == t.second && !x.params.count(SUN); });
+                if (!mapped && !exact && sunless && want.count(SUN) && want.erase(BRIGHT))
+                    for (const SkyTemplate &x : R) {
+                        if (x.params != want || x.binds != slots) continue;
+                        t = {x.pak, x.key};
+                        const std::vector<double> *br = bg::param(pe.ps3params, BRIGHT);
+                        for (auto &[k, v] : pe.ps3params)
+                            if (br && !br->empty() && (k == "g_fCloudColor1" || k == "g_fCloudColor2"))
+                                for (double &c : v) c *= br->front();
+                        break;
+                    }
             }
             pe.key = t.second;
             pe.pak = t.first;
