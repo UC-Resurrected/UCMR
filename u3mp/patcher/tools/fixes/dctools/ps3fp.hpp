@@ -119,7 +119,14 @@ struct VertexTint {
 };
 VertexTint vertex_tint(Ps3Programs &P, const std::string &name);
 // U3: linear RGB tint (mR, mG, mB) baked into an sRGB BC1 copy (PS4 tiled, full mip chain) of a PS3 colour texture
-std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB);
+// alpha: keep the texture's alpha (a BC3 copy) when it has one; `bc3` says which it became
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3);
+// U3: the colour layers (1 to `layers`) whose g_colorTint<d> x g_colorBrightness<d> is not 1
+struct LayerTint {
+    int layer = 0;
+    double rgb[3] = {1, 1, 1};
+};
+std::vector<LayerTint> own_tints(const bg::Params &p3, int layers);
 // U3: a '-detail' (grime / streak) map that the PS3 program multiplies straight into one colour map's layer: one channel
 // of the detail read is a factor of the colour read (only copies and scalings in between: the layer's tint and
 // brightness), so on PS3 the layer is colour * tint * brightness * detail. Fort's stone ground: brightness 5 on a dark

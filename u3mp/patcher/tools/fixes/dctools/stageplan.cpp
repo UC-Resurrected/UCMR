@@ -904,6 +904,7 @@ struct M3 {
     std::vector<std::string> scr3;
     std::map<std::string, double> speed3;   // U3: how fast each of them moves
     std::vector<std::string> strong;   // ps3_strong, the keys
+    std::vector<fp::LayerTint> tint3;  // U3: the colour layers with a tint x brightness that is not white (own_tints)
     size_t ns3 = 0;                    // PS3 constants minus the generic ones
     bool ov = false;                   // the PS3 material has an overlay layer (overlay_pairs)
     int vovl = 0;                      // U3: layer (1 or 2) with a vertex-controlled overlay texture (fp::vertex_overlay_layer)
@@ -1158,6 +1159,19 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
         sc += 10 * popc(f.layers & ~6u & proven);
         if (border_st && f.border) sc += 12;
         pen += sc;
+    }
+    // U3: a layer tint x brightness the template has no constant for is baked into a copy of the layer's colour map
+    // (ps4stage, fp::tint_texels). Where that cannot be exact, a factor above 1 on a map with bright parts or on a map whose
+    // channel the template also reads as its specular mask, losing the constant costs more, by how far the factor is from 1
+    // (Ruins' wet stone at brightness 4 to 8 drew almost black)
+    for (const fp::LayerTint &t : m.tint3) {
+        const std::string ds = std::to_string(t.layer);
+        if (has_feat("COLOR_" + ds + "_APPLY_COLOR_TINT")) continue;
+        double worst = std::max({t.rgb[0], t.rgb[1], t.rgb[2]});
+        for (int c = 0; c < 3; c++)
+            for (const char *l : {"COLOR_4", "COLOR_5"})
+                if (has_feat(std::string(l) + "_APPLY_MASK_COLOR_MAP_" + ds + "_" + "RGB"[c])) worst = std::max({worst, t.rgb[c], 1 / std::max(t.rgb[c], 0.01)});
+        if (worst > 1.05) pen -= int(12 * std::min(std::log2(worst), 2.5));
     }
     return pen;
 }
@@ -1916,6 +1930,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             }
             // (a moving material keeps its scroll first: a second colour layer is not asked of the scrolling templates)
             if (two_cols && m.scr3.empty()) m.two3 = true;
+            if (!g_u2) m.tint3 = fp::own_tints(p3, m.two3 ? 2 : 1);
             if (!g_u2 && m.grime3 && m.two3)
                 for (const auto &dc : fp::detail_on_colour(progs3, n))
                     if (dc.colour.empty()) m.grime_all = true;

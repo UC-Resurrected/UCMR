@@ -1315,6 +1315,11 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
         if (ri == R.mats.end() || !ri->second->has_fx) throw Stop("bundle lacks material " + pe->key + " from " + pe->pak);
         const MatRec &rec0 = *ri->second;
         MatW mw;
+        struct Baked {
+            std::string full;   // the colour map a tinted copy was made from
+            double rgb[3];
+        };
+        std::map<std::string, Baked> baked;   // U3: tinted copy -> what is baked into it
         mw.pak = pe->pak;
         mw.rec = rec0;
         if (pe->exact) {
@@ -1787,18 +1792,18 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 }
             // U3: a PS3 layer colour tint / brightness (and lost layer-1 vertex tint) on a fallback template without
             // COLOR_<d>_APPLY_COLOR_TINT (e.g. sand layer on horse-cliff-rock-two-layer-sand-slope-*): bake the linear
-            // tint into a cached sRGB BC1 copy of Color<d>Map when no colour-map specular mask reads from layer <d>. The copy
-            // has no alpha, so a template with any transparency (cut-out nets, cloth, leaves) keeps its own colour maps
+            // tint into a cached sRGB copy of Color<d>Map (BC1; BC3 when the template uses the map's alpha for its transparency
+            // or a mask). A template that reads its specular mask from the same map gets the mask tinted as well: the
+            // specular strength takes the factor back below (tint_mask, by the baked map and its factors)
             const bool transp = std::any_of(feats.begin(), feats.end(), [](const std::string &x) { return starts_with(x, "TRANSPARENCY_"); });
-            if (!g_u2 && opt.fixes && !pe->twin && rec0.shader == "prime-shader.fx" && !transp) {
+            if (!g_u2 && opt.fixes && rec0.shader == "prime-shader.fx") {
                 for (int d = 1; d <= 2; d++) {
                     const std::string ds = std::to_string(d);
                     if (has_feat(("COLOR_" + ds + "_APPLY_COLOR_TINT").c_str())) continue;
-                    const std::string mpre = "_APPLY_MASK_COLOR_MAP_" + ds + "_";
-                    if (std::any_of(feats.begin(), feats.end(), [&](const std::string &x) { return has(x, mpre.c_str()); })) continue;
+                    const bool alpha = transp || has_feat(("COLOR_4_APPLY_MASK_COLOR_MAP_" + ds + "_A").c_str()) || has_feat(("COLOR_5_APPLY_MASK_COLOR_MAP_" + ds + "_A").c_str());
                     const std::vector<double> *t3p = bg::param(pe->ps3params, "g_colorTint" + ds);
                     const std::vector<double> *b3p = bg::param(pe->ps3params, "g_colorBrightness" + ds);
-                    const bool vt1 = d == 1 && vcol_tint.count(n) && !has_feat("COLOR_1_APPLY_VERTEX_TINT");
+                    const bool vt1 = d == 1 && !pe->twin && vcol_tint.count(n) && !has_feat("COLOR_1_APPLY_VERTEX_TINT");
                     if (!t3p && !b3p && !vt1) continue;
                     const double br = b3p && !b3p->empty() ? (*b3p)[0] : 1.0;
                     double mR = (t3p && t3p->size() >= 1 ? (*t3p)[0] : 1.0) * br;
@@ -1820,18 +1825,20 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         if (!t3_) continue;
                         std::string stem = s_.substr(s_.rfind('/') == std::string::npos ? 0 : s_.rfind('/') + 1);
                         if (ends_with(stem, ".tga")) stem = stem.substr(0, stem.size() - 4);
-                        const std::string st_ = u3::fmt("art/generated/u3mp/tint/%s-t%d-%d-%d.tga", stem.c_str(), int(std::nearbyint(mR * 1000.0)),
-                                                        int(std::nearbyint(mG * 1000.0)), int(std::nearbyint(mB * 1000.0)));
+                        const std::string st_ = u3::fmt("art/generated/u3mp/tint/%s-t%d-%d-%d%s.tga", stem.c_str(), int(std::nearbyint(mR * 1000.0)),
+                                                        int(std::nearbyint(mG * 1000.0)), int(std::nearbyint(mB * 1000.0)), alpha ? "a" : "");
                         const std::string path_ = cook_prefix() + st_ + "/" + u3::fmt("%016llX", (unsigned long long)sidu(st_)) + ".ndb";
                         TexP et_;
                         if (auto te = tex_entries.find(path_.substr(0, path_.size() - 4)); te != tex_entries.end()) et_ = te->second;
                         else {
-                            const auto tv = fp::tint_texels(p, *t3_, mR, mG, mB);
+                            bool bc3 = false;
+                            const auto tv = fp::tint_texels(p, *t3_, mR, mG, mB, alpha, bc3);
                             if (!tv) continue;
                             const auto &[tl_, w_, h_, mp_] = *tv;
                             const uint32_t hsh_ = sidu(after_prefix(path_));
-                            et_ = add_texture_desc(path_, desc_bytes(hsh_, 1, 0x48, 0x010f0000, mp_, w_, h_, 3), tl_, gtex_bytes(hsh_, 0x400, 4));
+                            et_ = add_texture_desc(path_, desc_bytes(hsh_, 1, bc3 ? 0x4e : 0x48, 0x010f0000, mp_, w_, h_, 3), tl_, gtex_bytes(hsh_, 0x400, bc3 ? 5 : 4));
                         }
+                        baked[et_->full] = {bd.e->full, {mR, mG, mB}};
                         bd.e = et_;
                     }
                 }
@@ -1997,7 +2004,24 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     tint6_luma = (0.2126 * r6 + 0.7152 * g6 + 0.0722 * bl6) * br6;
                 }
             }
-            bool applied_t6 = false;
+            bool applied_t6 = false, calibrated = false;
+            // the factor that takes a baked layer tint out of the specular masks the template reads from the baked maps
+            auto tint_mask = [&]() {
+                double sum = 0;
+                int cnt = 0;
+                for (const std::string &x : feats) {
+                    static const std::regex MC(R"(^COLOR_[45]_APPLY_MASK_COLOR_MAP_([12])_([RGB])$)");
+                    std::smatch mm;
+                    if (!std::regex_match(x, mm, MC)) continue;
+                    double f = 1.0;
+                    for (const auto &bd : mw.binds)
+                        if (bd.param == "g_tNdFetchColor" + mm[1].str() + "Map" && bd.e)
+                            if (auto bk = baked.find(bd.e->full); bk != baked.end()) f = bk->second.rgb[mm[2].str() == "R" ? 0 : mm[2].str() == "G" ? 1 : 2];
+                    sum += 1.0 / std::max(f, 0.05);
+                    cnt++;
+                }
+                return cnt ? sum / cnt : 1.0;
+            };
             if (!g_u2 && opt.fixes && !pe->exact && !pe->twin && rec0.shader == "prime-shader.fx" && spec4 && !slot && !nospec0) {
                 // U3: calibrate g_specularBrightness when PS3 masks specular by colour-map channels (e.g. R*G) and/or
                 // g_colorTint6, and the PS4 template has a different colour-map mask channel set (0, 1, 2, or 3 channels)
@@ -2040,7 +2064,10 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                             for (const auto &bd : mw.binds)
                                 if (bd.param == cslot && bd.e) { f4 = bd.e->full; break; }
                             if (f4.empty()) { ok4 = false; break; }
-                            const double v4 = fp::colour_mask_mean_channels(p, f4, chs, cm.gamma);
+                            const auto bk = baked.find(f4);   // a baked layer tint: the mean of the map it was made from, times its factors
+                            double v4 = fp::colour_mask_mean_channels(p, bk == baked.end() ? f4 : bk->second.full, chs, cm.gamma);
+                            for (char c : chs)
+                                if (bk != baked.end()) v4 *= bk->second.rgb[c == 'x' ? 0 : c == 'y' ? 1 : 2];
                             if (!std::isfinite(v4) || v4 <= 1e-6) { ok4 = false; break; }
                             m4 *= v4;
                         }
@@ -2050,7 +2077,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         }
                     }
                     if (rcnt > 0) {
-                        applied_t6 = true;
+                        applied_t6 = calibrated = true;
                         const double sc = rsum / double(rcnt);
                         if (std::isfinite(sc) && sc > 0 && std::fabs(sc - 1.0) > 0.02)
                             for (MatParam &mp : mw.rec.params)
@@ -2066,6 +2093,10 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         if (mp.name == "g_specularBrightness" || mp.name == "g_specularEnvironmentStrength" || mp.name == "g_specularSecondLobeBrightness")
                             set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * *sc));
             }
+            if (const double sc = !baked.empty() && spec4 && !calibrated ? tint_mask() : 1.0; std::fabs(sc - 1.0) > 0.02)
+                for (MatParam &mp : mw.rec.params)
+                    if (mp.name == "g_specularBrightness" || mp.name == "g_specularEnvironmentStrength" || mp.name == "g_specularSecondLobeBrightness")
+                        set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) * sc));
             // U3: lost COLOR_6_APPLY_COLOR_TINT and/or SPECULAR_LIGHT_APPLY_METALNESS on a fallback template:
             // on PS3, metalness scales specular & env reflection by lerp(1, diffuse_linear, metalness) and colorTint6
             // multiplies layer 6 on top of any spec mask; without them dark bronze/metal ceilings turn into bright mirrors

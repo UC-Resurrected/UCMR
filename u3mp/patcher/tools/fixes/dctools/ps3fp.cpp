@@ -1976,25 +1976,50 @@ VertexTint vertex_tint(Ps3Programs &P, const std::string &name) {
     return out;
 }
 
-std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB) {
-    const auto f = tc::ps3_format(t);
-    if (!f || f->kind != "DXT1" || t.type == 2) return std::nullopt;   // DXT1 only: the copy is BC1 without alpha
-    const uint32_t w = t.width, h = t.height;
-    Bytes raw = p.vram_bytes(t.vramOffset, t.vramSize);
-    raw.resize(std::min<size_t>(raw.size(), tc::ps3_linear_size(w, h, 1, f->bpb)));
-    tc::Img img = tc::decode(raw, w, h, f->kind);
-    const uint32_t rm = t.gcmRemapCtl & 0xffff;
-    if (rm != 0xaae4)
-        for (size_t i = 0; i < size_t(w) * h; i++) {
+std::vector<LayerTint> own_tints(const bg::Params &p3, int layers) {
+    std::vector<LayerTint> out;
+    for (int d = 1; d <= layers; d++) {
+        LayerTint t;
+        t.layer = d;
+        const std::vector<double> *c = bg::param(p3, "g_colorTint" + std::to_string(d)), *b = bg::param(p3, "g_colorBrightness" + std::to_string(d));
+        bool white = true;
+        for (size_t i = 0; i < 3; i++) {
+            t.rgb[i] = (c && c->size() > i ? (*c)[i] : 1.0) * (b && !b->empty() ? (*b)[0] : 1.0);
+            white = white && std::fabs(t.rgb[i] - 1.0) <= 0.02;
+        }
+        if (!white) out.push_back(t);
+    }
+    return out;
+}
+
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3) {
+    auto decoded = [&](const PakTexture &x) {   // the largest level as the PS3 sampler returns it; empty: not a DXT picture
+        const auto f = tc::ps3_format(x);
+        if (!f || (f->kind != "DXT1" && f->kind != "DXT5" && f->kind != "DXT3") || x.type == 2) return tc::Img();
+        Bytes raw = p.vram_bytes(x.vramOffset, x.vramSize);
+        raw.resize(std::min<size_t>(raw.size(), tc::ps3_linear_size(x.width, x.height, 1, f->bpb)));
+        tc::Img img = tc::decode(raw, x.width, x.height, f->kind);
+        const uint32_t rm = x.gcmRemapCtl & 0xffff;
+        for (size_t i = 0; rm != 0xaae4 && i < size_t(x.width) * x.height; i++) {
             uint8_t *px = &img.px[i * 4];
             const uint8_t argb[4] = {px[3], px[0], px[1], px[2]};
             tc::gcm_remap(argb, rm, px);
         }
-    std::vector<double> lv(size_t(w) * h * 3);
+        return img;
+    };
+    const tc::Img img = decoded(t);
+    if (img.px.empty()) return std::nullopt;
+    const uint32_t w = t.width, h = t.height;
+    // (four values per texel: the tinted linear colour and the alpha as it is)
+    std::vector<double> lv(size_t(w) * h * 4);
     const double mult[3] = {mR, mG, mB};
-    for (size_t i = 0; i < size_t(w) * h; i++)
+    bc3 = false;
+    for (size_t i = 0; i < size_t(w) * h; i++) {
         for (int c = 0; c < 3; c++)
-            lv[i * 3 + c] = std::min(std::max(srgb2lin(double(img.px[i * 4 + c]) / 255.0) * mult[c], 0.0), 1.0);
+            lv[i * 4 + c] = std::min(std::max(srgb2lin(double(img.px[i * 4 + c]) / 255.0) * mult[c], 0.0), 1.0);
+        lv[i * 4 + 3] = img.px[i * 4 + 3] / 255.0;
+        bc3 = bc3 || (alpha && img.px[i * 4 + 3] != 255);
+    }
     Bytes all;
     uint32_t lw = w, lh = h, n = 0;
     while (true) {
@@ -2003,44 +2028,26 @@ std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const
         cur.h = lh;
         cur.px.resize(size_t(lw) * lh * 4);
         for (size_t i = 0; i < size_t(lw) * lh; i++) {
-            for (int c = 0; c < 3; c++) cur.px[i * 4 + c] = uint8_t(std::min(std::max(std::nearbyint(lin2srgb(lv[i * 3 + c]) * 255.0), 0.0), 255.0));
-            cur.px[i * 4 + 3] = 255;
+            for (int c = 0; c < 3; c++) cur.px[i * 4 + c] = uint8_t(std::min(std::max(std::nearbyint(lin2srgb(lv[i * 4 + c]) * 255.0), 0.0), 255.0));
+            cur.px[i * 4 + 3] = bc3 ? uint8_t(std::nearbyint(lv[i * 4 + 3] * 255.0)) : 255;
         }
-        const Bytes b = tc::encode_bc1(cur);
+        const Bytes b = bc3 ? tc::encode_bc3(cur) : tc::encode_bc1(cur);
         all.insert(all.end(), b.begin(), b.end());
         n++;
         if (lh == 1 && lw == 1) break;
-        uint32_t nw = lw, nh = lh;
-        std::vector<double> d;
-        if (lh > 1 && lw > 1) {
-            nw = lw / 2;
-            nh = lh / 2;
-            d.resize(size_t(nw) * nh * 3);
-            for (uint32_t y = 0; y < nh; y++)
-                for (uint32_t x = 0; x < nw; x++)
-                    for (int c = 0; c < 3; c++)
-                        d[(size_t(y) * nw + x) * 3 + c] = (lv[(size_t(2 * y) * lw + 2 * x) * 3 + c] + lv[(size_t(2 * y) * lw + 2 * x + 1) * 3 + c] +
-                                                           lv[(size_t(2 * y + 1) * lw + 2 * x) * 3 + c] + lv[(size_t(2 * y + 1) * lw + 2 * x + 1) * 3 + c]) / 4.0;
-        } else if (lh > 1) {
-            nh = lh / 2;
-            d.resize(size_t(nw) * nh * 3);
-            for (uint32_t y = 0; y < nh; y++)
-                for (uint32_t x = 0; x < nw; x++)
-                    for (int c = 0; c < 3; c++)
-                        d[(size_t(y) * nw + x) * 3 + c] = (lv[(size_t(2 * y) * lw + x) * 3 + c] + lv[(size_t(2 * y + 1) * lw + x) * 3 + c]) / 2.0;
-        } else {
-            nw = lw / 2;
-            d.resize(size_t(nw) * nh * 3);
-            for (uint32_t y = 0; y < nh; y++)
-                for (uint32_t x = 0; x < nw; x++)
-                    for (int c = 0; c < 3; c++)
-                        d[(size_t(y) * nw + x) * 3 + c] = (lv[(size_t(y) * lw + 2 * x) * 3 + c] + lv[(size_t(y) * lw + 2 * x + 1) * 3 + c]) / 2.0;
-        }
+        const uint32_t nw = std::max(1u, lw / 2), nh = std::max(1u, lh / 2);
+        std::vector<double> d(size_t(nw) * nh * 4);
+        for (uint32_t y = 0; y < nh; y++)
+            for (uint32_t x = 0; x < nw; x++)
+                for (int c = 0; c < 4; c++) {
+                    auto px = [&](uint32_t dx, uint32_t dy) { return lv[(size_t(std::min(2 * y + dy, lh - 1)) * lw + std::min(2 * x + dx, lw - 1)) * 4 + c]; };
+                    d[(size_t(y) * nw + x) * 4 + c] = (px(0, 0) + px(1, 0) + px(0, 1) + px(1, 1)) / 4.0;
+                }
         lv.swap(d);
         lw = nw;
         lh = nh;
     }
-    return std::make_tuple(tc::ps3_to_ps4_texels(all, w, h, n, 8), w, h, n);
+    return std::make_tuple(tc::ps3_to_ps4_texels(all, w, h, n, bc3 ? 16 : 8), w, h, n);
 }
 
 namespace {
