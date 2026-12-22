@@ -11697,6 +11697,9 @@ U3H void u3h_onb_addr_reset(void){onb_addr_reset();}   /* G13 */
  * this source: the import reads them from the player's own PS3 files into u3-ps3-values.bin, and the launcher puts that
  * file into the game's /data. Little endian (u3mp/patcher/importer/ps3values.cpp): "U3PV", u32 version 1, then records:
  * u32 kind, u32 count, u32 bytes, data.
+ * The launcher leaves that file away while the data of another server is in place, because its other records belong to one
+ * server. The records used here do not, so the helper keeps them in a file of its own (u3-ps3-names.bin, the same form)
+ * and reads that one when the import's file is not there.
  * Each record is taken once, into memory of its own (every read uses the read buffer again). A record that is missing or
  * not as expected is left out; the game then goes on without it: no name (nothing more is loaded), the weapon panel where
  * PS4 has it, no class for a stat. */
@@ -11733,15 +11736,33 @@ EXT static void take(const uint8_t *b,uint32_t n){
   else if(kind==STAT_CLASSES)take_words(stat_classes,12,d,count,bytes);
   else if(kind==FLAG_STAT)take_words(flag_stat,1,d,count,bytes);
   at+=12+bytes;}}
+static const char names_path[]=PLAT_DATA_DIR "/u3-ps3-names.bin";
+/* the records of the n bytes at b that are used here, into the helper's own file */
+EXT static void keep(ProfileState *s,const uint8_t *b,uint32_t n){
+ if(!taunts[0]||n<8)return;   /* an old import without them: what is kept stays */
+ const int64_t fd=plat_open(s,names_path,0x601,0600);if(fd<0)return;
+ plat_write(s,(int)fd,b,8);
+ for(uint32_t at=8;n-at>=12;){
+  const uint32_t kind=word(b+at),bytes=word(b+at+8);
+  if(bytes>n-at-12)break;
+  if(kind==TAUNTS||(kind>=CIVILIANS&&kind<=FLAG_STAT))plat_write(s,(int)fd,b+at,12+(uint64_t)bytes);
+  at+=12+bytes;}
+ plat_close(s,(int)fd);}
 }   /* namespace ps3v */
 /* u3-ps3-values.bin read into game memory (16 KiB, allocated once); its length, -1 none. First at the start of the game
  * (kind 44), then for the parts of u3x_fixes.cpp that take other records of it (u3x_pv_load, u3x_cg_load) */
-U3H int64_t u3h_ps3_values_read(void *s_,const uint8_t **data){
- ProfileState *s=(ProfileState*)s_;static uint8_t *b EXT_BSS;*data=0;
- if(!b)b=(uint8_t*)plat_alloc(0x4000u);if(!b)return -1;
- int64_t fd=plat_open(s,pv_path,0,0);if(fd<0)return -1;
+EXT static int64_t ps3_file_read(ProfileState *s,const char *path,uint8_t *b){
+ const int64_t fd=plat_open(s,path,0,0);if(fd<0)return -1;
  int64_t n=0;for(int64_t got;n<0x4000&&(got=plat_read(s,(int)fd,b+n,(uint64_t)(0x4000-n)))>0;)n+=got;
- plat_close(s,(int)fd);ps3v::take(b,(uint32_t)n);*data=b;return n;}
+ plat_close(s,(int)fd);ps3v::take(b,(uint32_t)n);return n;}
+U3H int64_t u3h_ps3_values_read(void *s_,const uint8_t **data){
+ ProfileState *s=(ProfileState*)s_;static uint8_t *b EXT_BSS;static uint8_t again EXT_BSS;*data=0;
+ if(!b)b=(uint8_t*)plat_alloc(0x4000u);if(!b)return -1;
+ const int first=!again;again=1;
+ const int64_t n=ps3_file_read(s,pv_path,b);
+ if(n<0){if(first)ps3_file_read(s,ps3v::names_path,b);return -1;}
+ if(first)ps3v::keep(s,b,(uint32_t)n);
+ *data=b;return n;}
 /* the names by their number, 0 past the last one (r2 G54, G51, S02) */
 U3H const char *u3h_taunt_row_name(uint32_t row){return u3x_nth_name(ps3v::taunts,row);}
 U3H const char *u3h_civ_package(int which){return which<0?0:u3x_nth_name(ps3v::civilians,(uint32_t)which);}
