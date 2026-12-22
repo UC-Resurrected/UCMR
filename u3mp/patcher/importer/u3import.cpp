@@ -174,6 +174,16 @@ std::string find_ps3_elf(const std::vector<std::string> &folders, const std::str
 }
 
 // ------------------------------------------------------------------------------------------------ game data
+// what the player's PS3 copy lacks, as the launcher shows it; "" when it is whole
+std::string ps3_copy_problem(const std::vector<std::string> &folders) {
+    Inputs inp;
+    std::vector<fs::path> f;
+    for (const auto &x : folders) f.push_back(P(x));
+    inp.add_ps3_u3(f);
+    const std::vector<std::string> p = inp.archive_problems();
+    return p.empty() ? "" : "Your PS3 copy of Uncharted 3 is incomplete: " + join(p, ", ") + ". Copy the game from the disc or its download again, then press RE-IMPORT / UPDATE";
+}
+
 std::vector<std::string> data2_problems(const std::vector<std::string> &folders) {
     Inputs inp;
     std::vector<fs::path> f;
@@ -1291,6 +1301,13 @@ int import_main(Args a) {
 
     // 2. overlays
     if (a.ps3_u3.empty()) return finish("failed", {{"error", str("No PS3 Uncharted 3 folder given")}, {"failed_at", str("inputs")}});
+    // a first import stops here with the file's name, before the long part; an existing import goes on with the files it
+    // has (what only the missing archive gives keeps its earlier version) and names it at the end
+    const std::string copy_problem = ps3_copy_problem(a.ps3_u3);
+    if (!copy_problem.empty()) {
+        log("PS3 files: " + copy_problem);
+        if (!old_ok && a.only.empty()) return finish("failed", {{"error", str(copy_problem)}, {"failed_at", str("inputs")}});
+    }
     const std::string ps3_elf = find_ps3_elf(a.ps3_u3, a.ps3_elf);
     if (!ps3_elf.empty())
         log("PS3 1.19 EBOOT.elf: " + ps3_elf + (sha256_file(P(ps3_elf)) == PS3_ELF_SHA256 ? "" : " (differs from the tested 1.19 EBOOT.elf)"));
@@ -1430,6 +1447,9 @@ int import_main(Args a) {
             }
         return best;
     };
+    auto failed_note = [&]() {
+        return copy_problem.empty() ? fmt("%zu step(s) failed, first: ", failed.size()) + first_failed() : copy_problem;
+    };
     const Value *of = old.get("failed");
     const size_t old_failed = of ? of->items.size() : 0;
     auto import_status = [&]() { return failed.empty() ? "imported" : "partial"; };
@@ -1453,7 +1473,7 @@ int import_main(Args a) {
             }
             log(fmt("update: the new build has more failed steps (%zu) than the current import (%zu); the current files are kept", broken, old_failed));
             discard_next(data);
-            return finish(old_status, {{"error", str(fmt("Update not applied: %zu step(s) failed", failed.size()))},
+            return finish(old_status, {{"error", str("Update not applied: " + failed_note())},
                                             {"failed_at", str(failed.empty() ? "recipe" : first_failed())}});
         }
         std::vector<std::string> ov;
@@ -1475,6 +1495,7 @@ int import_main(Args a) {
         }
         for (const auto &[k, v] : done.fields) state.set(k, v);
         keep_set = true;
+        if (!failed.empty()) return finish(done.get("status")->s, {{"error", str(failed_note())}, {"failed_at", str(first_failed())}});
         return finish(done.get("status")->s);
     }
     state.set("recipe_version", str(r.recipe_version));
@@ -1514,7 +1535,7 @@ int import_main(Args a) {
                                  {"failed_at", str(critical[0])}});
     keep_set = true;
     if (!failed.empty())
-        return finish("partial", {{"error", str(fmt("%zu step(s) failed, first: ", failed.size()) + first_failed())}, {"failed_at", str(first_failed())}});
+        return finish("partial", {{"error", str(failed_note())}, {"failed_at", str(first_failed())}});
     return finish("imported");
 }
 

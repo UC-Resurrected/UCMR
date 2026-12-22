@@ -43,6 +43,9 @@ struct Inputs {
 
     void set_ps4(const fs::path &folder, const fs::path &update = {});
     void add_ps3_u3(const std::vector<fs::path> &folders, bool scan = true);
+    // what the disc and the update found lack of the archives every import reads: "<path> is missing / can't be read /
+    // is cut off", one per archive; empty when both are whole
+    std::vector<std::string> archive_problems() const;
     void set_ps3_u2(const std::vector<fs::path> &folders, bool scan = true);
     std::vector<std::string> speech_langs() const;       // the PS3 disc's <lang>-mp.psarc languages
     std::vector<std::string> ps4_speech_langs() const;   // the PS4 copy's <lang>_ps4.psarc languages (what the game offers)
