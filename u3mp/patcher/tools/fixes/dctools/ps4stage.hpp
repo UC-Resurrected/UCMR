@@ -50,8 +50,8 @@ struct Options {
     std::vector<std::string> exclude;   // retail paks the plan takes nothing from (U3: besides the stage's own name)
 };
 Bytes stage_convert(const fs::path &ps3, const Options &o);
-// a PS3 level pak that only holds lights (co-op Syria: the lights its scripts switch), as the three retail PS4 paks of
-// that kind: the light table and the small level items, no geometry
+// a PS3 level pak that only holds lights (co-op Syria's common pack), as the three retail PS4 paks of
+// that kind: the light table, the small level items and a collision if it has one, no geometry
 Bytes lights_convert(const fs::path &ps3, const std::string &level);
 uint32_t gobo_hash(const std::string &ps3_path);   // the hash PS3 projector lights name a texture by
 // the sky rows (lib/build_skies.py with paktools-sky): the plan's sky materials re-pointed to retail sky-clouds.fx

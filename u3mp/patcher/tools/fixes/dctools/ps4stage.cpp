@@ -3950,6 +3950,7 @@ Bytes lights_convert(const fs::path &ps3, const std::string &level) {
     if (!light) throw Stop("lights: " + level + " has no light table");
     targets.push_back(light);
     targets.push_back(P.item("ATTACHED_FG_MAPPING", attached_blob(p, {})));
+    for (const auto &cb : havok_bg_blobs(p, true)) targets.push_back(P.item("COLLISION_DATA_HAVOK_BG", cb));
     auto tf = blob("tagfloat");
     tf->u32(0);
     targets.push_back(P.item("TAG_FLOAT", tf));

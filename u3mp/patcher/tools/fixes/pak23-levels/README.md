@@ -20,7 +20,7 @@ Methods (C++ files in `dctools/`):
 | stage | 321 | `stageplan.cpp` (the survey of the retail PS4 paks, the material plan, the retail material / effect / texture extraction) and `ps4stage.cpp` (the PS3 background pak as one PS4 GEOMETRY_1 with its materials, effects, textures, light table, water, collision `collision.cpp`, VIS `visinfo.cpp`); `mb`: + paramfix + cubefix |
 | ingame | 355 | `ps4ingame.cpp` |
 | empty | 123 | the 248-byte empty level (`ps4writer.cpp`) |
-| lights | 1 | co-op Syria's common pack, which only holds the lights its scripts switch (`stage::lights_convert`) |
+| lights | 1 | co-op Syria's common pack, which holds three lights and no geometry (`stage::lights_convert`) |
 | vischeat | 23 | `vischeat.cpp` |
 | sky | 8 | `ps4stage.cpp` `sky_convert` (the sky converter's version: sky materials on retail sky-clouds.fx templates, its own BC3 encoder and collision fix, the PS3 fragment-program readers in `ps3fp.cpp`) + paramfix |
 | hud | 1 | the retail hud.pak with 2 full-size PS3 HUD textures (`texcodec.cpp`) |
