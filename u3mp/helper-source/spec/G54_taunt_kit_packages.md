@@ -217,8 +217,8 @@ The game keeps one flag per content pack, the u8 at image offset 0x17c3a40 + n: 
 
 - The 73 are exactly the packs below 0x100 that the unlock table asks for (condition type 6), without packs 51 and 52,
   whose entries name a helmet where a hero belongs. That holds for every copy of the converted table that was at hand.
-- Nothing else reads one of the 73 flags. The game's other readers ask for pack 1 (the playlists), 5, 22, 3 to 6 and for
-  the last word of the unlock entries (65, 68, 71, 83 to 89, 91, 98); the helper's notices (G31) ask for 69, 81 and 82.
+- Nothing else reads one of the 73 flags: no other reader of the array in the game (it is reached in 17 places, all
+  checked), no last word of an unlock entry, none of the helper's own notices (G31).
 
 So the condition itself answers now, in the C part (`dlc_cond119`): every pack from 2 to 0x3ff counts as installed,
 except 51 and 52. Nobody has to import again for that. While everything is unlocked (the default) the game does not even

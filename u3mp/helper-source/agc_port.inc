@@ -682,7 +682,7 @@ EXT static void emb_ms119(uintptr_t b,ProfileState *s){if(!EMB_OFF119){emb_d790_
  *  game has no such hero. Packs 0 and 1 (the base game; m04_tick marks 1) keep PS4's own byte.
  *  While U3MP_UNLOCK_ALL is on (the default) no condition gets this far: all of them pass at the evaluator's entry.
  * Not changed: PS4's other readers of 0x17c3a40 (levels/playlists +0x2c, 0x75e45e, 0x7bf800, unlock entry +0x20 at
- *  0x7bb976 / 0x7bba93, the fixed packs 5 and 22). They find what the game itself has there; the helper marks pack 1 only.
+ *  0x7bb976 / 0x7bba93). None asks for a pack the helper used to mark; the helper marks pack 1 only.
  * Switch U3MP_DLC119=0 (ec[0] bit16): PS4's own read for every value. Diagnostics: ec[131] calls, ec[132] calls answered
  *  without it. ===== */
 EXT static int dlc_cond119(uintptr_t b,const int32_t *cond){
