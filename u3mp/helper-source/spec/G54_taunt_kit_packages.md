@@ -84,11 +84,10 @@ signatures.
 | `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *text)` | the game's 32-bit name id of a NUL-terminated text (G39 2) |
 | `u3h_mp_code_is` | `int u3h_mp_code_is(uintptr_t base, uint32_t off, const char *hex12)` | 1 when the 12 bytes at image offset `off` equal the bytes written as 24 lower-case hexadecimal digits in `hex12`, else 0. Reads only |
 | `u3h_s19_count` | `void u3h_s19_count(int what, uint32_t v)` | counters of another group's diagnostics: what 0 = one list entry dropped, 1 = one part refused because the list is full, 2 = `v` entries are in use |
-| `u3h_taunt_row_name` (to add) | `const char *u3h_taunt_row_name(uint32_t row)` | name of row `row` of the taunt name list (3.6), null when `row` is past its end |
-| `u3h_content_packs` (to add) | `const uint8_t *u3h_content_packs(uint32_t *count)` | the content pack numbers the helper marks as owned (3.7); stores their number in `*count` |
+| `u3h_taunt_row_name` | `const char *u3h_taunt_row_name(uint32_t row)` | name of row `row` of the taunt name list (3.6), null when `row` is past its end |
+| `u3h_content_packs` | `const uint8_t *u3h_content_packs(uint32_t *count)` | the content pack numbers the helper marks as owned (3.7); stores their number in `*count` |
 
-The last two do not exist yet; the integrator adds them (see 3.6, 3.7 and the open questions for where their data
-comes from).
+Where the data of the last two comes from: 3.6, 3.7 and the open questions.
 
 ### 2.3 Functions that go away
 
@@ -207,9 +206,10 @@ The running PS4 game does **not** hold these texts: its converted taunt table (3
 the texts are neither in the PS4 image nor in its converted `net.bin` (checked: no text beginning with
 `multi-celebrate` in either; the PS3 patch-18 `net.bin` holds all 44). There is no formula that produces them. A
 name is needed as text because both the request block (0x10e95b0) and the manager's list request (native 49) hash
-the text. **Open question 1** (section 9). The new code therefore uses **one** source for both uses,
-`u3h_taunt_row_name(row)` (2.2), and holds no name itself; the second list is not delivered again. A name returned
-by it is the full name (with the common beginning), shorter than 64 characters.
+the text. The new code therefore uses **one** source for both uses, `u3h_taunt_row_name(row)` (2.2), which has the
+names from the player's own PS3 files (open question 1 of section 9, settled), and holds no name itself; the second
+list is not delivered again. A name returned by it is the full name (with the common beginning), shorter than 64
+characters.
 
 ### 3.7 Table: the content pack numbers (not in the PS4 game)
 
@@ -423,11 +423,11 @@ section 4).
 
 ## 9. Open questions
 
-1. **Taunt names (3.6).** 44 texts that only the PS3 patch data holds. Until a run-time source exists they stay in
-   one place in the C part behind `u3h_taunt_row_name`. Possible sources that need no literal list: the import
-   keeps the name texts when it converts the player's own patch `net.bin` (for example as an extra table the helper
-   reads through the script symbol lookup), or the helper lists the imported taunt package files and takes their
-   names. To decide by the lead.
+1. **Taunt names (3.6).** 44 texts that only the PS3 patch data holds. **Settled:** the import reads them from the
+   player's own PS3 files into `u3-ps3-values.bin` (record kind 1), the C part takes them from there at the start of
+   the game, and no name is in the source. Without the file or the record `u3h_taunt_row_name` answers null for every
+   row: no taunt package is asked for, so the taunts that PS3 1.19 added have no animation (the taunts of rows 1..14
+   keep theirs).
 2. **Content pack numbers (3.7).** 73 numbers that state which packs the import ships; the game has no such
    table. Until decided they stay in one place behind `u3h_content_packs`. A possible source: the import writes
    the pack numbers it installed into a file the helper reads. Not verified: whether the list equals "every pack

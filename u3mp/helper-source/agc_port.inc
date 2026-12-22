@@ -38,9 +38,9 @@ static void ngm_init_305d2c(uintptr_t base){
  * "anim-proto-shield"): want = {+0 0x10e95b0(name), +8 (*0x1702720)(0, name, 0), +0xc u16 0, +0xe u16 0, +0x10 u64 0}, then
  * +0xe = 1 (PS3: |= 0x8000 after the strlen < 0x40 assert), and 0x10ebb90(0x1afcf10, &want).
  * PS4's converted table stores sid(name) at +0 instead of the name pointer (checked: all 44 rows of the PS4 net.bin equal
- * sid() of the PS3 patch-18 names, row by row), so the name comes from taunt_rows119 below (PS3 dlc-patch18 net.bin symbol
- * 0xb2b6e512, rows 0..43 in order) and is used only when its sid equals the row's sid. Every row's actor package ships in
- * the overlay (actor33/multi-celebrate-<name>.pak, release-maps-3).
+ * sid() of the PS3 patch-18 names, row by row), so the name of a row comes from the player's own PS3 files, which the import
+ * reads (u3h_taunt_row_name, "values of the PS3 game" in u3_lan_profiles.cpp), and is used only when its sid equals the
+ * row's sid. Every row's actor package ships in the overlay.
  * Callers in 1.19: (1) match setup f_31ef18 (= 1.10 f_310afc = PS4 0x72b570) at 0x3204a8..0x32054c, between the wants of
  * anim-proto-multiplayer and anim-proto-shield: p = f_41eb00(0) (player of screen 0 = PS4 handle 0x1bb9500 / id 0x1bb9508,
  * object +0x7c == id, the inline every PS4 caller uses); if p: f_30af18(p+0x4bc -> vt6) and, if p+0x906, f_30af18(p+0x4bc ->
@@ -55,20 +55,6 @@ static void ngm_init_305d2c(uintptr_t base){
  * the taunt of the 1.19 player info message (+0xb8) -> not in c005 (player info port, next release).
  * Switch U3MP_TAUNT119=0 (ec[0] bit3). Diagnostics: ec[31] kind-103 runs, ec[32] packages wanted, ec[33] last id wanted,
  * ec[34] ids matching a row with no known name, ec[35] kind-104 starts recorded, ec[36] last recorded previous id. */
-static const char taunt_rows119[]=
- "multi-celebrate-none\0multi-celebrate-laugh\0multi-celebrate-kiss\0multi-celebrate-flex\0multi-celebrate-flurry\0"
- "multi-celebrate-yessss\0multi-celebrate-liz-lemmon-dance\0multi-celebrate-loser\0multi-celebrate-pump\0"
- "multi-celebrate-ohsnap\0multi-celebrate-pump-t-1000\0multi-celebrate-uppercut\0multi-celebrate-heart-you\0"
- "multi-celebrate-kiss-ma-ass\0multi-celebrate-pump-2-point\0multi-celebrate-carlton\0multi-celebrate-fffuuuuu-\0"
- "multi-celebrate-arm-wave\0multi-celebrate-mj-1\0multi-celebrate-throat-slit\0multi-celebrate-mj-2\0multi-celebrate-haka\0"
- "multi-celebrate-heisman\0multi-celebrate-air-guitar\0multi-celebrate-facepalm\0multi-celebrate-take-a-bow\0"
- "multi-celebrate-high-kick\0multi-celebrate-hillbilly-shuffle\0multi-celebrate-mic-drop\0multi-celebrate-school-fight\0"
- "multi-celebrate-come-at-me-bro\0multi-celebrate-backflip-squat\0multi-celebrate-jump-freeze\0multi-celebrate-river-dance\0"
- "multi-celebrate-cossack-dance\0multi-celebrate-six-flags\0multi-celebrate-carlton-2\0multi-celebrate-bolt\0"
- "multi-celebrate-freddie\0multi-celebrate-dougie\0multi-celebrate-cabbage-patch\0multi-celebrate-cheerleader\0"
- "multi-celebrate-gangnam\0multi-celebrate-top-model\0";
-static const char *taunt_row_name119(uint32_t row){
- return u3x_nth_name(taunt_rows119,row);}   /* v7.133 C++; read by u3h_taunt_row_name */
 static void taunt_want119(uintptr_t base,uint32_t id){u3x_taunt_want(base,id);}   /* PS3 1.19 f_30af18; r2 G54 C++ */
 /* kind 104: PS4 vt5 Start 0xb85010 at its store 0xb85126 (mov [r14+0x128],esi), arg = controller (r14): 1.19 0x57447c's
  * "+0x70 = +0x74" before the new id is stored. */
@@ -489,7 +475,7 @@ EXT static void npc_bits119(uintptr_t base,uint64_t *regs){
  *   f_436a6c(.., look[0], look[1], 0, look[2]) (= PS4 0x9952a0(0, ...)); the first row with that item; i < npairs ->
  *   f_207398(pair multiplier, pair stat).
  *  f_207398(mult, stat, -, buf): the stat's row in 1.19 table 0x53ed596a (last match; batch49 adds it), plus or minus
- *   texture by stat class and mult vs 1.0 (1/mult for 0x7da763c9 / 0x2d57beb9 / 0x8b73121a), f_940fec(cache 0x13781b0,
+ *   texture by stat class and mult vs 1.0 (1/mult for the three inverse stats), f_940fec(cache 0x13781b0,
  *   name) = PS4 0x1189430(0x1b31128, name) (returns the cache entry + 0x10 once loaded, else 0 and queues the load, as
  *   PS3 returns the handle only in state 3). Not ported: its percent text into the caller's buffer (f_7aac60 / f_d793d4),
  *   which f_36c9dc discards.

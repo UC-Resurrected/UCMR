@@ -347,10 +347,10 @@ becomes `u3x_hunter_index`, `alive` becomes `u3x_np_alive`, `n25_tick` delivers 
 1. Are the 20 asset names of 3.9 acceptable in the new source (they are names, from which every table value is
    computed by the game's own id rule), or should they come from a file the import writes?
 2. Weapon panel origin: two pairs of floats (PS4's shipped origin, which is what the field holds before the patch,
-   and PS3 1.19's origin, PS3-only data with no rule). Options: (a) the owner rules them interop constants (like
-   ids) and they are given to the implementer; (b) the import reads PS3's hud-settings and writes the pair to a file
-   the helper reads; (c) the tester supplies them as the expected values. Until decided, `u3x_e01_hud` cannot be
-   finished.
+   and PS3 1.19's origin, PS3-only data with no rule). **Settled:** PS4's pair stays in the C part (it is what the
+   function looks for); the import reads the PS3 pair from the player's own PS3 hud-settings into
+   `u3-ps3-values.bin` (record kind 5), and `u3h_e01_origin(1)` answers it from there. Without the file or the record
+   it answers PS4's pair: the panel stays where PS4 has it.
 
 ## Clarifications
 
