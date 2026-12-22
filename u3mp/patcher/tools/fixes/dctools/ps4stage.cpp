@@ -3885,16 +3885,8 @@ void add_prime_names(const Pak &p, Plan &plan, const Bundle &bundle) {
             put("g_specularBrightness", {!has(*shown, "x") ? 0.0 : twice ? (*v)[0] * (*v)[0] : (*v)[0]});
             if (has(*shown, "y")) put("g_specularExponentMax", {(*v)[1]});
         }
-        // the glow is the tinted colour times the strength: only where the tint arrives (a tinting template, or a colour map
-        // the tint is baked into, which a see-through template does not get)
-        const auto *tint = get("g_cDiffuse");
-        const bool white = !tint || std::all_of(tint->begin(), tint->end(), [](double x) { return std::fabs(x - 1) <= 0.02; });
-        const auto &feats = rec->second.feats;
-        const bool clear = std::any_of(feats.begin(), feats.end(), [](const std::string &f) { return starts_with(f, "TRANSPARENCY_"); });
-        if (white || !clear || std::find(feats.begin(), feats.end(), "COLOR_1_APPLY_COLOR_TINT") != feats.end()) {
-            strength("g_fIncandescenceStrength", "g_incandescenceStrength");
-            same("g_fIncandescenceMaskStength", "g_incandescenceMaskStength");
-        }
+        strength("g_fIncandescenceStrength", "g_incandescenceStrength");   // (of the tinted colour: a template without a tint gets it baked in)
+        same("g_fIncandescenceMaskStength", "g_incandescenceMaskStength");
         if (get("g_fRefractionBrightness")) {   // a water: both move their wave maps on two flow phases (the template's on UV 4)
             if (const auto *v = get("g_fUvScale_fUv2Scale"); v && !v->empty()) put("g_uvScale4", {(*v)[0]});
             if (const auto *v = get("g_fFlowTimeIntervalInSecs_fFlowUvScrollDistance"); v && v->size() >= 2) {
