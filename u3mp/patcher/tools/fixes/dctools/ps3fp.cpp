@@ -1136,6 +1136,105 @@ std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name) {
     return it == P.tokens->end() ? std::set<std::string>() : it->second;
 }
 
+std::optional<bool> water_fresnel_added(Ps3Programs &P, const std::string &name) {
+    if (!P.table) build_table(P);
+    const auto e = P.table->find(name);
+    if (e == P.table->end()) return std::nullopt;
+    // from the Fresnel power (the last EX2) to the display curve (its 0.0001 floor): a mix takes the difference of the
+    // two colours, 'MAD H.xyz, reflection, scale, -refraction', or takes a part of the one colour away, 'MAD H.xyz, f, -H, H'
+    static const std::regex DIFFERENCE(R"(^MAD\S* [HR]\d+\.xyz, .*, -[HR]\d+(,|$))");
+    bool power = false, mixed = false;
+    for (const std::string &l : e->second.first) {
+        if (l.find("{1,1,1,0}") != std::string::npos) return std::nullopt;   // the foam's white
+        if (l.find("0.0001,") != std::string::npos) break;
+        if (l.rfind("EX2", 0) == 0) power = true, mixed = false;
+        mixed = mixed || std::regex_search(l, DIFFERENCE);
+    }
+    if (!power) return std::nullopt;
+    return !mixed;
+}
+
+// the constant table of a program (big endian): u32 +0x14 count, then one u32 offset per constant to {u16 n, n x u16
+// index of the 16-byte code slot holding the constant}. Every such slot gets a value naming its constant, so the
+// disassembly shows where each is read
+std::vector<std::map<std::string, std::string>> constant_reads(const Pak &p, const std::string &name) {
+    std::vector<std::map<std::string, std::string>> out;
+    const auto mts = p.items_of("MATERIAL_TABLE_1");
+    if (mts.empty()) return out;
+    const uint32_t pg = mts[0].page;
+    const uint64_t b = mts[0].data_off();
+    const ORef ma = bg::res(p, pg, b + 0x20), sr = bg::res(p, pg, b + 0x1c);
+    for (uint32_t i = 0; ma && sr && i < p.pu32(pg, b + 0xc); i++) {
+        const Ref m = bg::need(p, ma->first, ma->second + 4ull * i), nn = bg::need(p, m.first, m.second);
+        if (p.pstr(nn.first, nn.second) != name) continue;
+        for (const bg::WalkNode &w : bg::walk_passes(p, m)) {
+            const Ref node = w.node;
+            const ORef names = bg::res(p, node.first, node.second + 0x14);
+            const ORef t = bg::res(p, sr->first, sr->second + 0x10ull * bg::be16(p, p.pbase(node.first) + node.second) + 12);
+            if (!names || !t) continue;
+            std::map<uint32_t, std::string> by_id;   // the material's own constants (kind 2), by their place in the program's table
+            for (uint32_t k = 0; k < 64; k++) {
+                const uint64_t e = p.pbase(names->first) + names->second + 0x10ull * k;
+                const ORef s = bg::res(p, names->first, names->second + 0x10ull * k + 0xc);
+                if (!s || e + 0x10 > p.d.size()) break;
+                const std::string c = p.pstr(s->first, s->second);
+                if (c.size() < 3 || !std::isprint((unsigned char)c[0])) break;
+                if (p.d[e + 7] == 2 && be32(p.d, e) >> 16 < 0x100) by_id[be32(p.d, e) >> 16] = c;
+            }
+            const uint64_t B = p.pbase(t->first) + t->second;
+            const uint32_t size = be32(p.d, B), off = be32(p.d, B + 0x10), count = be32(p.d, B + 0x14);
+            if (B + off + size > p.d.size() || 0x18ull + 4ull * count > off) continue;
+            Bytes code(p.d.begin() + std::ptrdiff_t(B + off), p.d.begin() + std::ptrdiff_t(B + off + size));
+            std::map<std::string, std::string> reads;
+            for (const auto &[k, c] : by_id) {
+                if (k >= count) continue;
+                reads[c];
+                const uint64_t l = B + be32(p.d, B + 0x18 + 4ull * k);
+                uint32_t bits;
+                const float mark = float(1000 * (k + 1));
+                std::memcpy(&bits, &mark, 4);
+                const uint8_t v[4] = {uint8_t(bits >> 8), uint8_t(bits), uint8_t(bits >> 24), uint8_t(bits >> 16)};   // half words swapped
+                for (uint32_t q = 0; q < bg::be16(p, l); q++)
+                    for (uint64_t at = 16ull * bg::be16(p, l + 2 + 2ull * q), z = at; z < at + 16 && z + 4 <= code.size(); z += 4) std::copy(v, v + 4, code.begin() + std::ptrdiff_t(z));
+            }
+            static const std::regex READ(R"(\{(\d+)000,\1[0]00,\1[0]00,\1[0]00\}(?:\.([xyzw]+))?)");
+            for (const std::string &l : dis(code, 4000))
+                for (std::sregex_iterator r(l.begin(), l.end(), READ), end; r != end; ++r) {
+                    const std::string sw = (*r)[2].matched ? (*r)[2].str() : "xyzw";
+                    auto c = by_id.find(uint32_t(std::stoul((*r)[1])) - 1);
+                    if (c != by_id.end()) reads[c->second] += sw.find_first_not_of(sw[0]) == std::string::npos ? sw.substr(0, 1) : sw;
+                }
+            out.push_back(std::move(reads));
+        }
+        return out;
+    }
+    return out;
+}
+
+std::string normal_blue_mask(Ps3Programs &P, const std::string &name) {
+    if (!P.table) build_table(P);
+    const auto e = P.table->find(name);
+    if (e == P.table->end() || !P.units) return "";
+    const auto units = P.units->find(name);
+    if (units == P.units->end()) return "";
+    std::vector<Op> O;
+    for (const std::string &l : e->second.first) O.push_back(parse_op(l));
+    for (size_t i = 0; i < O.size(); i++) {
+        if (!starts(O[i].op, "TEX") || O[i].d.find('.') == std::string::npos || dot1(O[i].d) != "z") continue;
+        const auto u = tex_unit(O[i].l);
+        const auto at = u ? units->second.find(*u) : units->second.end();
+        if (at == units->second.end() || at->second >= e->second.second.size()) continue;
+        const std::string &tex = e->second.second[at->second].full;
+        if (tex.find("-normal") == std::string::npos) continue;
+        const std::string blue = base(O[i].d) + ".zzzz";
+        for (size_t k = i + 1; k < O.size() && O[k].d != O[i].d; k++)
+            if (starts(O[k].op, "MUL") || starts(O[k].op, "MAD"))
+                for (size_t a = 0; a < std::min<size_t>(2, O[k].a.size()); a++)
+                    if (O[k].a[a] == blue) return tex;
+    }
+    return "";
+}
+
 bool no_specular(Ps3Programs &P, const std::string &name) {
     if (!P.table) build_table(P);
     auto e = P.table->find(name);

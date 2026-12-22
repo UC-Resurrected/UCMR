@@ -12,7 +12,6 @@ the latest converter).
 | `levels.cpp` | the driver: skip a file already at its sha256, build the rest, install only a matching build (no backup of the replaced file; an older import's `work/backup-pak23-levels/` is removed) |
 | `data/conv_anim_actors.json` | actor names the converter treats as animated |
 | `data/water_templates.json` | the retail water.fx templates the sky planner scores PS3 water materials against |
-| `data/overrides/overlay-r3/coop-syria-area1.json`, `-area2.json` | `gobo`: the projector-light gobo textures taken from the retail PS4 syria paks |
 
 Methods (C++ files in `dctools/`):
 
@@ -20,7 +19,8 @@ Methods (C++ files in `dctools/`):
 |---|---|---|
 | stage | 321 | `stageplan.cpp` (the survey of the retail PS4 paks, the material plan, the retail material / effect / texture extraction) and `ps4stage.cpp` (the PS3 background pak as one PS4 GEOMETRY_1 with its materials, effects, textures, light table, water, collision `collision.cpp`, VIS `visinfo.cpp`); `mb`: + paramfix + cubefix |
 | ingame | 355 | `ps4ingame.cpp` |
-| empty | 124 | the 248-byte empty level (`ps4writer.cpp`) |
+| empty | 123 | the 248-byte empty level (`ps4writer.cpp`) |
+| lights | 1 | co-op Syria's common pack, which only holds the lights its scripts switch (`stage::lights_convert`) |
 | vischeat | 23 | `vischeat.cpp` |
 | sky | 8 | `ps4stage.cpp` `sky_convert` (the sky converter's version: sky materials on retail sky-clouds.fx templates, its own BC3 encoder and collision fix, the PS3 fragment-program readers in `ps3fp.cpp`) + paramfix |
 | hud | 1 | the retail hud.pak with 2 full-size PS3 HUD textures (`texcodec.cpp`) |

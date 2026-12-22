@@ -279,8 +279,8 @@ Block decode_block3(const Pak &p, const Ref &blk, const std::vector<std::pair<OR
     bg::be16(p, ib + 6);
     const Ref idat = bg::need(p, ii.first, ii.second + 8);
     const uint64_t bi = p.pbase(idat.first) + idat.second;
-    const uint64_t s0 = std::min<uint64_t>(bi, p.d.size()), e0 = std::min<uint64_t>(bi + isz, p.d.size());
-    out.tris = bg::decode_indices(p.d.data() + s0, e0 > s0 ? e0 - s0 : 0, ntris);
+    const uint64_t s0 = std::min<uint64_t>(bi, p.d.size());
+    out.tris = bg::decode_indices(p.d.data() + s0, bg::index_bytes(p, s0, isz), ntris);
     if (const ORef sk = bg::res(p, pg, bo + 0xc)) {
         try {
             out.skin = bg::decode_skin(p, sk->first, sk->second, out.nv);
@@ -798,6 +798,58 @@ std::shared_ptr<Blob> convert_light_table(const Pak &p, AutoPages &P, const std:
                                           std::shared_ptr<PakWItem> &item, bool tunnel_probes = false, size_t *approx = nullptr,
                                           const std::string &stage = "");
 std::shared_ptr<Blob> water_blob(const Pak &p, const std::function<std::string(const std::string &)> &matkey);
+
+// CAMERA_TABLE_1: {name, 13 words, 0} per camera, then the names, each 16-aligned; nothing when the PS3 level has none
+std::shared_ptr<Blob> camera_blob(const Pak &p) {
+    const auto its = p.items_of("CAMERA_TABLE_1");
+    const uint32_t n = its.empty() ? 0 : p.pu32(its[0].page, its[0].data_off());
+    if (!n) return nullptr;
+    auto o = blob("cameras");
+    o->u32(n).u32(PAD32).ptr(o, 0x10);
+    const Ref cams = bg::need(p, its[0].page, its[0].data_off() + 4);
+    auto align16 = [](uint64_t v) { return (v + 15) / 16 * 16; };
+    uint64_t at = align16(0x10 + 0x48ull * n);
+    std::vector<std::string> names;
+    for (uint32_t k = 0; k < n; k++) {
+        const uint64_t c = cams.second + 0x3cull * k;
+        const Ref s = bg::need(p, cams.first, c);
+        names.push_back(p.pstr(s.first, s.second));
+        o->ptr(o, int64_t(at));
+        for (uint32_t j = 1; j < 14; j++) o->u32(p.pu32(cams.first, c + 4 * j));
+        o->u32(PAD32).u64(0);
+        at = align16(at + names.back().size() + 1);
+    }
+    for (const std::string &s : names) {
+        while (o->size() % 16) o->u32(PAD32);
+        o->cstr(s);
+        o->raw(Bytes(align16(o->size()) - o->size(), 0));
+    }
+    return o;
+}
+// ATTACHED_FG_MAPPING: the background pieces that follow a movable object (Graveyard's boats and buoys). PS3: the count,
+// a pointer to one 4x4 matrix per piece, then {instance, 0, object id, joint id} each. PS4 names the instance by its
+// place in the instance list and has the matrices right behind the entries.
+std::shared_ptr<Blob> attached_blob(const Pak &p, const std::map<Ref, uint32_t> &inst_index) {
+    auto o = blob("afm");
+    const auto its = p.items_of("ATTACHED_FG_MAPPING");
+    const uint32_t pg = its.empty() ? 0 : its[0].page;
+    const uint64_t b = its.empty() ? 0 : its[0].data_off();
+    const uint32_t n = its.empty() ? 0 : p.pu32(pg, b);
+    if (!n) {
+        o->u32(0).u32(PAD32).u64(0).u64(0);
+        return o;
+    }
+    const uint64_t mats = (0x18 + 0x18ull * n + 15) / 16 * 16;
+    o->u32(n).u32(PAD32).ptr(o, int64_t(mats)).u64(0);
+    for (uint32_t k = 0; k < n; k++) {
+        const uint64_t e = b + 0x10 + 0x10ull * k;
+        o->u64(0).u32(inst_index.at(bg::need(p, pg, e))).u32(p.pu32(pg, e + 8)).u32(p.pu32(pg, e + 12)).u32(PAD32);
+    }
+    while (o->size() < mats) o->u32(PAD32);
+    const Ref m = bg::need(p, pg, b + 4);
+    for (uint32_t k = 0; k < 16 * n; k++) o->u32(p.pu32(m.first, m.second + 4ull * k));
+    return o;
+}
 
 Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, const Bundle &bundle, const Options &opt, Uni &U, bool build,
                    std::map<std::string, std::set<std::string>> *uv_kept = nullptr) {
@@ -2603,6 +2655,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
     std::vector<Submesh> subs;
     std::vector<ProtoW> protos;
     std::vector<InstW> insts;
+    std::map<Ref, uint32_t> inst_index;   // PS3 instance -> its place in the list
     for (size_t pi = 0; pi < C.size(); pi++) {
         const bg::Proto &pr = C[pi];
         const std::string pname = "Prototype" + std::to_string(pi) + "." + stage;
@@ -2979,6 +3032,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
             ins.proto = pname;
             ins.id = I.x8 & 0xffff;
             ins.x8 = I.x8;
+            inst_index.emplace(x, uint32_t(insts.size()));
             insts.push_back(std::move(ins));
         }
     }
@@ -3199,17 +3253,19 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
     li->u32(liv);
     auto level_info = P.item("LEVEL_INFO_1", li);
     auto lp = blob("levelpats");
-    lp->u64(0);
+    // the PS3 value with its two words swapped, as every retail U3 level has it (445 of 445)
+    const auto lpi = p.items_of("LEVEL_PATS_1");
+    if (!g_u2 && !lpi.empty()) lp->u32(p.pu32(lpi[0].page, lpi[0].data_off() + 4)).u32(p.pu32(lpi[0].page, lpi[0].data_off()));
+    else lp->u64(0);
     auto level_pats = P.item("LEVEL_PATS_1", lp);
     auto di = blob("debuginfo");
     di->ptr(di, 0x10).u32(PAD32).u32(PAD32);
     di->cstr(bg::utf8_of(stage));
     auto debug_info = P.item("DEBUG_INFO_1", di);
-    std::shared_ptr<PakWItem> afm, tagf;   // retail U2 stages have neither
+    std::shared_ptr<PakWItem> afm, tagf, cams;   // retail U2 stages have none of them
     if (!g_u2) {
-        auto af = blob("afm");
-        af->u32(0).u32(PAD32).u64(0).u64(0);
-        afm = P.item("ATTACHED_FG_MAPPING", af);
+        if (auto cb = camera_blob(p)) cams = P.item("CAMERA_TABLE_1", cb);
+        afm = P.item("ATTACHED_FG_MAPPING", attached_blob(p, inst_index));
         auto tf = blob("tagfloat");
         tf->u32(0);
         tagf = P.item("TAG_FLOAT", tf);
@@ -3301,6 +3357,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
         for (const auto &x : {debug_info, level_pats, et_item, ttab, geo}) targets.push_back(x);
         if (vis) targets.push_back(vis);
         if (light) targets.push_back(light);
+        if (cams) targets.push_back(cams);
         targets.push_back(afm);
         for (const auto &c : colls) targets.push_back(c);
         if (water) targets.push_back(water);
@@ -3777,8 +3834,141 @@ Bytes convert_two_pass(const fs::path &ps3, const std::string &lv, const Plan &p
 
 }  // namespace
 
+namespace {
+
+// U3: a PS3 material of the older shaders names its constants differently ('g_cDiffuse', 'g_fSpecularScale_...') from the
+// prime-shader template that draws it, so the template kept its own values: the ice plain around Facility was white
+// instead of almost black. Each older constant that means the same in both programs gets its prime-shader name here,
+// before anything reads the PS3 values. A strength the PS3 program is given but never reads is 0: it draws no such light.
+// Without a prime-shader constant of the same meaning: metalness, the water's refraction, depth colour, wave strength,
+// foam and edge blend, and the Fresnel amounts of a water (they mix reflection and refraction; the template's set the opacity).
+void add_prime_names(const Pak &p, Plan &plan, const Bundle &bundle) {
+    auto older = [](const std::string &k) { return k.size() > 3 && (starts_with(k, "g_f") || starts_with(k, "g_c")) && std::isupper((unsigned char)k[3]); };
+    for (auto &[name, e] : plan.mats) {
+        if (e.exact || std::none_of(e.ps3params.begin(), e.ps3params.end(), [&](const auto &c) { return older(c.first); })) continue;
+        const auto rec = std::find_if(bundle.mats.begin(), bundle.mats.end(), [&, pk = std::make_pair(e.pak, e.key)](const auto &m) { return m.first == pk; });
+        if (rec == bundle.mats.end() || rec->second.shader != "prime-shader.fx") continue;
+        // per program, the main one first (the lights' own programs follow)
+        const auto reads = fp::constant_reads(p, name);
+        auto read = [&](const std::string &c) {   // the components any program reads; nothing when none is given the constant
+            std::optional<std::string> r;
+            for (const auto &pass : reads)
+                if (auto i = pass.find(c); i != pass.end()) r = r.value_or("") + i->second;
+            return r;
+        };
+        const bg::Params ps3 = e.ps3params;
+        auto get = [&](const char *k) { return bg::param(ps3, k); };
+        auto put = [&](const std::string &k, const std::vector<double> &v) {
+            if (!bg::param(e.ps3params, k)) e.ps3params.push_back({k, v});
+        };
+        auto same = [&](const char *from, const std::string &to) {
+            if (const auto *v = get(from)) put(to, *v);
+        };
+        auto strength = [&](const char *from, const char *to) {
+            const auto r = read(from);
+            if (const auto *v = get(from); v && r) put(to, r->empty() ? std::vector<double>{0.0} : *v);
+        };
+        same("g_cDiffuse", "g_colorTint1");
+        same("g_cDiffuse2", "g_colorTint2");
+        same("g_fDiffuseScale", "g_colorBrightness1");
+        same("g_fUvScale", "g_uvScale1");
+        same("g_fUvScale2", "g_uvScale2");
+        strength("g_fSpecularScaleEnvMap", "g_specularEnvironmentStrength");
+        strength("g_fReflectionBrightness", "g_specularEnvironmentStrength");
+        // {scale, exponent, metalness}: a main program that works out the highlight itself multiplies it by the scale twice;
+        // the others multiply the lights' finished highlight by it once
+        const char *shine = "g_fSpecularScale_fSpecularExponentMax_fMetalness";
+        const auto shown = read(shine);
+        if (const auto *v = get(shine); v && v->size() >= 2 && shown) {
+            const auto m = reads[0].find(shine);
+            const bool twice = m != reads[0].end() && has(m->second, "y") && std::count(m->second.begin(), m->second.end(), 'x') == 2;
+            put("g_specularBrightness", {!has(*shown, "x") ? 0.0 : twice ? (*v)[0] * (*v)[0] : (*v)[0]});
+            if (has(*shown, "y")) put("g_specularExponentMax", {(*v)[1]});
+        }
+        // the glow is the tinted colour times the strength: only where the tint arrives (a tinting template, or a colour map
+        // the tint is baked into, which a see-through template does not get)
+        const auto *tint = get("g_cDiffuse");
+        const bool white = !tint || std::all_of(tint->begin(), tint->end(), [](double x) { return std::fabs(x - 1) <= 0.02; });
+        const auto &feats = rec->second.feats;
+        const bool clear = std::any_of(feats.begin(), feats.end(), [](const std::string &f) { return starts_with(f, "TRANSPARENCY_"); });
+        if (white || !clear || std::find(feats.begin(), feats.end(), "COLOR_1_APPLY_COLOR_TINT") != feats.end()) {
+            strength("g_fIncandescenceStrength", "g_incandescenceStrength");
+            same("g_fIncandescenceMaskStength", "g_incandescenceMaskStength");
+        }
+        if (get("g_fRefractionBrightness")) {   // a water: both move their wave maps on two flow phases (the template's on UV 4)
+            if (const auto *v = get("g_fUvScale_fUv2Scale"); v && !v->empty()) put("g_uvScale4", {(*v)[0]});
+            if (const auto *v = get("g_fFlowTimeIntervalInSecs_fFlowUvScrollDistance"); v && v->size() >= 2) {
+                put("g_flowTimeIntervalInSecs", {(*v)[0]});
+                put("g_flowUvScrollDistance", {(*v)[1]});
+            }
+        } else {   // Fresnel sets the opacity in both
+            same("g_fBumpScale", "g_normalStrength1");
+            for (const char *f : {"Exponent", "ClampStart", "ClampEnd", "IncidenceAng0Amt", "IncidenceAng90Amt"}) same((std::string("g_fFresnel") + f).c_str(), std::string("g_fresnel") + f);
+        }
+    }
+}
+
+}  // namespace
+
+uint32_t gobo_hash(const std::string &ps3_path) {
+    const size_t a = ps3_path.find("art/");
+    return a == std::string::npos ? 0 : sid(ps3_path.substr(a));
+}
+// the projector lights' texture hashes the level's own textures do not have (the hash is the string id of 'art/...ndb')
+std::set<uint32_t> missing_gobos(const Pak &p) {
+    std::set<uint32_t> out;
+    for (const PakItem &it : p.items_of("LIGHT_TABLE_1")) {
+        const uint64_t b = it.data_off();
+        const uint32_t n = p.pu32(it.page, b + 0x18);
+        const ORef e = bg::res(p, it.page, b + 0x38);
+        for (uint32_t k = 0; e && k < n; k++) out.insert(p.pu32(e->first, e->second + 0xa0ull * k + 0x3c));
+    }
+    if (!out.empty())
+        for (const PakTexture &t : p.textures()) out.erase(gobo_hash(t.path));
+    return out;
+}
+
+Bytes lights_convert(const fs::path &ps3, const std::string &level) {
+    const Pak p(ps3);
+    PakWriter w;
+    AutoPages P(w);
+    auto words = [&](const char *type, size_t n, bool swap = false) {   // a small item's words; 0 without the PS3 item
+        auto b = blob(type);
+        const auto its = p.items_of(type);
+        for (size_t k = 0; k < n; k++) b->u32(its.empty() ? 0 : p.pu32(its[0].page, its[0].data_off() + 4 * (swap ? n - 1 - k : k)));
+        return P.item(type, b);
+    };
+    std::vector<std::shared_ptr<PakWItem>> targets = {words("LEVEL_INFO_1", 1)};
+    if (!p.items_of("LEVEL_OFFSET_1").empty()) targets.push_back(words("LEVEL_OFFSET_1", 3));
+    auto di = blob("debuginfo");
+    di->ptr(di, 0x10).u32(PAD32).u32(PAD32);
+    di->cstr(bg::utf8_of(level));
+    targets.push_back(P.item("DEBUG_INFO_1", di));
+    targets.push_back(words("LEVEL_PATS_1", 2, true));
+    std::shared_ptr<PakWItem> light;
+    convert_light_table(p, P, [](const std::vector<uint32_t> &) { return std::nullopt; }, light, false, nullptr, level);
+    if (!light) throw Stop("lights: " + level + " has no light table");
+    targets.push_back(light);
+    targets.push_back(P.item("ATTACHED_FG_MAPPING", attached_blob(p, {})));
+    auto tf = blob("tagfloat");
+    tf->u32(0);
+    targets.push_back(P.item("TAG_FLOAT", tf));
+    make_login_and_vram_page(w, w.page(), targets, {});
+    Bytes data = w.build();
+    for (const auto &pg : w.pages)   // break the self-reference cycles (blobs pointing into themselves)
+        for (auto &part : pg->parts)
+            if (auto *it = std::get_if<std::shared_ptr<PakWItem>>(&part)) (*it)->data->relocs.clear();
+    return data;
+}
+
 Bytes stage_convert(const fs::path &ps3, const Options &o) {
-    Plan plan = make_plan(ps3, o.res, o.fixes ? o.water_templates : fs::path(), o.exclude, o.fixes ? o.pak_dir : fs::path(), o.pins, o.ptwins, o.u2_any_twin);   // fixes: water templates scored (batch98)
+    // a projector light can name a texture only another level of its area carries (co-op Syria): its name from there
+    std::map<uint32_t, std::string> gobos;
+    if (o.gobo_names)
+        if (const std::set<uint32_t> miss = missing_gobos(Pak(ps3)); !miss.empty()) gobos = o.gobo_names(miss);
+    std::vector<std::string> gobo_shorts;
+    for (const auto &[h, s] : gobos) gobo_shorts.push_back(s);
+    Plan plan = make_plan(ps3, o.res, o.fixes ? o.water_templates : fs::path(), o.exclude, o.fixes ? o.pak_dir : fs::path(), o.pins, o.ptwins, o.u2_any_twin, gobo_shorts);   // fixes: water templates scored (batch98)
     const std::string lv = plan.stage;
     if (o.plan_summary) {
         size_t ne = 0;
@@ -3793,30 +3983,8 @@ Bytes stage_convert(const fs::path &ps3, const Options &o) {
         write_text(o.plan_dir / upath(lv + ".plan.json"), pj);   // as json.dump wrote it (text mode)
     }
     Bundle bundle = extract(o.pak_dir, plan);
-    if (o.gobo && o.gobo->kind == json::Value::Object) {
-        // gobo textures of another level (co-op Syria): the retail PS4 copy goes into the bundle; 'gobo_tex' maps the
-        // PS3 hash the projector light names to it
-        for (const auto &[pk, m] : o.gobo->fields) {
-            const Pak q(o.pak_dir / upath(pk));
-            std::map<std::string, PakTexture> tx;
-            for (const PakTexture &t : q.textures()) tx[short_of(t.path)] = t;
-            for (const auto &[hx, s_] : m.fields) {
-                auto ti = tx.find(s_.s);
-                if (ti == tx.end()) throw Stop("KeyError: gobo texture " + s_.s);
-                const PakTexture &t = ti->second;
-                const uint64_t b_ = q.pbase(t.page) + t.off + 0x20;
-                BundleTex bt;
-                bt.pak = pk;
-                bt.path = t.path;
-                bt.desc = Bytes(q.d.begin() + std::ptrdiff_t(b_), q.d.begin() + std::ptrdiff_t(std::min<uint64_t>(b_ + 0x40, q.d.size())));
-                bt.texels = q.vram_bytes(t.vramOffset, t.vramSize);
-                bundle.tex.push_back(std::move(bt));
-                auto gi = std::find_if(bundle.gobo_tex.begin(), bundle.gobo_tex.end(), [&](const auto &g) { return g.first == hx; });
-                if (gi == bundle.gobo_tex.end()) bundle.gobo_tex.push_back({hx, s_.s});
-                else gi->second = s_.s;
-            }
-        }
-    }
+    if (!g_u2 && o.fixes) add_prime_names(Pak(ps3), plan, bundle);
+    for (const auto &[h, s] : gobos) bundle.gobo_tex.push_back({fmt("%08x", h), s});
     std::map<std::string, std::set<std::string>> uv_kept;
     Bytes data = convert_two_pass(ps3, lv, plan, bundle, o, &uv_kept);
     if (o.mapbuild) {
@@ -4015,6 +4183,21 @@ Bytes sky_convert(const fs::path &ps3, const std::string &lv, const Options &o, 
                     if (!exact || x.nfeat < exact->nfeat) exact = &x;   // the fewest features: none the PS3 sky shows no sign of
                 }
                 if (!mapped && exact) t = {exact->pak, exact->key};
+                // no such retail sky, and the mapped template has no sun disc although the PS3 sky draws one (Train Wreck,
+                // Shambhala, Cave): the retail sky that has everything but the cloud brightness. The PS3 program multiplies
+                // the summed cloud colours by that value, so it goes into both colours instead
+                static const std::string SUN = "g_fSunIntensity", BRIGHT = "g_fCloudsBrightness";
+                const bool sunless = std::any_of(R.begin(), R.end(), [&](const SkyTemplate &x) { return x.pak == t.first && x.key == t.second && !x.params.count(SUN); });
+                if (!mapped && !exact && sunless && want.count(SUN) && want.erase(BRIGHT))
+                    for (const SkyTemplate &x : R) {
+                        if (x.params != want || x.binds != slots) continue;
+                        t = {x.pak, x.key};
+                        const std::vector<double> *br = bg::param(pe.ps3params, BRIGHT);
+                        for (auto &[k, v] : pe.ps3params)
+                            if (br && !br->empty() && (k == "g_fCloudColor1" || k == "g_fCloudColor2"))
+                                for (double &c : v) c *= br->front();
+                        break;
+                    }
             }
             pe.key = t.second;
             pe.pak = t.first;
