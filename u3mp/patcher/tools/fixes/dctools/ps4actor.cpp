@@ -5,6 +5,7 @@
 #include "fgcoll.hpp"
 #include "ps3bg.hpp"
 #include "ps3fp.hpp"
+#include "ps4stage.hpp"
 #include "ps4writer.hpp"
 #include "stageplan.hpp"
 #include "skel.hpp"
@@ -342,6 +343,67 @@ std::string neutral_kind(const std::string &pname) {
     if (has(pname, "Overlay")) return "-clear";
     if (has(pname, "Blend") || has(pname, "Mask") || has(pname, "Translucency") || has(pname, "Incandescence")) return "-black";
     return "-grey";
+}
+// The constants of a PS3 material for the PS4 shader that draws it. A packed constant ('g_hairShift1_hairShift2', one float
+// per part) also comes as its parts: PS4's shaders name each one. A term of that shader which the PS3 material does not have
+// is taken out by its own constant, so that nothing of the template's character stays (bare torsos had the rim light of a
+// shirt, two hats the black of a sword): a factor is 1, an added light 0, a blend gets the same value on both sides. PS3
+// names every constant its shader reads, and in the 5,400 materials both games have, a term without a name on PS3 is not in
+// the PS4 shader either. Only the older surface shaders use other names: there a missing one says nothing.
+// dark: the PS3 programs draw no highlight. grey: the highlight's mask is only the grey stand-in, so the template's strength
+// stays, as PS3's belongs to its own mask (the grenade launcher's is 120, on the product of two dark colour channels); only
+// 0 is 0 on any mask. hair: the mask is the hair's own colour (hair_mask), whose tint goes into the strengths.
+bg::Params shader_constants(const bg::Params &own, bool dark, bool grey, bool hair) {
+    bg::Params ps = own;
+    auto put = [&](const std::string &k, const std::vector<double> &v) {
+        if (!bg::param(ps, k)) ps.push_back({k, v});
+    };
+    auto same = [&](const std::string &k, const std::string &other) {
+        if (const auto *v = bg::param(ps, other)) put(k, std::vector<double>(*v));
+    };
+    for (const auto &[k, v] : own)
+        if (const auto parts = stage::name_parts(k); parts.size() > 1 && parts.size() == v.size())
+            for (size_t i = 0; i < parts.size(); i++) put(parts[i], {v[i]});
+    if (hair) {
+        const auto *t = bg::param(own, "g_colorTint1"), *b = bg::param(own, "g_colorBrightness1");
+        const double f = (t && t->size() >= 3 ? ((*t)[0] + (*t)[1] + (*t)[2]) / 3 : 1.0) * (b && !b->empty() ? (*b)[0] : 1.0);
+        for (auto &[k, v] : ps)
+            if (k == "g_specularBrightness" || k == "g_hairSpecularBrightness1" || k == "g_hairSpecularBrightness2")
+                for (double &x : v) x *= f;
+    }
+    const bool older = std::any_of(own.begin(), own.end(), [](const auto &c) {
+        const std::string &k = c.first;
+        return k[0] == '_' || (k.size() > 3 && (k.starts_with("g_f") || k.starts_with("g_c")) && std::isupper((unsigned char)k[3]) && k != "g_cCheapSss");
+    });
+    if (!older) {
+        // the light on cloth (its rim, tight and remaining part) and on skin, the tints of the colour
+        put("g_clothLightRimScale", {0});
+        put("g_clothTightDiffuseScale", {0});
+        put("g_clothRemainingDiffuseScale", {1});
+        put("g_cCheapSss", {0, 0, 0});
+        for (const char *k : {"g_colorTint1", "g_facingTintIn1", "g_facingTintOut1"}) put(k, {1, 1, 1});
+        for (const char *k : {"g_colorBrightness1", "g_wetMaskDiffuseBrightness"}) put(k, {1});
+        // the highlight: the environment, the second lobe and the hair's lobes are added to it, layer 4 is its colour
+        put("g_specularMetalness", {0});
+        if (dark) put("g_specularBrightness", {0});
+        if (const auto *b = bg::param(ps, "g_specularBrightness")) {
+            const bool own_strength = !grey || b->empty() || (*b)[0] == 0;
+            for (const char *k : {"g_specularEnvironmentStrength", "g_specularSecondLobeBrightness", "g_hairSpecularBrightness1", "g_hairSpecularBrightness2"}) put(k, {0});
+            if (own_strength) {
+                for (const char *k : {"g_colorTint4", "g_facingTintIn4", "g_facingTintOut4"}) put(k, {1, 1, 1});
+                put("g_colorBrightness4", {1});
+                same("g_wetMaskSpecularBrightness", "g_specularBrightness");
+            }
+        }
+        same("g_specularExponentMin", "g_specularExponentMax");
+        same("g_specularSecondLobeExponentMin", "g_specularSecondLobeExponent");
+        same("g_wetMaskSpecularExponentMin", "g_specularExponentMin");
+        same("g_wetMaskSpecularExponentMax", "g_specularExponentMax");
+        for (const char *k : {"g_hairShiftScalar", "g_hairShift1", "g_hairShift2", "g_hairSpecularBrightness1", "g_hairSpecularBrightness2", "g_hairSpecularExp1", "g_hairSpecularExp2", "g_hairSpecularColor1", "g_hairSpecularColor2"})
+            same(std::string(k) + "Wet", k);
+    }
+    if (grey) std::erase_if(ps, [](const auto &c) { return has(c.first, "g_specular") && ends_with(c.first, "Brightness") && !c.second.empty() && c.second[0] != 0; });
+    return ps;
 }
 
 // ------------------------------------------------------------------------------------------------ am helpers
@@ -1344,19 +1406,44 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
             if (rsplit1_head(x.shrt) == shrt && (!best || better_cook(&x, best, mn))) best = &x;
         return best;
     };
-    // the highlight's mask of a PS3 material that keeps it in its normal map's blue channel (fp::normal_blue_mask)
+    // a PS3 material's own map of a kind: the one named after the material before another one of its table (the Outdoor
+    // Jacket A drew the loading-menu cloth decay map as its colour map)
+    auto map_of = [&](const std::vector<Ps3Tex *> &own, const std::string &kind, const std::string &mn) {
+        const std::string mstem = lower(rsplit1_last(rsplit1_head(mn)));
+        Ps3Tex *c = nullptr;
+        for (Ps3Tex *x : own)
+            if (x->kind == kind && (!c || (has(lower(x->shrt), mstem) && !has(lower(c->shrt), mstem)))) c = x;
+        return c;
+    };
+    // a highlight's mask made of one channel of a PS3 texture ('group': the folder of the made texture)
     fp::Ps3Programs programs(src);
-    auto blue_mask = [&](const std::string &mn) -> TexP {
-        const std::string normal = texture_key(fp::normal_blue_mask(programs, mn));
-        const auto t = std::find_if(texs.begin(), texs.end(), [&](const PakTexture &x) { return !normal.empty() && texture_key(x.path) == normal; });
-        if (t == texs.end()) return nullptr;
-        const std::string path = "art/generated/u3mp/blue/" + rsplit1_tail(before(normal, ".tga")) + "-mask.tga", key = path + normal;
+    const std::map<std::string, bg::Params> ps3_params = bg::all_material_params(src);
+    auto channel_mask = [&](const PakTexture &t, const char *channel, const std::string &group, uint32_t fmt4) -> TexP {
+        const std::string name = texture_key(t.path), path = "art/generated/u3mp/" + group + "/" + rsplit1_tail(before(name, ".tga")) + "-mask.tga", key = path + name;
         if (auto it = tcache.find(key); it != tcache.end()) return it->second;
-        const auto m = fp::derive_texels(src, *t, "z", false, false);
+        const auto m = fp::derive_texels(src, t, channel, false, false);
         if (!m) return nullptr;
         const auto &[texels, w, h, mips] = *m;
         const std::string shrt = path + "/" + u3::fmt("%016llX", (unsigned long long)sidu(key)) + ".ndb";
-        return tcache[key] = add_texture(shrt, sidu(shrt), 0x47, w, h, mips, texels, std::nullopt, std::nullopt);
+        return tcache[key] = add_texture(shrt, sidu(shrt), fmt4, w, h, mips, texels, std::nullopt, std::nullopt);
+    };
+    // ... of a PS3 material that keeps it in its normal map's blue channel (fp::normal_blue_mask)
+    auto blue_mask = [&](const std::string &mn) -> TexP {
+        const std::string normal = texture_key(fp::normal_blue_mask(programs, mn));
+        const auto t = std::find_if(texs.begin(), texs.end(), [&](const PakTexture &x) { return !normal.empty() && texture_key(x.path) == normal; });
+        return t == texs.end() ? nullptr : channel_mask(*t, "z", "blue", 0x47);
+    };
+    // ... of hair whose PS3 program names g_hairSpecularDiffuseSaturation: it multiplies the whole highlight by the hair's own
+    // colour, made grey by that constant. A PS4 shader without the constant takes a mask instead, so the mask is that colour:
+    // its green channel (close to the mean of any hair colour), sRGB as the colour map. Dark hair is below 0.02 there: with
+    // a plain grey mask the hair under a hat shone many times as much as the same hair without one
+    auto hair_mask = [&](const std::string &mn, const TMat &tm) -> TexP {
+        const std::string saturation = "g_hairSpecularDiffuseSaturation";
+        const auto p = ps3_params.find(mn);
+        if (p == ps3_params.end() || !bg::param(p->second, saturation) || std::any_of(tm.params.begin(), tm.params.end(), [&](const auto &x) { return x.name == saturation; })) return nullptr;
+        const Ps3Tex *c = map_of(textures_for(mn), "-color", mn);
+        const auto t = std::find_if(texs.begin(), texs.end(), [&](const PakTexture &x) { return c && x.hash == c->hash; });
+        return t == texs.end() ? nullptr : channel_mask(*t, "y", "hair", 0x48);
     };
     struct MBind {
         std::string pname;
@@ -1387,7 +1474,8 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
             if (exact) {   // the same material on PS4: its texture
                 e.e = tmpl_texture(b.full, nullptr, nullptr, false);
                 if (!e.e) e.lazy = by_path(b.shrt, mn);
-            }
+            } else if (!want.empty() && want[0] == "-spec-mask")
+                e.e = hair_mask(*mn, tm);
             // the template slot's own texture path in the PS3 pak, when it is the PS3 material's: by its material table
             // (else by the textures found for it). Another PS3 material's texture of that path is not taken: the PS3
             // pants and shoes on the holster's template slot drew the holster maps (agent / Talbot / thug / pirate legs)
@@ -1401,12 +1489,7 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
             } else if (Ps3Tex *x = by_path(b.shrt, mn); x && mine(x))
                 e.lazy = x;
             else if (!want.empty()) {
-                // the material's own map of the kind (named after it) before another one of its table: the Outdoor
-                // Jacket A drew the loading-menu cloth decay map as its colour map
-                const std::string mstem = lower(rsplit1_last(rsplit1_head(*mn)));
-                Ps3Tex *c = nullptr;
-                for (Ps3Tex *x : own)
-                    if (x->kind == want[0] && (!c || (has(lower(x->shrt), mstem) && !has(lower(c->shrt), mstem)))) c = x;
+                Ps3Tex *c = map_of(own, want[0], *mn);
                 // a colour slot of a material with no '-color' texture: its base map is the texture whose name carries no
                 // role at all (the MP kit hunter shirts' 'shirt-jollyroger.tga'): without this the slot kept the template's
                 // texture, another shirt's ('shirt-pogo-color', pink) on all of them. Made sRGB like every colour map.
@@ -1461,8 +1544,8 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
                 }
             } else if (keep_tmpl)   // environment maps / cornea etc.: the template's texture
                 e.e = tmpl_texture(b.full, nullptr, nullptr, true);
-            else
-                e.e = flat_texture(neutral_kind(b.pname));
+            else   // (the highlight's colour map, layer 4, is a factor: white)
+                e.e = flat_texture(has(b.pname, "Color4") ? "-white" : neutral_kind(b.pname));
             binds.push_back({b.pname, use(e), b.shrt, b.full});
         }
         return binds;
@@ -1816,22 +1899,22 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
     // materials
     auto featb = std::make_shared<Blob>("features"), parb = std::make_shared<Blob>("params"), valb = std::make_shared<Blob>("paramvalues"),
          bindb = std::make_shared<Blob>("bindings"), matb = std::make_shared<Blob>("materials");
-    // the template lends its shader, not its look: every constant the PS3 material names too gets PS3's value (French
-    // Drake's fair hair had the template's black shine, Chloe's hat none). A material PS4 has itself keeps PS4's values.
-    // A highlight whose mask is only the grey stand-in keeps the template's scale: PS3's belongs to its own mask (the
-    // grenade launcher's is 120, on the product of two dark colour channels)
-    const std::map<std::string, bg::Params> ps3_params = bg::all_material_params(src);
+    // the template lends its shader, not its look: its constants get the PS3 material's values (French Drake's fair hair had
+    // the template's black shine, Chloe's hat none; shader_constants). A material PS4 has itself keeps PS4's values
     for (const MatRec &m : mat_recs) {
         const TMat &tm = *m.tm;
         const auto own = m.ps3.empty() || before(tm.name, ",") == ps4key(m.ps3) ? ps3_params.end() : ps3_params.find(m.ps3);
-        const bool grey = std::any_of(m.binds.begin(), m.binds.end(), [](const MBind &b) { return b.e && has(b.e->shrt, "u3mp/flat-spec-mask"); });
+        auto bound = [&](const char *made) { return std::any_of(m.binds.begin(), m.binds.end(), [&](const MBind &b) { return b.e && has(b.e->shrt, made); }); };
+        bg::Params ps3;   // (none: the template's values)
+        if (own != ps3_params.end())
+            ps3 = shader_constants(own->second, !bg::param(own->second, "g_specularBrightness") && fp::no_specular(programs, m.ps3), bound("u3mp/flat-spec-mask"), bound("u3mp/hair/"));
         const size_t foff = featb->size();
         for (const std::string &f : tm.feats) featb->ptr(strs, S(f));
         const size_t poff = parb->size();
         for (const auto &pp : tm.params) {
             const size_t voff = valb->size();
             Bytes vals = pp.vals;
-            if (const auto *v = own == ps3_params.end() || (grey && has(pp.name, "g_specular") && ends_with(pp.name, "Brightness")) ? nullptr : bg::param(own->second, pp.name))
+            if (const auto *v = bg::param(ps3, pp.name))
                 for (size_t k = 0; k < v->size() && 4 * k + 4 <= vals.size(); k++) {
                     const float f = float((*v)[k]);
                     std::memcpy(vals.data() + 4 * k, &f, 4);
