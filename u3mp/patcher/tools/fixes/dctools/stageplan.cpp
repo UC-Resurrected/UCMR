@@ -352,7 +352,7 @@ struct SMat {
     bool u2bg = false;   // U2 fallback candidate: a background material (GEOMETRY_1 flag bit 0 clear), not hair / eye / skin
     std::string special;   // U2: the only kind of surface this template may draw (special_kind), "" for any
     unsigned r4 = 0, c4 = 0;   // role / class bits
-    bool tmus1a = false, wind = false, leaf = false;
+    bool tmus1a = false, tmus = false, wind = false, leaf = false;
     size_t fsid = 0;   // feature set id
     // an overlay layer the template binds a colour and a control (mask) texture for: g_tNdFetchOverlay<d>Map and
     // g_tNdFetchOverlayControl<d>Map (0 = none); ovset2: it reads both from the second vertex UV set (PS4 counts sets
@@ -667,6 +667,7 @@ std::shared_ptr<Survey> load_survey(const fs::path &res) {
                 sm->dmscale = sm->dmscale || (uv >= 2 && !shared && fset.count("UV_" + us + "_APPLY_SCALE"));
             }
             sm->tmus1a = fset.count("TRANSPARENCY_MAP_USE_SHARED_TEXTURE_1_A") != 0;
+            for (const char *x : {"1_R", "1_G", "1_B", "1_A", "2_R", "2_G", "2_B", "2_A"}) sm->tmus = sm->tmus || fset.count(std::string("TRANSPARENCY_MAP_USE_SHARED_TEXTURE_") + x);
             for (const std::string &x : fset)
                 for (const char *w : {"GLOBAL_PIVOT_WIND", "BP_TREE_ANIM", "ND_TREE_ANIM"}) sm->wind = sm->wind || has(x, w);
             // (only a template whose one overlay is a diffuse layer 1..3: a second overlay or a spec / mask layer overlay
@@ -898,6 +899,13 @@ std::vector<std::pair<std::string, int>> own_effects(const bg::Params &p3) {
         if (const double s = value("g_ripplesStrength" + d); s > 0) out.push_back({"NORMAL_" + d + "_ADD_RIPPLES", cost(s)});
         if (value("g_caustics" + d + "PlasmaIntensity") > 0) out.push_back({"COLOR_" + d + "_ADD_PLASMA_CAUSTICS", 85});
     }
+    // (light through leaves and grass: all 17 retail materials with a brightness above 0; the tint of the specular light:
+    // 70 of 71 with g_colorTint6. ps4stage scales the specular strength for a lost tint, so only its colour counts)
+    if (value("g_translucencyBrightness") > 0) out.push_back({"DIFFUSE_LIGHT_ADD_TRANSLUCENCY", 20});
+    if (const std::vector<double> *t = bg::param(p3, "g_colorTint6"); t && t->size() >= 3) {
+        const auto [lo, hi] = std::minmax({(*t)[0], (*t)[1], (*t)[2]});
+        if (hi > 1.3 * lo) out.push_back({"COLOR_6_APPLY_COLOR_TINT", 20});
+    }
     return out;
 }
 
@@ -938,6 +946,7 @@ struct M3 {
     // U3: the features that carry the PS3 material's glow, ripples and caustics (own_effects), each with what losing it costs
     std::vector<std::pair<std::string, int>> effect3;
     bool glow3 = false, anim3 = false;   // U3: the PS3 material glows (strength x mask strength above 0) / sets g_anim* constants
+    bool vtint3 = false;                 // U3: the vertex colour tints its layer 1 (fp::vertex_tint)
     bool flow3 = false;                  // U3: its colour or blend map flows along the vertex colour's direction (two phases)
     bool facing2 = false;                // U3: it has a facing tint on layer 2 (two layers of one colour map: a lamp and its lit glass)
     // U3: the lighting / layer features the PS3 program decides (fp::program_features) and the layers whose own colour
@@ -1009,7 +1018,7 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
     // 211 materials (copper roofs drawn as their orange base instead of the teal-reflecting metal, brass lanterns dark,
     // marble without its sheen).
     if (m.spec3 && !f.specular) pen -= 30;
-    if (m.spec3 && m.env3 && (m.r3 & R_ENV) && !f.envspec) pen -= 10;
+    if (m.spec3 && m.env3 && (m.r3 & R_ENV) && !f.envspec) pen -= g_u2 ? 10 : 20;
     unsigned allowed = blend3 ? 6u : 2u;   // {1, 2} / {1}
     // U3: layers 4..6 are the specular colour layers: retail puts its '-spec-mask' maps in their mask slots (Mask4 6275 of
     // the 9986 retail spec bindings, Mask5 1133, Color4 1009, Mask6 549). For a PS3 material with a spec map, which
@@ -1056,6 +1065,13 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
         int d;
         if (!has_feat(feat)) pen -= cost;
         else if (layer_of(feat, d)) allowed |= 1u << d;
+    }
+    // U3: a layer colour multiplied by the vertex colour (the darker patches of Oasis' far dunes); without a template that does
+    // it ps4stage bakes the mean of the vertex colours
+    if (m.vtint3) {
+        const bool v3 = has_feat("COLOR_3_APPLY_VERTEX_TINT");
+        if (v3) allowed |= 1u << 3;
+        if (!v3 && !has_feat("COLOR_1_APPLY_VERTEX_TINT")) pen -= 60;
     }
     if (m.glow3 && !m.two3 && !m.facing2 && f.blend12 && has_feat("FINAL_COLOR_INCANDESCENCE_LAYER_2_ONLY")) pen -= 60;
     if (!g_u2 && !m.anim3 && has_feat("FINAL_COLOR_INCANDESCENCE_STRENGTH_USE_ANIM1")) pen -= 60;
@@ -1131,7 +1147,7 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
         if (f.bad[i]) {
             bool skip = (m.dis3 && f.dist[i]) || (m.ov && has(f.feats[i], "OVERLAY")) || (m.caustics3 && has(f.feats[i], "CAUSTICS"));
             skip = skip || (ripples3 && has(f.feats[i], "RIPPLES") && !has(f.feats[i], "VERTEX"));
-            skip = skip || aovf.count(f.feats[i]) || (m.flow3 && (has(f.feats[i], "USE_UVFLOW") || starts_with(f.feats[i], "UV_FLOW_USE_")));
+            skip = skip || (m.vtint3 && (ends_with(f.feats[i], "_APPLY_VERTEX_TINT") || has(f.feats[i], "_OVERLAY_"))) || aovf.count(f.feats[i]) || (m.flow3 && (has(f.feats[i], "USE_UVFLOW") || starts_with(f.feats[i], "UV_FLOW_USE_")));
             if (m.vovl > 0) {
                 const std::string ds = std::to_string(m.vovl);
                 skip = skip || f.feats[i] == "COLOR_" + ds + "_APPLY_OVERLAY_TEXTURE" || f.feats[i] == "COLOR_" + ds + "_VERTEX_OVERLAY_CONTROL" ||
@@ -1956,6 +1972,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 }
                 m.cmask3 = fp::colour_spec_mask(progs3, n);
                 m.vovl = fp::vertex_overlay_layer(progs3, n);
+                m.vtint3 = !g_u2 && fp::vertex_tint(progs3, n).layer == 1;
                 // a '-detail' map (not a '-detail-normal': that is a normal) is a grime / streak overlay: the PS3 program
                 // reads one channel of it and multiplies the diffuse colour by it (ruins' plaster: the streaks, on
                 // f[TEX0].zw at g_uvScale2 0.2)
@@ -2120,6 +2137,10 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     if (m.two_sided >= 0 && (m.two_sided == 1) != sm.two) score -= 25;
                     // a PS3 colour texture on a template without a colour map draws as the flat template tint (white)
                     if ((m.r3 & R_COLOR) && !(sm.r4 & R_COLOR)) score -= 40;
+                    // a PS3 normal map without a slot for it: the surface is lit flat
+                    if ((m.r3 & R_NORMAL) && !(sm.r4 & R_NORMAL)) score -= 20;
+                    // the transparency map of a cut-out or blended surface: without its slot the holes close
+                    if ((m.r3 & R_TRANS) && (m.c3 & (C_CUT | C_BLEND)) && !(sm.r4 & R_TRANS) && !sm.tmus) score -= 30;
                     // a PS3 layer tiled far from 1x (g_uvScale<d> 0.5 / 3 / 8 / 10 ...) on a template that cannot scale
                     // that layer stretches it (Sanctuary's moss layer at 1/10 of its tiling: a blurry green pillar)
                     score -= 30 * popc(m.uvfar & ~sm.uvs);

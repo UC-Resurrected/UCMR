@@ -1556,6 +1556,29 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     spec_mask_slot = spec_mask_slot || tex_role_final(std::regex_replace(short_of(!b.shrt.empty() ? b.shrt : b.full), HT2, "")) != "detail";
             const bool spec_colour = !g_u2 && opt.fixes && !pe->twin && !spec_mask_slot && own_get("spec3") &&
                                      std::find(pe->cls.begin(), pe->cls.end(), "shader") == pe->cls.end();
+            // U3: a template that differs from the PS3 material in one picture only (Airport co-op's skyline and Yemen
+            // buildings: the campaign's material with a co-op colour map): every shared texture stays in the slot retail
+            // has it in, and the one PS3 texture left over takes the one slot left over
+            std::map<std::string, std::string> near_binds;   // binding -> PS3 texture (short path)
+            if (!g_u2 && opt.fixes && !pe->twin && !pe->exact && rec0.shader == "prime-shader.fx") {
+                std::set<std::string> have, want;
+                for (const auto &[r, v] : own)
+                    if (r != "lightmap")
+                        for (const std::string &x : v) have.insert(std::regex_replace(x, HT2, ""));
+                std::string odd_slot;
+                size_t odd = 0;
+                for (const MatBind &b : tbinds) {
+                    if (has(b.param, "LightMap")) continue;
+                    const std::string s = std::regex_replace(b.shrt.empty() ? short_of(b.full) : b.shrt, HT2, "");
+                    if (have.count(s)) want.insert(s), near_binds[b.param] = s;
+                    else odd++, odd_slot = b.param;
+                }
+                std::vector<std::string> left;
+                for (const std::string &x : have)
+                    if (!want.count(x)) left.push_back(x);
+                if (want.size() >= 3 && odd == 1 && left.size() == 1) near_binds[odd_slot] = left[0];
+                else near_binds.clear();
+            }
             for (const MatBind &b : tbinds) {
                 auto role = param_role(b.param);
                 if (role == "spec") role = "mask";
@@ -1576,6 +1599,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 const bool diffuse_mask_slot = !g_u2 && opt.fixes && !detail_layer &&
                                                (b.param == "g_tNdFetchMask1Map" || b.param == "g_tNdFetchMask2Map" || b.param == "g_tNdFetchMask3Map");
                 TexP e = lightmap_entry(b.param);
+                if (auto nb = near_binds.find(b.param); !e && nb != near_binds.end()) e = texture_for_short(nb->second);
                 if (auto ao = alpha_ov.find(b.param); !e && ao != alpha_ov.end()) e = texture_for_short(ao->second);
                 if (!e && !ov_layer.empty()) {
                     std::smatch om;
@@ -1705,6 +1729,8 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 }
                 if (!e && (opt.sky || opt.fixes) && has(b.param, "EnvCube"))   // water.fx's env cube: the level's own PS3 env map
                     if (const auto *v = own_get("env")) e = texture_for_short((*v)[0]);
+                // U3: no shade map on PS3: white, never the one of the template's own floor
+                if (!e && !g_u2 && opt.fixes && !pe->twin && b.param == "g_tNdFetchAmbientOcclusionMap") e = flat_texture(std::string("white"), b.param);
                 if ((!e && (!role || *role == "env")) || (!e && has(b.param, "LightMap"))) e = texture_for_full(b.full, b.shrt);
                 if (!e && b.param == "g_tNdFetchTransparencyMap" && !g_u2 && opt.fixes && !pe->twin && rec0.shader == "prime-shader.fx")
                     if (const auto tm = fp::trans_map(progs, n)) e = fp_mask_tex(*tm);
@@ -1822,7 +1848,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     const bool alpha = transp || has_feat(("COLOR_4_APPLY_MASK_COLOR_MAP_" + ds + "_A").c_str()) || has_feat(("COLOR_5_APPLY_MASK_COLOR_MAP_" + ds + "_A").c_str());
                     const std::vector<double> *t3p = bg::param(pe->ps3params, "g_colorTint" + ds);
                     const std::vector<double> *b3p = bg::param(pe->ps3params, "g_colorBrightness" + ds);
-                    const bool vt1 = d == 1 && !pe->twin && vcol_tint.count(n) && !has_feat("COLOR_1_APPLY_VERTEX_TINT");
+                    const bool vt1 = d == 1 && !pe->twin && vcol_tint.count(n) && !has_feat("COLOR_1_APPLY_VERTEX_TINT") && !has_feat("COLOR_3_APPLY_VERTEX_TINT");
                     if (!t3p && !b3p && !vt1) continue;
                     const double br = b3p && !b3p->empty() ? (*b3p)[0] : 1.0;
                     double mR = (t3p && t3p->size() >= 1 ? (*t3p)[0] : 1.0) * br;
@@ -2233,7 +2259,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     }
                 // U3: lost COLOR_1_APPLY_VERTEX_TINT on a template with COLOR_1_APPLY_COLOR_TINT (Oasis boulders:
                 // brightness 5 on dark pow(vcol, 2.2) ~0.13): scale g_colorBrightness1 / g_colorTint1 by the mean tint
-                if (!pe->twin && vcol_tint.count(n) && !feat("COLOR_1_APPLY_VERTEX_TINT") && feat("COLOR_1_APPLY_COLOR_TINT")) {
+                if (!pe->twin && vcol_tint.count(n) && !feat("COLOR_1_APPLY_VERTEX_TINT") && !feat("COLOR_3_APPLY_VERTEX_TINT") && feat("COLOR_1_APPLY_COLOR_TINT")) {
                     const auto &vt = vcol_tint.at(n);
                     const double avg = (vt[0] + vt[1] + vt[2]) / 3.0;
                     if (avg > 1e-4 && std::fabs(avg - 1.0) > 0.02) {
@@ -2250,6 +2276,10 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     }
                 }
             }
+            // U3: a template whose maps fade out with the distance, on a PS3 material whose maps do not: never
+            if (!g_u2 && opt.fixes && !pe->exact && !pe->twin && !bg::param(pe->ps3params, "g_fadeDistanceEnd"))
+                for (MatParam &mp : mw.rec.params)
+                    if (mp.name == "g_fadeDistanceStart" || mp.name == "g_fadeDistanceEnd") set_first_float(mp.vals, mp.name == "g_fadeDistanceEnd" ? 2e6 : 1e6);
             if (flow_crust.count(n)) {
                 const double k = (*bg::param(pe->ps3params, "g_flowMaskStrength"))[0];
                 for (MatParam &mp : mw.rec.params) {
