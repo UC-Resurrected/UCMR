@@ -1285,6 +1285,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
     // e.g. Oasis' oas-rock-simple-smooth-01-tint with brightness 5 on pow(vcol, 2.2) ~0.13): mean linear vertex tint
     std::map<std::string, std::array<double, 3>> vcol_tint;
     std::set<std::string> flow_crust;   // U3: materials whose flowing hot layer is masked by a flowing map (Ruins' lava)
+    std::map<std::string, double> uv_pre;   // U3: material -> the factor its meshes' texture coordinates are written with
     if (!g_u2 && opt.fixes) {
         std::map<std::string, std::pair<std::array<double, 3>, size_t>> acc;
         std::map<std::string, fp::VertexTint> vt_cache;
@@ -1324,6 +1325,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
             double rgb[3];
         };
         std::map<std::string, Baked> baked;   // U3: tinted copy -> what is baked into it
+        std::map<std::string, std::string> made_from;   // U3: a texture derived from a PS3 one (tinted, inverted, one channel) -> its short path
         mw.pak = pe->pak;
         mw.rec = rec0;
         if (pe->exact) {
@@ -1756,7 +1758,10 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     const std::string sinv = ends_with(s_, ".tga") ? s_.substr(0, s_.size() - 4) + "-polinv.tga" : s_ + "-polinv";
                     const TexP einv = convert_ps3_texture(*t3_, cook_prefix() + sinv + "/" + u3::fmt("%016llX", (unsigned long long)sidu(sinv)) + ".ndb", sinv, 3,
                                                           std::nullopt, true);
-                    if (einv) bd.e = einv;
+                    if (einv) {
+                        bd.e = einv;
+                        made_from[einv->full] = s_;
+                    }
                 }
             // a hard-edge PS3 layer blend (f = sat(100 map + v), no softness divide: the 'hardedge' / rubble / rough-wood
             // programs, whose retail twins have no BLEND_FACTOR_SOFTNESS) on a template with a softness: softness 0, the
@@ -1801,6 +1806,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         eb_ = add_texture_desc(path_, desc_bytes(hsh_, 1, 0x47, 0x01000000, mp_, w_, h_, 3), tl_, gtex_bytes(hsh_, 0x400, 4));
                     }
                     bd.e = eb_;
+                    made_from[eb_->full] = s0_;
                 }
             // U3: a PS3 layer colour tint / brightness (and lost layer-1 vertex tint) on a fallback template without
             // COLOR_<d>_APPLY_COLOR_TINT (e.g. sand layer on horse-cliff-rock-two-layer-sand-slope-*): bake the linear
@@ -1853,6 +1859,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                             et_ = add_texture_desc(path_, desc_bytes(hsh_, 1, bc3 ? 0x4e : 0x48, 0x010f0000, mp_, w_, h_, 3), tl_, gtex_bytes(hsh_, 0x400, bc3 ? 5 : 4));
                         }
                         baked[et_->full] = {bd.e->full, {mR, mG, mB}};
+                        made_from[et_->full] = s_;
                         bd.e = et_;
                     }
                 }
@@ -2298,7 +2305,8 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
             std::map<int, std::set<double>> vote_col, vote_any;   // template UV set -> PS3 scales of its bound textures
             for (const auto &bd : mw.binds) {
                 if (!bd.e) continue;
-                const auto si = slot3.find(std::regex_replace(short_of(bd.e->full), HTU, ""));
+                const auto mf = g_u2 ? made_from.end() : made_from.find(bd.e->full);   // (a derived copy is read as its source)
+                const auto si = slot3.find(mf != made_from.end() ? mf->second : std::regex_replace(short_of(bd.e->full), HTU, ""));
                 if (si == slot3.end() || !si->second) continue;
                 std::string pre;
                 std::smatch pm;
@@ -2317,6 +2325,20 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 vote_any[uv].insert(s);
                 if (starts_with(bd.param, "g_tNdFetchColor")) vote_col[uv].insert(s);
             }
+            // U3: the template's channels without a scale constant read the mesh's coordinates as they are. When the PS3
+            // scales the colour maps on them (or, without one, all other maps on them) alike, the material's meshes get their
+            // coordinates multiplied by that scale, and the channels with a constant divide by it
+            double pre = 1.0;
+            if (!g_u2 && opt.fixes) {
+                std::set<double> cols, any;
+                for (const auto &[uv, all] : vote_any) {
+                    if (has_feat("UV_" + std::to_string(uv) + "_APPLY_SCALE") || has_feat("UV_" + std::to_string(uv) + "_USE_SET_1")) continue;
+                    any.insert(all.begin(), all.end());
+                    if (vote_col.count(uv)) cols.insert(vote_col.at(uv).begin(), vote_col.at(uv).end());
+                }
+                const std::set<double> &v = cols.empty() ? any : cols;
+                if (v.size() == 1 && *v.begin() > 0 && std::fabs(*v.begin() - 1.0) > 0.01) uv_pre[n] = pre = *v.begin();
+            }
             for (const auto &[uv, all] : vote_any) {
                 const std::set<double> &v = vote_col.count(uv) ? vote_col.at(uv) : all;
                 if (v.size() != 1 || !has_feat("UV_" + std::to_string(uv) + "_APPLY_SCALE")) continue;
@@ -2325,6 +2347,15 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                     if (mp.name == pn) {
                         set_first_float(mp.vals, *v.begin());
                         if (!g_u2 && uv_kept) (*uv_kept)[n].insert(pn);
+                    }
+            }
+            for (int d = 1; d <= 4 && pre != 1.0; d++) {
+                const std::string uv = "UV_" + std::to_string(d), pn = "g_uvScale" + std::to_string(d);
+                if (!has_feat(uv + "_APPLY_SCALE") || has_feat(uv + "_USE_SET_1")) continue;
+                for (MatParam &mp : mw.rec.params)
+                    if (mp.name == pn) {
+                        set_first_float(mp.vals, py_round5(double(as_float(rd32le(mp.vals, 0))) / pre));
+                        if (uv_kept) (*uv_kept)[n].insert(pn);
                     }
             }
         }
@@ -2683,6 +2714,8 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         }
                     }
                     Mat arr = concat(parts, size_t(am.nc));
+                    if (const auto up = uv_pre.find(g.mat); aid == 0x11 && up != uv_pre.end())
+                        for (double &x : arr.v) x *= up->second;
                     if (aid == 0x78 && flow_crust.count(g.mat))
                         for (size_t i = 0; i < arr.rows; i++) arr.at(i, 0) = 1.0 - arr.at(i, 0);
                     st.push_back({am.slot, am.ty, stream_bytes(am.ty, arr)});

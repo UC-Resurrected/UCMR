@@ -373,6 +373,7 @@ struct SMat {
     bool two = false;     // GLOBAL_2SIDED: the template draws both faces
     bool proxy = false;   // GLOBAL_SHADOW_PROXY: the template draws into the shadow maps only
     bool sun = false;     // DIFFUSE_LIGHT_ADD_SUNLIGHT: the template is lit by the sun
+    int ch_col[2] = {1, 1}, ch_blend = 0;   // U3: the UV channels Color1 / Color2 / the blend map (0: none) are read with
     unsigned uvs = 0;     // bit d: UV_d_APPLY_SCALE (the template scales layer d's UVs by g_uvScale<d>)
     // U3: the template's colour-layer masks of '-detail' maps: bit k when its Mask<k> slot holds a retail '-detail' map
     // (layer k multiplied by that mask; ps4stage binds the PS3 material's own '-detail' map there); dmscale: one of them
@@ -691,6 +692,13 @@ std::shared_ptr<Survey> load_survey(const fs::path &res) {
                 sm->ovset2 = fset.count(c + "USE_UV2") && fset.count(c + "CONTROL_TEXTURE_USE_UV2") && fset.count("UV_2_USE_SET_1");
                 sm->ovvmask = fset.count("COLOR_" + ds + "_VERTEX_OVERLAY_MASK") != 0;
             }
+            for (const auto &bd : sm->b)
+                if (bd.first == "g_tNdFetchBlendMap") sm->ch_blend = 1;
+            for (const char *d : {"2", "3", "4"}) {
+                if (fset.count(std::string("COLOR_1_COLOR_MAP_USE_UV") + d)) sm->ch_col[0] = d[0] - '0';
+                if (fset.count(std::string("COLOR_2_COLOR_MAP_USE_UV") + d)) sm->ch_col[1] = d[0] - '0';
+                if (sm->ch_blend && fset.count(std::string("BLEND_FACTOR_USE_UV") + d)) sm->ch_blend = d[0] - '0';
+            }
             for (int d = 1; d <= 3 && !g_u2; d++) {
                 const std::string c = "COLOR_" + std::to_string(d) + "_";
                 if (!fset.count(c + "APPLY_OVERLAY_TEXTURE")) continue;
@@ -904,6 +912,8 @@ struct M3 {
     std::vector<std::string> scr3;
     std::map<std::string, double> speed3;   // U3: how fast each of them moves
     std::vector<std::string> strong;   // ps3_strong, the keys
+    // U3: the tiling the PS3 program reads the layer colour maps (in binding order) and the blend map with; 0: not known
+    double tile_col[2] = {0, 0}, tile_blend = 0;
     std::vector<fp::LayerTint> tint3;  // U3: the colour layers with a tint x brightness that is not white (own_tints)
     size_t ns3 = 0;                    // PS3 constants minus the generic ones
     bool ov = false;                   // the PS3 material has an overlay layer (overlay_pairs)
@@ -943,6 +953,23 @@ struct M3 {
 // keeps the softness on 78% of its blend-map + vertex-colour templates; a hard-edge PS3 program (fp::hard_blend) is
 // not asked for one (ps4stage sets its softness to 0)
 int soft_blend_score(const M3 &m, const SMat &sm) { return m.softblend3 && !sm.soft ? -14 : 0; }
+// U3: the template reads every texture of one UV channel with one scale, and all channels without a scale of their own with
+// the same one (ps4stage scales the mesh's coordinates for them). A blend map (or second layer) the PS3 program tiles
+// differently from the colour map on the same channel gets the wrong tiling, as ps4stage gives the channel the colour map's
+// scale: retail materials with a blend map on f[TEX0].zw and a g_uvScale2 never do that (0 of 107), 97 of 256 substitutes did
+// (Highrise's path mask 10 times too small). Costs by how far the tilings are apart; a blend map without a slot costs the most
+int tiling_score(const M3 &m, const SMat &sm) {
+    auto same = [&](int a, int b) { return a == b || !((sm.uvs >> a | sm.uvs >> b) & 1u); };
+    auto scale_of = [&](int ch) {   // what ps4stage writes for the channel
+        for (int i = 0; i < (m.two3 ? 2 : 1); i++)
+            if (same(sm.ch_col[i], ch) && m.tile_col[i] > 0) return m.tile_col[i];
+        return sm.ch_blend && same(sm.ch_blend, ch) && m.tile_blend > 0 ? m.tile_blend : 1.0;
+    };
+    double off = 0;
+    if (m.two3 && m.tile_col[1] > 0) off += std::min(std::fabs(std::log2(m.tile_col[1] / scale_of(sm.ch_col[1]))), 2.0);
+    if (m.tile_blend > 0) off += sm.ch_blend ? std::min(std::fabs(std::log2(m.tile_blend / scale_of(sm.ch_blend))), 2.0) : 2.0;
+    return -int(20 * off);
+}
 // U3: an alpha-tested or blending PS3 material whose alpha is its own '-trans' map, on a template without a
 // transparency-map slot (it cuts by the colour map's alpha, and the PS3 colour maps of such materials are opaque BC1):
 // the cut-out parts draw solid (Facility's gate lattice, wooden lattices and grates)
@@ -1789,18 +1816,36 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
             // when no second-layer constant says so: desert-village's mud2diagonal-bricks blends a mud and a brick colour
             // by a height map and the vertex colour; taken as one layer it was planned on a single-layer crate material
             std::set<std::string> cols;
+            std::vector<std::string> col_order;
+            std::string blend_map;
             const auto ovp = !g_u2 && fp::uv_set2_reads(progs3, n) >= 2 ? overlay_pairs(*mi->second, texs3)   // london2 r2: overlay layers only where the PS3 program reads them with UV set 2
                                                                         : std::vector<std::pair<std::string, std::string>>{};
             static const std::regex HT(R"(/[0-9A-F]{16}\.ndb(\.error)?$)");
             for (uint32_t i : mi->second->textures) {
                 const std::string s = std::regex_replace(short_of(texs3.at(i).name), HT, "");
+                if (blend_map.empty() && tex_role_final(s) == "blend") blend_map = s;
                 if (tex_role_final(s) != "color" || has(lower(s), "-height")) continue;
                 bool ov = false;
                 for (const fp::AlphaOverlay &o : aov) ov = ov || starts_with(short_of(o.full), s);
                 for (const auto &pr : ovp) ov = ov || pr.first == s;
-                if (!ov) cols.insert(s);
+                if (!ov && cols.insert(s).second) col_order.push_back(s);
             }
             two_cols = cols.size() >= 2;
+            if (!g_u2) {
+                static const std::regex HTAIL(R"(/[0-9A-F]{16}(\.ndb)?(\.error)?$)");
+                const bg::Params ps = p3_of(n);
+                for (const auto &[full, cs] : fp::texture_coords(progs3, n)) {
+                    const std::string s = std::regex_replace(short_of(full), HTAIL, "");
+                    const int slot = cs.size() != 1 ? 0 : *cs.begin() == "TEX0.xy" ? 1 : *cs.begin() == "TEX0.zw" ? 2 : 0;
+                    if (!slot) continue;
+                    const std::vector<double> *v = bg::param(ps, "g_uvScale" + std::to_string(slot));
+                    if (!v && slot == 1) v = bg::param(ps, "g_uvScale");
+                    const double sc = v && !v->empty() ? std::fabs((*v)[0]) : 1.0;
+                    for (size_t i = 0; i < std::min<size_t>(2, col_order.size()); i++)
+                        if (s == col_order[i]) m.tile_col[i] = sc;
+                    if (s == blend_map) m.tile_blend = sc;
+                }
+            }
         }
         const size_t sl = m.low.rfind('/');
         if (rx(m.low, FOLIAGE) && !rx(sl == std::string::npos ? m.low : m.low.substr(sl + 1), GROUNDISH)) m.c3 |= C_LEAF;
@@ -2133,6 +2178,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 if (ci == m.cache.end()) ci = m.cache.emplace(ck, v2_v23(m, S->fsets[sm.fsid], dl)).first;
                 score += ci->second;
                 score += soft_blend_score(m, sm);
+                if (!g_u2) score += tiling_score(m, sm);
                 score += trans_map_score(m, sm, S->fsets[sm.fsid]);
                 score -= 2 * popc(r4 & ~r3);
                 // U3: the program twin (ptwins): retail's material for the same PS3 programs carries the feature set
