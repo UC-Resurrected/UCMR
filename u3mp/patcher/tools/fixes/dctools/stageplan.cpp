@@ -869,6 +869,30 @@ std::string shading_feature(const std::string &k) {
     return "";
 }
 
+// U3: the glow, ripples, caustics and such a PS3 material asks for by its constants, as the PS4 feature that draws each and the
+// penalty for losing it. The constants and the features go together in retail: of 6298 distinct PS3 materials with their
+// PS4 twin, g_ripplesStrength<d> comes with NORMAL_<d>_ADD_RIPPLES in all 86, g_caustics<d>* with
+// COLOR_<d>_ADD_PLASMA_CAUSTICS in all 47, and an incandescence strength x mask strength above 0 with
+// FINAL_COLOR_INCANDESCENCE in 206 of 231 (the others are weak burn marks). NOVA_INCANDESCENCE and the _USE_ / _LAYER_
+// options alone draw no glow. A glow and a ripple count by their PS3 strength: a faint one (Gompa's climbable wood, 0.15)
+// is not worth the surface's layers and normals
+std::vector<std::pair<std::string, int>> own_effects(const bg::Params &p3) {
+    std::vector<std::pair<std::string, int>> out;
+    auto value = [&](const std::string &k) {
+        const std::vector<double> *v = bg::param(p3, k.c_str());
+        return v && !v->empty() ? std::fabs((*v)[0]) : 0.0;
+    };
+    auto cost = [](double s) { return 25 + int(65 * std::min(s, 1.0)); };
+    // (g_f...: the same constants under their older names)
+    if (const double s = std::max(value("g_incandescenceStrength") * value("g_incandescenceMaskStength"), value("g_fIncandescenceStrength") * value("g_fIncandescenceMaskStength")); s > 0)
+        out.push_back({"FINAL_COLOR_INCANDESCENCE", cost(s)});
+    for (const std::string d : {"1", "2", "3"}) {
+        if (const double s = value("g_ripplesStrength" + d); s > 0) out.push_back({"NORMAL_" + d + "_ADD_RIPPLES", cost(s)});
+        if (value("g_caustics" + d + "PlasmaIntensity") > 0) out.push_back({"COLOR_" + d + "_ADD_PLASMA_CAUSTICS", 85});
+    }
+    return out;
+}
+
 // the per-material facts of the fallback scoring
 struct M3 {
     std::string n, low, fdir, top;
@@ -878,6 +902,7 @@ struct M3 {
     bool inc3 = false, dis3 = false, emissive = false, two3 = false, nrm3 = false;
     bool rstate = false;   // U3: the render class comes from the PS3 render state (alpha test / blend bits)
     std::vector<std::string> scr3;
+    std::map<std::string, double> speed3;   // U3: how fast each of them moves
     std::vector<std::string> strong;   // ps3_strong, the keys
     size_t ns3 = 0;                    // PS3 constants minus the generic ones
     bool ov = false;                   // the PS3 material has an overlay layer (overlay_pairs)
@@ -899,6 +924,10 @@ struct M3 {
     // U3: the PS4 features that carry the PS3 material's shading constants (rim, metalness, ambient diffuse, normal
     // strength, translucency, facing tint) and how many of its constants each carries
     std::vector<std::pair<std::string, int>> cfeat3;
+    // U3: the features that carry the PS3 material's glow, ripples and caustics (own_effects), each with what losing it costs
+    std::vector<std::pair<std::string, int>> effect3;
+    bool glow3 = false, anim3 = false;   // U3: the PS3 material glows (strength x mask strength above 0) / sets g_anim* constants
+    bool facing2 = false;                // U3: it has a facing tint on layer 2 (two layers of one colour map: a lamp and its lit glass)
     // U3: the lighting / layer features the PS3 program decides (fp::program_features) and the layers whose own colour
     // map masks the specular light (fp::colour_spec_mask)
     std::vector<fp::FeatureNeed> need3;
@@ -934,7 +963,8 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
     for (const std::string &need : m.scr3) {
         bool any = false;
         for (const std::string &x : f.feats) any = any || starts_with(x, need);
-        if (!any) pen -= 15;
+        const auto sp = m.speed3.find(need);   // (U3: a fast scroll, Fort's rain on the walls at 1.1, is missed more than a slow one)
+        if (!any) pen -= 15 + (sp == m.speed3.end() ? 0 : int(30 * std::min(sp->second, 1.0)));
     }
     if (!m.scr3.empty()) {   // a moving PS3 surface (scroll / flow) on a template that moves none of it would stand still
         bool carried = false;
@@ -991,6 +1021,16 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
         int d;
         if (layer_of(feat, d)) allowed |= 1u << d;
     }
+    // U3: the PS3 material's own glow, ripples and caustics. Not a glow of layer 2 alone for a material of one layer, nor one
+    // that pulses (STRENGTH_USE_ANIM1: on all 48 retail materials that set g_anim* constants) where the PS3 one is steady
+    for (const auto &[feat, cost] : m.effect3) {
+        int d;
+        if (!has_feat(feat)) pen -= cost;
+        else if (layer_of(feat, d)) allowed |= 1u << d;
+    }
+    if (m.glow3 && !m.two3 && !m.facing2 && f.blend12 && has_feat("FINAL_COLOR_INCANDESCENCE_LAYER_2_ONLY")) pen -= 60;
+    if (!g_u2 && !m.anim3 && has_feat("FINAL_COLOR_INCANDESCENCE_STRENGTH_USE_ANIM1")) pen -= 60;
+    const bool ripples3 = std::any_of(m.effect3.begin(), m.effect3.end(), [](const auto &e) { return ends_with(e.first, "_ADD_RIPPLES"); });
     // U3: a 3-texture PS3 material whose layer <vovl> blends a vertex-controlled overlay colour + normal map via
     // f[COL0].y (horse-cliff-rock-two-layer-sand-slope-*, Oasis canyon cliffs): keep a vertex-controlled overlay template
     if (m.vovl > 0) {
@@ -1061,6 +1101,7 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
     for (size_t i = 0; i < f.feats.size(); i++) {
         if (f.bad[i]) {
             bool skip = (m.dis3 && f.dist[i]) || (m.ov && has(f.feats[i], "OVERLAY")) || (m.caustics3 && has(f.feats[i], "CAUSTICS"));
+            skip = skip || (ripples3 && has(f.feats[i], "RIPPLES") && !has(f.feats[i], "VERTEX"));
             skip = skip || aovf.count(f.feats[i]);
             if (m.vovl > 0) {
                 const std::string ds = std::to_string(m.vovl);
@@ -1783,6 +1824,8 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     need = "UV_1_APPLY_TIME_SCROLL";   // the old surface shaders scroll their one UV set
                 else if (rx(kl, FLOW)) need = "UV_FLOW";
                 if (!need.empty() && std::find(m.scr3.begin(), m.scr3.end(), need) == m.scr3.end()) m.scr3.push_back(need);
+                if (!g_u2 && !need.empty() && need != "UV_FLOW") m.speed3[need] = std::max(m.speed3[need], std::fabs(v[0]));
+                if (starts_with(k, "g_facingTintIn2")) m.facing2 = true;
                 if (k == "g_colorTint2" || k == "g_colorBrightness2" || k == "g_blendSoftness_blendOffset_linearBlendOffset") m.two3 = true;
                 if (k == "g_blendSoftness_blendOffset_linearBlendOffset" || (g_u2 && starts_with(k, "g_fBlendSoftness"))) m.soft3 = true;
                 if (k == "g_blendSoftness_blendOffset_linearBlendOffset" && !g_u2) m.softblend3 = !fp::hard_blend(progs3, n);
@@ -1827,6 +1870,9 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     if (it == m.cfeat3.end()) m.cfeat3.push_back({feat, 1});
                     else it->second++;
                 }
+                m.effect3 = own_effects(p3);
+                m.glow3 = !m.effect3.empty() && m.effect3[0].first == "FINAL_COLOR_INCANDESCENCE";
+                for (const auto &[k, v] : p3) m.anim3 = m.anim3 || starts_with(k, "g_anim");
                 m.need3 = fp::program_features(progs3, n);
                 if (fp::no_specular(progs3, n)) m.spec3 = false;
                 if ((m.r3 & R_SPEC) && fp::spec_not_specular(progs3, n)) m.r3 &= ~R_SPEC;
