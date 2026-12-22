@@ -1165,7 +1165,8 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
         std::string kind;
         uint32_t r_, g_, b_;
         bool srgb;
-        if (has(low, "normal") || role == "normal") { kind = "normal"; r_ = 128; g_ = 128; b_ = 255; srgb = false; }
+        if (role == "clear") { kind = "clear"; r_ = g_ = b_ = 0; srgb = true; }   // alpha 0 (BC3): an overlay that is not there
+        else if (has(low, "normal") || role == "normal") { kind = "normal"; r_ = 128; g_ = 128; b_ = 255; srgb = false; }
         else if (role == "mask" || role == "spec" || role == "blend" || role == "inc") { kind = "mask"; r_ = g_ = b_ = 0; srgb = false; }
         else if (role == "trans") { kind = "trans"; r_ = g_ = b_ = 255; srgb = false; }
         else if (role == "white") { kind = "white"; r_ = g_ = b_ = 255; srgb = true; }   // the sky converter: neutral for a detail-multiply colour layer
@@ -1178,6 +1179,10 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
         while (true) {
             const uint32_t n = std::max(1u, (w_ + 3) / 4) * std::max(1u, (h_ + 3) / 4);
             for (uint32_t i = 0; i < n; i++) {
+                if (kind == "clear") {
+                    put32(lin, 0);
+                    put32(lin, 0);
+                }
                 put16(lin, c);
                 put16(lin, c);
                 put32(lin, 0);
@@ -1188,11 +1193,12 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
             h_ /= 2;
         }
         const std::string shrt = "art/generated/u3mp/flat-" + kind + ".tga";
-        const Bytes tiled = tc::ps3_to_ps4_texels(lin, 64, 64, mips_, 8);
+        const bool bc3 = kind == "clear";
+        const Bytes tiled = tc::ps3_to_ps4_texels(lin, 64, 64, mips_, bc3 ? 16 : 8);
         const std::string path_ndb = cook_prefix() + shrt + "/" + u3::fmt("%016llX", (unsigned long long)sidu(shrt)) + ".ndb";
         const uint32_t hsh = sidu(after_prefix(path_ndb));
-        const Bytes d = desc_bytes(hsh, 1, srgb ? 0x48 : 0x47, srgb ? 0x010f0000 : 0x01000000, mips_, 64, 64, 3);
-        TexP e = add_texture_desc(path_ndb, d, tiled, gtex_bytes(hsh, 0x400, 4));
+        const Bytes d = desc_bytes(hsh, 1, bc3 ? 0x4e : srgb ? 0x48 : 0x47, srgb ? 0x010f0000 : 0x01000000, mips_, 64, 64, 3);
+        TexP e = add_texture_desc(path_ndb, d, tiled, gtex_bytes(hsh, 0x400, bc3 ? 5 : 4));
         flat_cache[kind] = e;
         return e;
     };
@@ -1423,6 +1429,26 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 auto &vt = own["trans"];
                 vt.erase(std::remove(vt.begin(), vt.end(), mk), vt.end());
             }
+            // U3: overlays with their own alpha (painted markings, logos) are no colour layers either: each goes to the
+            // template's overlay slot of its layer, or of layer 3 on a one-layer material (stageplan picks the template so)
+            std::map<std::string, std::string> alpha_ov;   // overlay slot -> short path
+            if (!g_u2 && opt.fixes && !pe->twin) {
+                auto feat = [&](const std::string &f) { return std::find(rec0.feats.begin(), rec0.feats.end(), f) != rec0.feats.end(); };
+                auto slot = [&](int d) {
+                    const std::string c = "COLOR_" + std::to_string(d) + "_OVERLAY_";
+                    return feat(c + "MASK_OVERLAY_TEXTURE_A") && feat(c + "USE_UV2") ? "g_tNdFetchOverlay" + std::to_string(d) + "Map" : std::string();
+                };
+                for (const fp::AlphaOverlay &o : fp::alpha_overlays(progs, n)) {
+                    static const std::regex HT(R"(/[0-9A-F]{16}(\.ndb)?(\.error)?$)");
+                    const std::string s3 = std::regex_replace(short_of(o.full), HT, "");
+                    auto &vc = own["color"];
+                    vc.erase(std::remove(vc.begin(), vc.end(), s3), vc.end());
+                    std::string sl = slot(o.layer);
+                    if (sl.empty() && vc.size() <= 1) sl = slot(3);
+                    if (!sl.empty()) alpha_ov.emplace(sl, s3);
+                }
+                if (!alpha_ov.empty() && feat("UV_2_APPLY_SCALE")) ov_uvscale2.insert(n);
+            }
             size_t ov_used = 0;
             std::map<std::string, size_t> used_role;
             static const std::regex MASKN(R"(^g_tNdFetchMask\dMap$)"), TINTN(R"(^g_tNdFetchColorTintMask\dMap$)"), HT2(R"(/[0-9A-F]{16}(\.ndb)?$)"),
@@ -1531,6 +1557,7 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                 const bool diffuse_mask_slot = !g_u2 && opt.fixes && !detail_layer &&
                                                (b.param == "g_tNdFetchMask1Map" || b.param == "g_tNdFetchMask2Map" || b.param == "g_tNdFetchMask3Map");
                 TexP e = lightmap_entry(b.param);
+                if (auto ao = alpha_ov.find(b.param); !e && ao != alpha_ov.end()) e = texture_for_short(ao->second);
                 if (!e && !ov_layer.empty()) {
                     std::smatch om;
                     const bool col = std::regex_match(b.param, om, OVN), ctl = !col && std::regex_match(b.param, om, OVCN);
@@ -1550,6 +1577,15 @@ Bytes convert_once(const Pak &p, const std::string &stage, const Plan &plan, con
                         const bool has_oc = std::any_of(rec0.binds.begin(), rec0.binds.end(), [&](const MatBind &x) { return x.param == "g_tNdFetchOverlayControl" + d + "Map"; });
                         if (vctl && !has_oc) role = "color";
                     }
+                }
+                // U3: an overlay the PS3 material does not have is off: it would show the picture of the template's own
+                // material (its paint or dirt) on this surface
+                if (!e && !role && opt.fixes && !g_u2 && !pe->twin && ov_layer.empty()) {
+                    std::smatch om;
+                    if (std::regex_match(b.param, om, OVCN)) e = flat_texture(std::string("mask"), b.param);
+                    else if (std::regex_match(b.param, om, OVN) &&
+                             std::find(rec0.feats.begin(), rec0.feats.end(), "COLOR_" + om[1].str() + "_OVERLAY_MASK_OVERLAY_TEXTURE_A") != rec0.feats.end())
+                        e = flat_texture(std::string("clear"), b.param);
                 }
                 // a texture twin (stageplan): its bindings already name the PS3 material's own textures (the retail copy
                 // first, else the PS3 one by short path); only the env map follows the role rules (the level's own)

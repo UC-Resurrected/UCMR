@@ -361,6 +361,11 @@ struct SMat {
     int ovl = 0;
     int vovl = 0;   // U3: layer (1 or 2) with vertex-controlled overlay (g_tNdFetchOverlay<d>Map, no OverlayControl<d>Map)
     bool ovset2 = false, ovvmask = false, soft = false;
+    // U3: the layers with an overlay masked by its own alpha (COLOR_d_OVERLAY_MASK_OVERLAY_TEXTURE_A) and read as UV channel
+    // 2: bit d, or bit d + 4 when the vertex colour scales it; 0 when the template has any other overlay. aovset2: that
+    // channel is the second vertex UV set (UV_2_USE_SET_1)
+    unsigned aov = 0;
+    bool aovset2 = false;
     bool spec = false;    // U2: the template binds a spec mask (g_tSpecMaskMap), where ps4stage puts a PS3 '-spec' map
     bool bp_ao = false;   // U2: BP_AMBIENT_ENVIRONMENT (expects a 3-channel PBR '-property' map with AO in blue)
     bool no_depth = false, inc_slot = false;   // U2: ND_NO_DEPTH_WRITE, g_tIncandescenceMaskMap
@@ -686,6 +691,16 @@ std::shared_ptr<Survey> load_survey(const fs::path &res) {
                 sm->ovset2 = fset.count(c + "USE_UV2") && fset.count(c + "CONTROL_TEXTURE_USE_UV2") && fset.count("UV_2_USE_SET_1");
                 sm->ovvmask = fset.count("COLOR_" + ds + "_VERTEX_OVERLAY_MASK") != 0;
             }
+            for (int d = 1; d <= 3 && !g_u2; d++) {
+                const std::string c = "COLOR_" + std::to_string(d) + "_";
+                if (!fset.count(c + "APPLY_OVERLAY_TEXTURE")) continue;
+                novl--;
+                if (fset.count(c + "OVERLAY_MASK_OVERLAY_TEXTURE_A") && fset.count(c + "OVERLAY_USE_UV2") && !fset.count(c + "OVERLAY_CONTROL_TEXTURE"))
+                    sm->aov |= 1u << (fset.count(c + "VERTEX_OVERLAY_CONTROL") || fset.count(c + "VERTEX_OVERLAY_MASK") ? d + 4 : d);
+                else novl = 100;
+            }
+            if (novl != 0) sm->aov = 0;
+            sm->aovset2 = fset.count("UV_2_USE_SET_1") != 0;
             if (!g_u2 && sm->vovl == 2 && fset.count("UV_3_APPLY_SCALE") && fset.count("COLOR_2_OVERLAY_USE_UV3")) sm->uvs |= 1u << 3;
             sm->soft = fset.count("BLEND_FACTOR_SOFTNESS") != 0 || (g_u2 && fset.count("ND_BLEND_SOFTNESS") != 0);
             std::vector<std::string> uniq(fset.begin(), fset.end());
@@ -867,6 +882,7 @@ struct M3 {
     size_t ns3 = 0;                    // PS3 constants minus the generic ones
     bool ov = false;                   // the PS3 material has an overlay layer (overlay_pairs)
     int vovl = 0;                      // U3: layer (1 or 2) with a vertex-controlled overlay texture (fp::vertex_overlay_layer)
+    unsigned aov = 0;                  // U3: the layers with an overlay that has its own alpha (fp::alpha_overlays), as SMat::aov
     bool caustics3 = false;            // U3: the PS3 material sets g_caustics* constants
     bool soft3 = false;                // the PS3 material sets g_blendSoftness_blendOffset_linearBlendOffset
     bool softblend3 = false;           // ... and its program blends the layers softly (see soft_blend_score)
@@ -941,6 +957,18 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
     // ps4stage binds to a template mask slot, they are not foreign: penalised, its spec map was dropped (Facility: 7 of its
     // 176 materials kept a spec-mask layer, now 53)
     if (!g_u2 && (m.r3 & R_SPEC) && m.scr3.empty()) allowed |= 0x70u;   // (a moving material keeps its scroll first)
+    // U3: the template layers that carry the PS3 overlays with their own alpha: the same ones, or the last one (3) of a
+    // one-layer material. Their features are needed, not foreign; any other overlay stays foreign
+    std::set<std::string> aovf;
+    for (int d = 1; d <= 3; d++) {
+        const std::string c = "COLOR_" + std::to_string(d) + "_";
+        const bool plain = (m.aov & (1u << d)) || (d == 3 && !m.two3 && (m.aov & 2u)), vert = (m.aov & (16u << d)) || (d == 3 && !m.two3 && (m.aov & 32u));
+        if ((!plain && !vert) || !has_feat(c + "OVERLAY_MASK_OVERLAY_TEXTURE_A")) continue;
+        allowed |= 1u << d;
+        for (const char *x : {"APPLY_OVERLAY_TEXTURE", "OVERLAY_MASK_OVERLAY_TEXTURE_A", "OVERLAY_USE_UV2"}) aovf.insert(c + x);
+        if (vert)
+            for (const char *x : {"VERTEX_OVERLAY_CONTROL", "VERTEX_OVERLAY_MASK"}) aovf.insert(c + x);
+    }
     if (m.ov)   // a PS3 overlay layer: the template's overlay layers and features are needed, not foreign
         for (const std::string &x : f.feats) {
             int d;
@@ -1033,6 +1061,7 @@ int v2_v23(const M3 &m, const FeatSet &f, unsigned dlayers) {
     for (size_t i = 0; i < f.feats.size(); i++) {
         if (f.bad[i]) {
             bool skip = (m.dis3 && f.dist[i]) || (m.ov && has(f.feats[i], "OVERLAY")) || (m.caustics3 && has(f.feats[i], "CAUSTICS"));
+            skip = skip || aovf.count(f.feats[i]);
             if (m.vovl > 0) {
                 const std::string ds = std::to_string(m.vovl);
                 skip = skip || f.feats[i] == "COLOR_" + ds + "_APPLY_OVERLAY_TEXTURE" || f.feats[i] == "COLOR_" + ds + "_VERTEX_OVERLAY_CONTROL" ||
@@ -1696,6 +1725,8 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 const auto r = tex_role(short_of(t.name));
                 if (r == "trans" || (r == "color" && alpha_tex.count(t.hash))) col_alpha = true;
             }
+        const std::vector<fp::AlphaOverlay> aov = fp::alpha_overlays(progs3, n);
+        for (const fp::AlphaOverlay &o : aov) m.aov |= 1u << (o.vertex ? o.layer + 4 : o.layer);
         bool two_cols = false;
         if (mi != m3.end()) {
             // two colour maps of their own (not an overlay layer's colour, not a height map) are two blended layers, also
@@ -1709,6 +1740,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 const std::string s = std::regex_replace(short_of(texs3.at(i).name), HT, "");
                 if (tex_role_final(s) != "color" || has(lower(s), "-height")) continue;
                 bool ov = false;
+                for (const fp::AlphaOverlay &o : aov) ov = ov || starts_with(short_of(o.full), s);
                 for (const auto &pr : ovp) ov = ov || pr.first == s;
                 if (!ov) cols.insert(s);
             }
@@ -2010,7 +2042,15 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                 if (m.ov && sm.ovl && sm.ovset2)
                     score += 60 + (m.two3 && sm.ovl == 3 ? 30 : 0) + (m.soft3 == sm.soft ? 10 : 0) + (m.attrs3.count(0x15) && sm.ovvmask ? 10 : 0);
                 else if (m.ov)
-                    score -= sm.ovl ? 60 : 20;   // without a usable overlay the PS3 layer is lost
+                    score -= sm.ovl ? 60 : g_u2 ? 20 : 45;   // without a usable overlay the PS3 layer is lost (a wall's graffiti)
+                // U3: PS3 overlays with their own alpha (painted markings, logos): a template with such overlays on the same
+                // layers (retail puts the one of a one-layer material on layer 1 or 3) and the same vertex UV set carries
+                // them, one with a part of them some
+                if (m.aov) {
+                    const bool all = sm.aov == m.aov || (!m.two3 && ((m.aov == 2u && sm.aov == 8u) || (m.aov == 32u && sm.aov == 128u)));
+                    if (sm.aov && sm.aovset2 != (m.attrs3.count(0x12) != 0)) score -= 60;
+                    else score += all ? 60 : !sm.aov ? -20 : (sm.aov & ~m.aov) ? -60 : 30;
+                }
                 if (m.vovl > 0 && sm.vovl != m.vovl) score -= 20;
                 const unsigned dl = !g_u2 && m.grime3 ? sm.dmask : 0u;
                 const size_t ck = sm.fsid << 16 | dl;

@@ -1805,6 +1805,84 @@ int vertex_overlay_layer(Ps3Programs &P, const std::string &name) {
     return 0;
 }
 
+std::vector<AlphaOverlay> alpha_overlays(Ps3Programs &P, const std::string &name) {
+    std::vector<AlphaOverlay> out;
+    if (g_u2) return out;
+    if (!P.table) build_table(P);
+    const auto e = P.table->find(name);
+    const auto ui = P.units->find(name);
+    if (e == P.table->end() || ui == P.units->end()) return out;
+    const auto &[L, nref] = e->second;
+    std::vector<Op> O;
+    for (const std::string &l : L) O.push_back(parse_op(l));
+    auto unit_of = [&](const Op &o) {   // the material texture unit a TEX reads, else -1
+        const auto u = starts(o.op, "TEX") ? tex_unit(o.l) : std::nullopt;
+        return u && *u < 12 ? *u : -1;
+    };
+    auto three = [](const Op &o) { return o.d.find('.') != std::string::npos && dot1(o.d).size() == 3; };
+    auto splat = [](const std::string &x) { return x.find('.') != std::string::npos ? dot1(x) : std::string(); };
+    std::set<int> cols;   // the colour maps of the layers (three-channel reads), in unit order
+    for (const Op &o : O)
+        if (unit_of(o) >= 0 && three(o)) cols.insert(unit_of(o));
+    std::set<int> laid;   // the units of the overlays found so far
+    // the colour maps and overlays a value is made of
+    std::function<void(const std::string &, int, int, std::set<int> &)> made_of = [&](const std::string &x, int before, int depth, std::set<int> &units) {
+        if (depth > 10 || base(x).empty() || !in_HR(base(x))) return;
+        const auto w = writer(O, base(x), "x", before);
+        if (!w || *w < 0) return;
+        const Op &o = O[size_t(*w)];
+        if (starts(o.op, "TEX")) {
+            if (cols.count(unit_of(o)) || laid.count(unit_of(o))) units.insert(unit_of(o));
+            return;
+        }
+        for (const std::string &a : o.a) made_of(a, *w, depth + 1, units);
+    };
+    // the alpha x (a '.wwww' operand at line `at`) of the read at line k: 1 the alpha itself, 2 times the vertex colour, 0 no
+    auto alpha_of = [&](const std::string &x, int at, int k) {
+        if (splat(x) != "wwww" || starts(x, "-")) return 0;
+        const auto w = writer(O, base(x), "w", at);
+        if (w && *w == k) return 1;
+        if (!w || *w < 0 || O[size_t(*w)].op != "MUL" || O[size_t(*w)].a.size() != 2) return 0;
+        const Op &m = O[size_t(*w)];
+        for (size_t f = 0; f < 2; f++) {
+            const auto a = in_HR(base(m.a[f])) && comp(m.a[f], "w") == "w" ? writer(O, base(m.a[f]), "w", *w) : std::nullopt;
+            if (!a || *a != k) continue;
+            const std::string v = base(m.a[1 - f]);
+            const auto c = in_HR(v) ? writer(O, v, scal(m.a[1 - f]), *w) : std::nullopt;
+            if (starts(m.a[1 - f], "f[COL0]") || (c && *c >= 0 && !O[size_t(*c)].a.empty() && starts(O[size_t(*c)].a[0], "f[COL0]"))) return 2;
+        }
+        return 0;
+    };
+    for (size_t j = 0; j < O.size(); j++) {   // overlay - below
+        const Op &s = O[j];
+        if (s.op != "ADD" || s.a.size() != 2 || !three(s)) continue;
+        for (size_t at = 0; at < 2; at++) {
+            if (!in_HR(base(s.a[at])) || starts(s.a[at], "-") || !starts(s.a[1 - at], "-")) continue;
+            const auto k = writer(O, base(s.a[at]), "x", int(j));
+            if (!k || *k < 0) continue;
+            const Op &t = O[size_t(*k)];   // the overlay: colour and alpha in one read with the second UV set
+            const auto ri = ui->second.find(unit_of(t));
+            if (unit_of(t) < 0 || t.d.find('.') != std::string::npos || !starts(t.a[0], "f[TEX0].zw") || ri == ui->second.end() || ri->second >= nref.size()) continue;
+            int how = 0;   // ... times the overlay's alpha
+            for (size_t i = j + 1; i < O.size() && !how; i++) {
+                const Op &m = O[i];
+                if ((m.op != "MAD" && m.op != "MUL") || m.a.size() < 2) continue;
+                for (size_t f = 0; f < 2 && !how; f++)
+                    if (const auto w = base(m.a[f]) == base(s.d) && !starts(m.a[f], "-") ? writer(O, base(s.d), dot1(s.d).substr(0, 1), int(i)) : std::nullopt; w && *w == int(j))
+                        how = alpha_of(m.a[1 - f], int(i), *k);
+            }
+            if (!how) continue;
+            std::set<int> under;
+            made_of(s.a[1 - at], int(j), 0, under);
+            if (under.empty()) continue;
+            const bool one = under.size() == 1 && cols.count(*under.begin());
+            out.push_back({one ? 1 + int(std::distance(cols.begin(), cols.find(*under.begin()))) : 3, how == 2, nref[ri->second].full});
+            laid.insert(unit_of(t));
+        }
+    }
+    return out;
+}
+
 VertexTint vertex_tint(Ps3Programs &P, const std::string &name) {
     VertexTint out;
     if (!P.table) build_table(P);

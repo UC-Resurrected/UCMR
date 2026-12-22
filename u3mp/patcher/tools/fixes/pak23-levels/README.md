@@ -258,3 +258,12 @@ specular mask even when PS3 only bound it to incandescence and transparency:
 | detect when a PS3 `-spec` texture is only bound to incandescence and/or transparency (`fp::spec_not_specular`): skip `mask_scale()` specular scaling, clear `R_SPEC` in `stageplan.cpp`, and set `R_TRANS` on blending / cut-out materials with `fp::trans_map()` | `ps3fp.cpp`, `stageplan.cpp` | keeps exact PS3 `g_specularBrightness` / `g_specularEnvironmentStrength` (`2.0 / 0.3` outdoor, `1.8 / 1.8` tunnel) and prevents `sham-multi-iceground` from losing `g_colorTint1 = 0.006` and its env map to a spec-slot template |
 
 Changed rows: 10 `port`, 29 `r2`, 29 `r3` (68 stage rows across 895 built rows, 0 failed/mismatched) rehashed in `plan.tsv` (recipe 1.36.5).
+
+## The rest of the materials: overlays, glow, tints, flow and tiling (2026-12-22)
+
+Found by comparing every imported map with the PS3 one. The retail PS3 / PS4 pairs are the control of each rule: a
+material on its exact retail template keeps it. All rules are Uncharted 3 only.
+
+| rule | where | effect |
+|---|---|---|
+| an overlay whose colour map carries its own mask in the alpha channel (painted markings, logos) is recognised in the PS3 program (`fp::alpha_overlays`), is no colour layer, asks for a template with such an overlay on its layer and is bound there; an overlay the PS3 material does not have is switched off | `ps3fp.cpp`, `stageplan.cpp`, `ps4stage.cpp` | the runway numbers of Airstrip, the hazard and red paint and the logos of co-op Airport |

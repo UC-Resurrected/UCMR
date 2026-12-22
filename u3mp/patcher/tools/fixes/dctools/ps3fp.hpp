@@ -101,6 +101,17 @@ double channel_mean(const Pak &p, const std::string &full, char c, bool gamma);
 // U3: colour layer (1 or 2, else 0) whose PS3 program blends an overlay colour map over it using f[COL0].y
 // (retail: COLOR_<d>_APPLY_OVERLAY_TEXTURE + COLOR_<d>_VERTEX_OVERLAY_CONTROL, e.g. horse-cliff-rock-two-layer-sand-slope-*)
 int vertex_overlay_layer(Ps3Programs &P, const std::string &name);
+// U3: an overlay whose colour map carries its own mask in the alpha channel, read with UV set 2 (f[TEX0].zw): colour =
+// lerp(below, overlay.rgb, overlay.a) (painted markings, logos, stencils), in the order the program lays them on. layer: the
+// colour layer it lies on (1 or 2), 3 when it covers the finished blend of the two or another overlay. vertex: the alpha is
+// scaled by the vertex colour. Retail: COLOR_<layer>_OVERLAY_MASK_OVERLAY_TEXTURE_A with COLOR_<layer>_OVERLAY_USE_UV2 (and
+// COLOR_<layer>_VERTEX_OVERLAY_CONTROL)
+struct AlphaOverlay {
+    int layer = 0;
+    bool vertex = false;
+    std::string full;
+};
+std::vector<AlphaOverlay> alpha_overlays(Ps3Programs &P, const std::string &name);
 // U3: colour layer (1, else 0) whose PS3 program multiplies its diffuse colour by f[COL0].rgb (retail: COLOR_1_APPLY_VERTEX_TINT)
 struct VertexTint {
     int layer = 0;
