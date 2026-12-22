@@ -3674,6 +3674,82 @@ Bytes convert_two_pass(const fs::path &ps3, const std::string &lv, const Plan &p
 
 }  // namespace
 
+namespace {
+
+// U3: a PS3 material of the older shaders names its constants differently ('g_cDiffuse', 'g_fSpecularScale_...') from the
+// prime-shader template that draws it, so the template kept its own values: the ice plain around Facility was white
+// instead of almost black. Each older constant that means the same in both programs gets its prime-shader name here,
+// before anything reads the PS3 values. A strength the PS3 program is given but never reads is 0: it draws no such light.
+// Without a prime-shader constant of the same meaning: metalness, the water's refraction, depth colour, wave strength,
+// foam and edge blend, and the Fresnel amounts of a water (they mix reflection and refraction; the template's set the opacity).
+void add_prime_names(const Pak &p, Plan &plan, const Bundle &bundle) {
+    auto older = [](const std::string &k) { return k.size() > 3 && (starts_with(k, "g_f") || starts_with(k, "g_c")) && std::isupper((unsigned char)k[3]); };
+    for (auto &[name, e] : plan.mats) {
+        if (e.exact || std::none_of(e.ps3params.begin(), e.ps3params.end(), [&](const auto &c) { return older(c.first); })) continue;
+        const auto rec = std::find_if(bundle.mats.begin(), bundle.mats.end(), [&, pk = std::make_pair(e.pak, e.key)](const auto &m) { return m.first == pk; });
+        if (rec == bundle.mats.end() || rec->second.shader != "prime-shader.fx") continue;
+        // per program, the main one first (the lights' own programs follow)
+        const auto reads = fp::constant_reads(p, name);
+        auto read = [&](const std::string &c) {   // the components any program reads; nothing when none is given the constant
+            std::optional<std::string> r;
+            for (const auto &pass : reads)
+                if (auto i = pass.find(c); i != pass.end()) r = r.value_or("") + i->second;
+            return r;
+        };
+        const bg::Params ps3 = e.ps3params;
+        auto get = [&](const char *k) { return bg::param(ps3, k); };
+        auto put = [&](const std::string &k, const std::vector<double> &v) {
+            if (!bg::param(e.ps3params, k)) e.ps3params.push_back({k, v});
+        };
+        auto same = [&](const char *from, const std::string &to) {
+            if (const auto *v = get(from)) put(to, *v);
+        };
+        auto strength = [&](const char *from, const char *to) {
+            const auto r = read(from);
+            if (const auto *v = get(from); v && r) put(to, r->empty() ? std::vector<double>{0.0} : *v);
+        };
+        same("g_cDiffuse", "g_colorTint1");
+        same("g_cDiffuse2", "g_colorTint2");
+        same("g_fDiffuseScale", "g_colorBrightness1");
+        same("g_fUvScale", "g_uvScale1");
+        same("g_fUvScale2", "g_uvScale2");
+        strength("g_fSpecularScaleEnvMap", "g_specularEnvironmentStrength");
+        strength("g_fReflectionBrightness", "g_specularEnvironmentStrength");
+        // {scale, exponent, metalness}: a main program that works out the highlight itself multiplies it by the scale twice;
+        // the others multiply the lights' finished highlight by it once
+        const char *shine = "g_fSpecularScale_fSpecularExponentMax_fMetalness";
+        const auto shown = read(shine);
+        if (const auto *v = get(shine); v && v->size() >= 2 && shown) {
+            const auto m = reads[0].find(shine);
+            const bool twice = m != reads[0].end() && has(m->second, "y") && std::count(m->second.begin(), m->second.end(), 'x') == 2;
+            put("g_specularBrightness", {!has(*shown, "x") ? 0.0 : twice ? (*v)[0] * (*v)[0] : (*v)[0]});
+            if (has(*shown, "y")) put("g_specularExponentMax", {(*v)[1]});
+        }
+        // the glow is the tinted colour times the strength: only where the tint arrives (a tinting template, or a colour map
+        // the tint is baked into, which a see-through template does not get)
+        const auto *tint = get("g_cDiffuse");
+        const bool white = !tint || std::all_of(tint->begin(), tint->end(), [](double x) { return std::fabs(x - 1) <= 0.02; });
+        const auto &feats = rec->second.feats;
+        const bool clear = std::any_of(feats.begin(), feats.end(), [](const std::string &f) { return starts_with(f, "TRANSPARENCY_"); });
+        if (white || !clear || std::find(feats.begin(), feats.end(), "COLOR_1_APPLY_COLOR_TINT") != feats.end()) {
+            strength("g_fIncandescenceStrength", "g_incandescenceStrength");
+            same("g_fIncandescenceMaskStength", "g_incandescenceMaskStength");
+        }
+        if (get("g_fRefractionBrightness")) {   // a water: both move their wave maps on two flow phases (the template's on UV 4)
+            if (const auto *v = get("g_fUvScale_fUv2Scale"); v && !v->empty()) put("g_uvScale4", {(*v)[0]});
+            if (const auto *v = get("g_fFlowTimeIntervalInSecs_fFlowUvScrollDistance"); v && v->size() >= 2) {
+                put("g_flowTimeIntervalInSecs", {(*v)[0]});
+                put("g_flowUvScrollDistance", {(*v)[1]});
+            }
+        } else {   // Fresnel sets the opacity in both
+            same("g_fBumpScale", "g_normalStrength1");
+            for (const char *f : {"Exponent", "ClampStart", "ClampEnd", "IncidenceAng0Amt", "IncidenceAng90Amt"}) same((std::string("g_fFresnel") + f).c_str(), std::string("g_fresnel") + f);
+        }
+    }
+}
+
+}  // namespace
+
 uint32_t gobo_hash(const std::string &ps3_path) {
     const size_t a = ps3_path.find("art/");
     return a == std::string::npos ? 0 : sid(ps3_path.substr(a));
@@ -3714,6 +3790,7 @@ Bytes stage_convert(const fs::path &ps3, const Options &o) {
         write_text(o.plan_dir / upath(lv + ".plan.json"), pj);   // as json.dump wrote it (text mode)
     }
     Bundle bundle = extract(o.pak_dir, plan);
+    if (!g_u2 && o.fixes) add_prime_names(Pak(ps3), plan, bundle);
     for (const auto &[h, s] : gobos) bundle.gobo_tex.push_back({fmt("%08x", h), s});
     std::map<std::string, std::set<std::string>> uv_kept;
     Bytes data = convert_two_pass(ps3, lv, plan, bundle, o, &uv_kept);
