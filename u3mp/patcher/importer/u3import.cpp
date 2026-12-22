@@ -1019,6 +1019,9 @@ int server_main(Args a) {
         return status == "ok" ? 0 : status == "later" ? 3 : 1;
     };
     if (st("status") != "imported" && st("status") != "partial") return done("later", "no finished import yet");
+    // the update ran and failed: the launcher does not run it again by itself, so waiting for it would never end
+    if (recipe_id != shipped_id() && st("update_failed_for") == shipped_id())
+        return done("failed", "The multiplayer update failed. In the launcher, open Multiplayer and press RE-IMPORT / UPDATE.");
     if (recipe_id != shipped_id() || present(data / "recipe-next"))
         return done("later", "an update of the import is due first: the import runs it");
     ev(obj({{"phase", str("server")}, {"status", str("running")}, {"id", str(id)}, {"stage", str("check")},
@@ -1434,7 +1437,12 @@ int import_main(Args a) {
         state.remove("staging");
         bool crit = false;
         for (const auto &c : CRITICAL_STEPS) crit = crit || std::find(failed.begin(), failed.end(), c) != failed.end();
-        if (r.exit == 2 || r.overlays.empty() || failed.size() > old_failed || crit) {
+        // a step that kept the earlier file of everything it could not make leaves the import whole: not a reason to
+        // throw the update away (online play needs it). It stays in "failed", so the next update runs it again
+        const size_t broken = size_t(std::count_if(failed.begin(), failed.end(), [&](const std::string &f) {
+            return r.get(f)->note.value_or("").find(FILES_KEPT) == std::string::npos;
+        }));
+        if (r.exit == 2 || r.overlays.empty() || broken > old_failed || crit) {
             state.set("update_failed_for", str(recipe_id));   // the launcher does not retry it at every start
             if (r.exit == 2 || r.steps.empty()) {
                 std::string why = join(r.problems, " / ");
@@ -1443,7 +1451,7 @@ int import_main(Args a) {
                 discard_next(data);
                 return finish(old_status, {{"error", str("Update not applied: " + why)}, {"failed_at", str("inputs")}});
             }
-            log(fmt("update: the new build has more failed steps (%zu) than the current import (%zu); the current files are kept", failed.size(), old_failed));
+            log(fmt("update: the new build has more failed steps (%zu) than the current import (%zu); the current files are kept", broken, old_failed));
             discard_next(data);
             return finish(old_status, {{"error", str(fmt("Update not applied: %zu step(s) failed", failed.size()))},
                                             {"failed_at", str(failed.empty() ? "recipe" : first_failed())}});

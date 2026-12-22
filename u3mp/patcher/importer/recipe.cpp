@@ -1687,13 +1687,21 @@ Value step_script(const Value &s, const Inputs &inp, const fs::path &out, const 
         std::vector<std::string> tail = py_splitlines(pystrip(r.out + r.err));
         const Value *ll = s.get("log_lines");
         const size_t keep = ll ? size_t(ll->i) : 8;
-        for (size_t i = tail.size() > keep ? tail.size() - keep : 0; i < tail.size(); i++) lg("          | " + cut_chars(tail[i], 220));
+        const size_t shown = tail.size() > keep ? tail.size() - keep : 0;
+        if (r.code) {   // why it failed: its first FAIL lines, which the last lines rarely hold
+            size_t n = 0;
+            for (size_t i = 0; i < shown; i++)
+                if (starts(tail[i], "FAIL") && ++n <= 12) lg("          | " + cut_chars(tail[i], 400));
+            if (n > 12) lg(fmt("          | ... and %zu more FAIL lines", n - 12));
+        }
+        for (size_t i = shown; i < tail.size(); i++) lg("          | " + cut_chars(tail[i], 220));
         std::vector<long long> ok_codes = {0};
         if (const Value *oc = s.get("ok_codes")) {
             ok_codes.clear();
             for (const Value &x : oc->items) ok_codes.push_back(x.i);
         }
         const std::string who = basename_of(argv.size() > 1 ? argv[1] : argv[0]);
+        if (r.code == u3::EXIT_FILES_KEPT) throw u3::Stop(fmt("%s exited %d, %s", who.c_str(), r.code, FILES_KEPT));
         if (std::find(ok_codes.begin(), ok_codes.end(), (long long)r.code) == ok_codes.end()) throw u3::Stop(fmt("%s exited %d", who.c_str(), r.code));
         if (r.code) throw InputMissing(fmt("%s exited %d", who.c_str(), r.code));
         const std::string expect = val_s(s, "expect");

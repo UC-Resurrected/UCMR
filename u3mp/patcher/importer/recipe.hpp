@@ -80,6 +80,8 @@ void note_read(const fs::path &p);
 }  // namespace u3imp
 
 namespace u3imp {
+// in the failure of a step that kept the earlier file of everything it could not make (u3::EXIT_FILES_KEPT)
+inline constexpr const char *FILES_KEPT = "earlier files kept";
 // (step id, fingerprint without the player's inputs) of every step in ORDER.txt (maintainer checks)
 std::vector<std::pair<std::string, std::string>> step_fingerprints();
 }  // namespace u3imp
