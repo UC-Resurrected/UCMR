@@ -1136,6 +1136,24 @@ std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name) {
     return it == P.tokens->end() ? std::set<std::string>() : it->second;
 }
 
+std::optional<bool> water_fresnel_added(Ps3Programs &P, const std::string &name) {
+    if (!P.table) build_table(P);
+    const auto e = P.table->find(name);
+    if (e == P.table->end()) return std::nullopt;
+    // from the Fresnel power (the last EX2) to the display curve (its 0.0001 floor): a mix takes the difference of the
+    // two colours, 'MAD H.xyz, reflection, scale, -refraction', or takes a part of the one colour away, 'MAD H.xyz, f, -H, H'
+    static const std::regex DIFFERENCE(R"(^MAD\S* [HR]\d+\.xyz, .*, -[HR]\d+(,|$))");
+    bool power = false, mixed = false;
+    for (const std::string &l : e->second.first) {
+        if (l.find("{1,1,1,0}") != std::string::npos) return std::nullopt;   // the foam's white
+        if (l.find("0.0001,") != std::string::npos) break;
+        if (l.rfind("EX2", 0) == 0) power = true, mixed = false;
+        mixed = mixed || std::regex_search(l, DIFFERENCE);
+    }
+    if (!power) return std::nullopt;
+    return !mixed;
+}
+
 bool no_specular(Ps3Programs &P, const std::string &name) {
     if (!P.table) build_table(P);
     auto e = P.table->find(name);

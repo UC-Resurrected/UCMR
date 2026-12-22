@@ -1435,7 +1435,7 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                         tx3.erase(std::remove_if(tx3.begin(), tx3.end(), [](const std::string &x) { return has(lower(x), "foam"); }), tx3.end());
                     }
                     const std::string *bestk = nullptr;
-                    std::tuple<bool, bool, bool, bool, bool, bool, bool, int, int, int, int64_t, std::string> bestkey;
+                    std::tuple<bool, bool, bool, bool, bool, bool, bool, bool, int, bool, int, int, int64_t, std::string> bestkey;
                     const auto wk = wkind.find(n);
                     // U3: a PS3 water of the older program gives its water its own colours: the deep water's
                     // (g_cRefracDepthColor) and the surface's (g_cBaseColor). A template without the depth colour
@@ -1446,7 +1446,17 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                     // first (the next one, a Yemen fountain, would have added its own algae-coloured foam map where the
                     // PS3 program adds one grey channel of its foam map)
                     const std::set<std::string> p3set = split_names(p3names);
-                    const bool depth_colour3 = !g_u2 && p3set.count("g_cRefracDepthColor"), base_colour3 = !g_u2 && p3set.count("g_cBaseColor");
+                    const bg::Params ps3 = p3_of(n);
+                    auto value3 = [&](const char *k) {
+                        const std::vector<double> *v = bg::param(ps3, k);
+                        return v && !v->empty() ? *std::max_element(v->begin(), v->end()) : 0.0;
+                    };
+                    const bool depth_colour3 = !g_u2 && p3set.count("g_cRefracDepthColor"), base_colour3 = !g_u2 && value3("g_cBaseColor") > 0;   // a black base colour adds nothing
+                    // the ripples characters make: a template that draws them, when they are stronger than the water's own
+                    // waves (Warzone's streets: 10 against 0.03). Such templates turn the two wave maps no more
+                    // (g_fRotateBump*): no retail program for a mesh surface with a reflection cube does both
+                    const bool ripples3 = !g_u2 && value3("g_fCharBumpScale") > value3("g_fBumpScale");
+                    const std::optional<bool> added3 = g_u2 ? std::nullopt : fp::water_fresnel_added(progs3, n);
                     std::set<std::string> tb(tx3.begin(), tx3.end());
                     for (const auto &[k, c] : cands) {
                         const json::Value &t = *wtpl->get(bg::utf8_of(k));
@@ -1482,8 +1492,10 @@ Plan make_plan(const fs::path &ps3path, const fs::path &res, const fs::path &wat
                         const bool expc = !g_u2 && std::find(tfeats.begin(), tfeats.end(), "ND_EXPOSURE_COMPENSATION") != tfeats.end();
                         const std::set<std::string> tset = split_names(tparams);
                         const bool depth_ok = !depth_colour3 || tset.count("g_cRefracDepthColor"), base_ok = !base_colour3 || tset.count("g_cBaseColor");
+                        const bool ripples_ok = !ripples3 || tset.count("g_fCharBumpScale");
+                        const bool fresnel_ok = !added3 || *added3 == (std::find(tfeats.begin(), tfeats.end(), "ND_FRENEL_ADDITIVE") != tfeats.end());
                         const auto key = std::make_tuple(kind_ok, g_u2 || water_diffuse_ok(tx3, tbinds), water_env_ok(tx3, tbinds), depth_ok, !expc, same_kind,
-                                                         base_ok, s, tov, common, -int64_t(pi == psz.end() ? 0 : pi->second), k);
+                                                         base_ok, ripples_ok, s, fresnel_ok, tov, common, -int64_t(pi == psz.end() ? 0 : pi->second), k);
                         if (!bestk || key > bestkey) {
                             bestk = &k;
                             bestkey = key;

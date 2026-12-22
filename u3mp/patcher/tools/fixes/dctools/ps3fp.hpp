@@ -72,6 +72,10 @@ std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name);
 // U3: the main-pass fragment program outputs zero specular (reads tex14 only as .xyz, no tex15, no env/TXB/TXL, ends with
 // diffuse MUL H0.xyz): PS3's debug pass (@5) may still reference tex14/tex15 when authored with COLOR_4_BLACK+COLOR_5_BLACK
 bool no_specular(Ps3Programs &P, const std::string &name);
+// U3: how a PS3 water program joins the reflection to the refracted colour by its Fresnel amount: true = added on top
+// (ND_FRENEL_ADDITIVE on PS4), false = a mix of the two. Unknown for a water with foam. On the retail waters without foam
+// whose template has a Fresnel feature it agrees 19 of 19
+std::optional<bool> water_fresnel_added(Ps3Programs &P, const std::string &name);
 // U3: the prime-shader lighting / layer features the PS3 program decides. Learned on the PS3 programs of the 6185 PS3
 // materials whose retail PS4 twins carry their feature set (427 retail U3 levels): one normalised instruction of a
 // pass implies the feature (need = true) or its absence implies no feature (need = false); checked on the 20184
