@@ -1,611 +1,698 @@
-# G60. Round screen: slot state machine and page overlay (plus the film HUD fade setter)
+# G60. The board between rounds, and the fade of the film HUD
 
-Describer's spec (reimpl2). Old code: `u3x_fixes.cpp` v7.212, the block "fourth split, part 12 (the round results
-overlay)" (278 code lines) and, as a section of its own (section 7), the leftover `u3x_rp_hud_fade` of the film block
-(8 lines). Nothing of this group is left in C except the one-line wrapper `r19_frame`.
+The code: `../reimpl2/G60/redone.cpp`, written from this text only. Chapter 5 describes the two functions of the group
+that stayed (`../reimpl2/G60/part_a.cpp`). Each chapter stands alone: it can be taken out and used without the
+others.
 
-## 1. Purpose and callers
+| Chapter | Function | What the player gets from it |
+|---|---|---|
+| 1 | `u3x_r19_tick` | the scoreboard opens with Select, the results show after a round, boards fade in and out |
+| 2 | `u3x_r19_draw` | the board that is open is drawn over the running game, sliding in and out |
+| 3 | `u3x_rp_hud_fade` | the HUD of a film fades when the watched player looks through a scope |
 
-In a multiplayer match the game keeps, per local screen, a small "round screen" object with four slots. Each slot
-is a menu page that is laid over the running game (scoreboard, RESULTS page, ...), with an on/off flag and an alpha
-that fades in and out. The PS4 game still has the object, its constructor and the function that switches one slot,
-but no longer the two functions that (a) decide every frame which slots are on and move the alphas and (b) draw the
-page of the highest visible slot. This group supplies both, run once per frame for both screens from the game's
-menu draw.
+Rules are outcomes. Any code with these outcomes is right, whatever its shape. Lists and tables are sorted by address,
+by number or by slot, not by when something has to happen. Where an order matters, the text says so and why; everything
+else is free. Reading memory and calling a function marked "query" may happen as often as you like and in any order.
 
-Call chain: the hook dispatcher of the C part (hook kind 77, at the game's menu draw call, image 0x571235) calls the
-C wrapper `r19_frame(base, s)`, which is `return u3x_r19_frame(base, s);`. `u3x_r19_frame` calls
-`u3x_r19_callees`, `u3x_r19_tick` and `u3x_r19_draw`. Nothing else calls the four functions. Everything runs on the
-game's main thread; no locking.
+"image 0x..." means `base + 0x...`, where `base` is the load address of the game image. All types are little-endian;
+f32 is a single-precision float. A pointer read from the game is usable when `ptr_ok` (CONVENTIONS.h) says so;
+otherwise treat it as missing.
 
-`u3x_rp_hud_fade` (section 7) is called only by the C wrapper `rp_hud_fade`, used by the film cameras
-(`film_cameras.md`).
+## 0. The board object (chapters 1 and 2)
 
-## 2. Interface
-
-### 2.1 Functions to deliver (names and signatures unchanged, all `extern "C"`)
-
-| Function | Signature | Caller | Part |
-|---|---|---|---|
-| callee check | `int u3x_r19_callees(uintptr_t base)` | `u3x_r19_frame` | A |
-| slot state machine | `void u3x_r19_tick(uintptr_t base, void *s, uint8_t *obj, int scr)` | `u3x_r19_frame` | A |
-| per-frame entry | `int u3x_r19_frame(uintptr_t base, void *s)` | C `r19_frame` (unchanged one-line wrapper) | A |
-| HUD fade setter | `void u3x_rp_hud_fade(uintptr_t base, uint32_t a, uint32_t b, uint32_t c, uint32_t i, uint8_t by)` | C `rp_hud_fade` (unchanged one-line wrapper) | A |
-| overlay draw | `void u3x_r19_draw(uintptr_t base, void *s, uint8_t *obj, int scr)` | `u3x_r19_frame` | B |
-
-Split (the old code is 278 + 8 = 286 lines, so two implementers can work at once; the parts share no private
-piece and no variable):
-- Part A, "state": `u3x_r19_callees`, `u3x_r19_tick`, `u3x_r19_frame` and `u3x_rp_hud_fade` (sections 4.1, 4.2,
-  4.5, 4.6, 7). Private to it: SWITCH, ALLOFF, CLEAR3, QUERY, STATE, the callee check result byte, the two "slot 3
-  page set" bytes. `u3x_r19_frame` calls Part B's `u3x_r19_draw` by its signature only.
-- Part B, "draw": `u3x_r19_draw` with PAGE DRAW, CHILDREN and the "valid entry" read (sections 4.3, 4.4, 3.5).
-  Private to it: the layout output buffer and the pad command list.
-Both parts are tested on their own with call-recording stubs (section 6); Part A's test stubs `u3x_r19_draw`.
-
-`s` is the helper's profile state pointer; this group only passes it on. `obj` is the round-screen object of screen
-`scr` (0 or 1). `u3x_r19_draw` does not use `s`.
-
-Private pieces of the old file that are part of this group and go away with it (the new parts write what they need
-themselves, from sections 3 to 5): the identity transform, the transform combine, the "valid virtual entry" read, the
-children draw, the page draw, the slot switch with its hold-back switch, the "all four off" store, the process state
-id read, the query sender, the dead test, the "menu page open" test, the net-game-process resolve, the three literal
-lists (pad commands, callee addresses, callee first words) and the private variables of 2.3.
-
-### 2.2 Functions of other groups and of the C part that are called
-
-| Function | Signature | What it does | Owner assumed |
-|---|---|---|---|
-| `u3h_pm_type` | `int32_t u3h_pm_type(uintptr_t base, void *s)` | C export, forwards to `u3x_pm_type`: the game type number of the current net game (pure query) | G30 (section 4) |
-| `u3h_pm_coop` | `int u3h_pm_coop(uintptr_t base, void *s)` | C export, forwards to `u3x_pm_coop`: non-zero when the current net game is a co-op game (pure query) | G30 (section 4) |
-| `u3h_ol01_tick` | `void u3h_ol01_tick(uintptr_t base)` | C part: the online layer's per-frame tick | C part (stays C; not in a reimpl2 group) |
-| `u3h_rc_auto_tick` | `void u3h_rc_auto_tick(uintptr_t base)` | C part: the automatic sign-in after a drop and a pending Connect, per frame | C part (stays C; private) |
-| `u3x_rp_h` | `uint8_t *u3x_rp_h(const uint8_t *handle)` | object of a handle {u64 pointer to an object slot, u32 id at +8}: the object in the slot when slot pointer, id and object are non-zero and the object's u32 at +0x7c equals the id, else null | film helpers (`film_helpers.md`, G02) |
-| `u3x_rp_dead` | `int u3x_rp_dead(const uint8_t *record)` | non-zero when the s32 at record + 0x3a0 is less than the s32 at record + 0x39c (the old group had its own identical copy) | film helpers (G02) |
-| `u3h_crc_sid` | `uint32_t u3h_crc_sid(const char *name)` | the string id of a name (G23 14.1: 32-bit CRC, polynomial 0x04C11DB7, most significant bit first, start 0, no final inversion); pure | C part; rule in G23 |
-| `u3h_ext`, `ext_eb()` | CONVENTIONS.h | the diagnostic / switch words eb[] | shared tools |
-
-The old code read "second local player present" itself (3.3); `u3x_split_screen(base)` of G31's list is the same
-read, but the multiplayer-active byte is tested first here and the read must not happen when it is 0 (not
-observable; either way is fine).
-
-### 2.3 Private variables (U3X_BSS, zero at load, never reset)
-
-- callee check result: one byte, 0 = not checked yet, 1 = all callees as expected, 2 = at least one differs.
-- "slot 3 page set" flag: one byte per screen (two).
-- layout output buffer: 0x320 bytes, 16-byte aligned (static because of its size; contents never read back apart
-  from its first 16 bytes right after the call that fills it).
-
-## 3. Game facts
-
-All addresses are image offsets (add `base`). Calls use the System V AMD64 convention with integer / pointer
-arguments only; no call of this group passes a float in a register.
-
-### 3.1 The round-screen object (PS4 game data, 0x74 bytes per screen)
-
-Object of screen k at image 0x17dd670 + 0x74 · k (k = 0, 1).
+Every local screen has one board object of 0x74 bytes: screen 0 at image 0x17dd670, screen 1 at image 0x17dd6e4. It has
+four slots. A slot is one menu page that can lie over the running game.
 
 | Offset | Type | Meaning |
 |---|---|---|
-| +0x00 | u8 | "dead" flag of the screen's player (written by this group; the HUD reads it) |
-| +0x08 + 24·n | slot n, n = 0..3 | see below |
-| +0x68 | s32 | the round state seen by the previous run of the state machine |
-| +0x6c | u8 | "results are ready" (read only here) |
+| +0x00 | u8 | 1 = the screen's player counts as dead, 0 = not |
+| +0x08 + 24 * n | 24 bytes | slot n, n = 0..3 |
+| +0x68 | s32 | the round state at the last run of chapter 1 |
+| +0x6c | u8 | non-zero = the results of the round are ready (the game sets it) |
 
-Slot (24 bytes): +0 u8 on flag; +4 f32 alpha (0 .. 1); +8 f32 fade speed; +12 u8 "dims the background"; +16 u32 id
-of the slot's menu page. So: on flags at object +0x08, +0x20, +0x38, +0x50; alphas at +0x0c, +0x24, +0x3c, +0x54;
-speeds at +0x10, +0x28, +0x40, +0x58; dim bytes at +0x14, +0x2c, +0x44, +0x5c; page ids at +0x18, +0x30, +0x48,
-+0x60.
+| Offset in the slot | Type | Meaning |
+|---|---|---|
+| +0x00 | u8 | 1 = open, 0 = closed |
+| +0x04 | f32 | visibility, 0.0 (not to be seen) to 1.0 (fully there) |
+| +0x08 | f32 | fade speed; the game starts with 1.0 |
+| +0x0c | u8 | non-zero = the background gets darker behind this page |
+| +0x10 | u32 | id of the menu page |
+| +0x14 | s32 | when the slot was opened; only the game's switch function uses it |
 
-Slot 0 is the scoreboard the player toggles with Select, slot 2 the RESULTS page, slot 3 the scoreboard of game type
-10; slot 1 is never switched on here. The game's constructor sets the page ids of slots 0 and 2 and leaves slot 3's
-page id 0; `u3x_r19_frame` sets it once (4.5) to 0xf650325d, the same page id the constructor gives slot 0.
+| Slot | Page |
+|---|---|
+| 0 | the scoreboard that the player opens and closes with Select |
+| 1 | not used: neither the game nor the helper ever opens it |
+| 2 | the results of the round |
+| 3 | the scoreboard of Elimination (game type 10) |
 
-### 3.2 Game functions
+A closed slot can still be visible: it fades out.
 
-| Image offset | Arguments | Result | Meaning |
+The one caller of both functions is the helper's frame function. While multiplayer is active it calls, once per frame
+and in the game thread, chapter 1 and then chapter 2 for screen 1, and then both for screen 0. Before that it has made
+sure that the game functions named in chapters 1 and 2 are the known ones; do not use any others.
+
+---
+
+## 1. `u3x_r19_tick`: which boards are open, and how far they have faded
+
+### 1.1 Interface
+
+`extern "C" U3X_FN void u3x_r19_tick(uintptr_t base, void *s, uint8_t *obj, int scr);`
+
+| Parameter | Meaning |
+|---|---|
+| `base` | load address of the game image |
+| `s` | the helper's own state; only handed on to the two game type queries |
+| `obj` | the board object of the screen |
+| `scr` | the screen, 0 or 1 |
+
+What it may call:
+
+| Function | Meaning |
+|---|---|
+| slot switch, image 0x796640: `void (uint8_t *obj, uint32_t slot, uint32_t open, uint32_t sound)` | opens (1) or closes (0) a slot. Does nothing when the slot is already like that. Otherwise it sets the slot's open byte and does what belongs to it: opening notes the time and has the page laid out anew, closing takes down a popup that lies over the menu, with the popup's sound. With `sound` 1, slot 0 makes its open or close sound |
+| event, image 0x1197380: `void (uint64_t *result, void *sender, uint32_t id, uint8_t *process, uint64_t *a, uint64_t *b, uint64_t *c, uint64_t *d)` | query for the three ids of 1.2: asks a process of the game something. `result` and `a` to `d` point to three u64 each, 16-byte aligned, all zero before the call; `sender` is null; `process` may be null. There is an answer when the third u64 of `result` is non-zero afterwards. The answer is the first u64 |
+| `extern "C" int32_t u3h_pm_type(uintptr_t base, void *s);` | query: the game type. 10 = Elimination |
+| `extern "C" int u3h_pm_coop(uintptr_t base, void *s);` | query: non-zero = a co-op game type. Types 10 and 12 never are |
+| `extern "C" int u3x_rp_dead(const uint8_t *record);` | query: non-zero = the player of this net player record is dead |
+| `extern "C" uint8_t *u3x_rp_h(const uint8_t *handle);` | query: the object that a handle of the game stands for, or null |
+| `ext_eb()` (CONVENTIONS.h) | the helper's switch and diagnostic words |
+
+### 1.2 Game data
+
+| Place | Type | Meaning |
+|---|---|---|
+| image 0x16e2fa0 | pointer | the pad object. The record of pad n is at that address + 0x7e0 + 0x1d8 * n |
+| pad record +0x94 | u32 | buttons that went down in this frame; bit 0x100000 = Select |
+| pad record +0x9c | u32 | bit 0x2 = the pad's input is blocked |
+| image 0x17b4a68 | u64 | Select works only while this is 0 |
+| image 0x17b4bac | f32 | length of this frame in seconds |
+| image 0x17bd080, 0x17bfa10 | object | the menu of screen 0, of screen 1. u32 at +0x08 non-zero and u32 at +0x0c equal to 1 = a menu page is open |
+| image 0x17c5b70 | u8 | non-zero = Select does not work in film playback |
+| image 0x17cb3d0 + 8 * k | pointer | the net player record of screen k's player |
+| image 0x17cb3f0 + 0x9c0 * i | record | the net player record of player i, i = 0..9 |
+| image 0x17d1868 | s32 | the round state: 2 = the round runs, 3 = the round is over, 4 and 5 = the stages after it |
+| image 0x17d186c | s32 | the mode word of the ended match |
+| image 0x17d1870 | s32 | the step word, used in round state 5 |
+| image 0x17d1a84 | u8 | non-zero = film playback |
+| image 0x17d7aa4 | u8 | non-zero = always show the results (a test setting) |
+| image 0x17d7ab4 | u8 | non-zero = Select does not work |
+| image 0x17d7b06 | u8 | non-zero = there is a second player on this PC |
+| image 0x17f2fc0 | s32 | 3 = there is a second player on this PC |
+| image 0x1b3ee38 | handle | the process that runs the net game (for `u3x_rp_h`) |
+| net player record +0x21c | s32 | team; in co-op, 1 = the hunters |
+| net player record +0x600 | s32 | co-op hunter: the enemy the player has picked to play next, 0 = none |
+
+The state id of a process P: the pointer at P + 0x80 leads to A, the pointer at A + 0 to B, the pointer at B + 0x10 to
+C, and the id is the u32 at C + 0x18. When P or one of these pointers is missing, the process has no state id.
+
+| State id | Word used below |
+|---|---|
+| 0x1f574fac | the match is **rewinding** |
+| 0x9f514949, and the mode word is 3 or 8 | the player is **leaving** |
+
+| Event id | Question to the net game process |
+|---|---|
+| 0x8a87d1da | film playback only: which player is watched? The low 32 bits of the answer are the index |
+| 0xe68ae001 | is the free camera on? Yes when there is an answer whose low 8 bits are not 0 |
+| 0xf498c2b5 | film playback only: is the HUD shown? Yes when there is an answer whose low 8 bits are not 0 |
+
+### 1.3 When it does nothing
+
+For screen 1 without a second player on this PC (neither of the two places in 1.2 says so) the function changes nothing
+and calls nothing except queries. In every other case all of 1.4 to 1.9 holds.
+
+### 1.4 Which slots open and close
+
+| Word in the tables | Meaning |
+|---|---|
+| opened | the slot switch with open 1, without sound |
+| closed | the slot switch with open 0, without sound |
+| closed quietly | only the open byte of the slot becomes 0; the slot switch is not used |
+| unchanged | nothing |
+
+A slot that is already like that needs no call: the switch would do nothing.
+
+**Slot 0, the scoreboard**
+
+| Game type | Round state | Condition | Slot 0 |
 |---|---|---|---|
-| 0x796640 | (object, u32 slot, u32 on (0/1), u32 sound (0/1)) | none | the game's "switch a slot": does nothing when the slot's on flag already has that value; otherwise sets the on flag and does the page / sound work. Called only through SWITCH (4.1) |
-| 0x1197380 | (result box, null, u32 event id, target process, box 1, box 2, stack: box 3, box 4) | none | send an event to a process (same function as in G04 / G40). Called only through QUERY (4.1) |
-| 0x658050 | (menu, 0, 0) | s32 | the menu's input state for the page update |
-| 0x10dda70 | (pad record, u32 pad index, u32 value, pointer to a list of u32 command ids, u32 count) | none | sets the script override "disable-joypad-<index>-commands" to `value` for a few frames and copies the first min(count, 10) words of the list into the pad record as the commands that stay enabled |
-| 0x624500 | (page, draw context, output buffer of 0x320 bytes) | none | lays the page out; writes the output buffer (first 16 bytes = the page rectangle) |
-| 0x627520 | (page, null, draw context, address of the context's transform (context + 8), 16-byte-aligned copy of the rectangle) | none | draws the page's own frame |
-| 0x63c430 | (null, null) | none | draws the screen fade quad using the float at image 0x16e8110 |
+| 12 | any | | closed quietly |
+| not 12 | 5 | rewinding | closed |
+| not 12 | 5 | not rewinding, co-op | closed quietly |
+| not 12 | 5 | not rewinding, no co-op, step word 3 | unchanged |
+| not 12 | 5 | not rewinding, no co-op, step word not 3 | opened |
+| 10 | 4 | leaving | opened |
+| not 10, not 12 | 4 | leaving | opened, then closed quietly |
+| not 12 | 3 | leaving, results ready | opened, then closed quietly |
+| not 12 | 3 | leaving, results not ready | opened |
+| not 12 | 3 or 4 | not leaving | closed |
+| not 12 | 2 | | see 1.5 |
+| not 12 | any other | leaving | opened |
+| not 12 | any other | not leaving | closed |
 
-Virtual calls (object's first u64 = table of function pointers):
+**Slot 2, the results**
 
-| Object | Table offset | Arguments | Meaning |
+| Game type | Round state | Slot 2 |
+|---|---|---|
+| 12 | 3, results ready | closed quietly, then opened |
+| 12 | any other case | closed quietly |
+| not 12 | 3, results ready | opened |
+| not 12 | any other case | closed |
+
+**Slot 3, the Elimination scoreboard**
+
+| Game type | Round state | Slot 3 |
+|---|---|---|
+| 10 | 4 | opened |
+| 10 | 5, step word 3, not rewinding | opened, then closed |
+| 12 | any | closed quietly |
+| co-op | 5 | closed quietly |
+| not 10, not 12 | 4 | closed quietly |
+| not 12 | 3, results ready | closed quietly |
+| any other case | | closed |
+
+**Slot 1** must not be opened. No code of the game or the helper ever sets its open byte, so it is always closed already,
+and nobody can notice whether this function closes it.
+
+**On top of the tables** come, in this order, the test setting and then the free camera. Each starts from what is there
+by then.
+
+| Condition | Slots |
+|---|---|
+| the test setting "always show the results" is on | 0, 1 and 3 closed quietly, 2 opened |
+| the free camera is on | all four closed quietly |
+
+**Opening and closing again within one call must really happen**, wherever the tables say "then" and also when the test
+setting or the free camera turns back what came before. The open bytes at the end do not show it, but the player can:
+
+- Each real opening has the page laid out from the present size of its parts, not from the sizes kept from before. A page
+  that is opened anew in every call is laid out like that in every frame, also while it fades out.
+- Each real closing takes down a popup that lies over the menu, with the popup's sound. With the test setting on, for
+  example, slot 2 closes and opens in every call of a running round, so no popup stays up.
+
+The order matters only for one and the same slot. Between different slots it is free: an opening does not touch the
+popup, and the popup can go only once, no matter which slot takes it down.
+
+**Setting "only the scoreboard".** While bit 0x80 of `ext_eb()[0]` is set, "opened" does nothing for slots 2 and 3, in the
+tables as well as for the test setting; it is only counted (word 188). Everything else stays the same. The setting is
+made when the program starts and does not change.
+
+### 1.5 The scoreboard while the round runs (round state 2, game type not 12)
+
+| Last round state (+0x68) | Select | Slot 0 before | Slot 0 |
 |---|---|---|---|
-| menu page | 0x30 | (page, s32 1) | activate |
-| menu page | 0x10 | (page, pointer to the update record of 4.4 step 8) | update |
-| child of a page | 0x18 | (child, null, draw context) | draw |
+| not 5 | not pressed | any | unchanged |
+| 5 | not pressed | any | closed |
+| any | pressed | closed | opened with sound |
+| not 5 | pressed | open | closed with sound |
+| 5 | pressed | open | closed (without sound), then opened with sound |
 
-"Valid entry E of object O" (used for every virtual call): O passes `ptr_ok`, the u64 at O + 0 passes `ptr_ok`, and
-the u64 at that table + E passes `ptr_ok`; the entry is that last value. Otherwise there is no entry.
+"With sound" means the slot switch with `sound` 1. The test setting and the free camera come on top of this as well: a
+press of Select can be heard and counts also when one of them closes the scoreboard again.
 
-Callee check list (4.6): the first four bytes, read as one little-endian u32, of the seven game functions
-0x624500, 0x627520, 0x658050, 0x10dda70, 0x796640, 0x1197380, 0x63c430 must be 0xe5894855 (the usual
-"push rbp; mov rbp, rsp" start), except 0x658050, whose first word is 0x0d8d4853. These are our own guard values
-(first bytes of the functions this group calls in the supported image), not a game table.
+"Pressed" means that all of this holds; pad and menu are those of the screen (`scr`):
 
-### 3.3 Game data
+- the pad object is there, bit 0x100000 of pad record +0x94 is set and bit 0x2 of pad record +0x9c is not;
+- the u64 at image 0x17b4a68 is 0;
+- no menu page is open;
+- the u8 at image 0x17c5b70 is 0, or this is not film playback;
+- the u8 at image 0x17d7ab4 is 0.
 
-| Image offset | Type | Meaning |
+With every press the fade speed of slot 0 becomes 2.0 (and stays so), and word 185 of `ext_eb()` goes up by one.
+
+In all other round states, and in game type 12, Select does nothing here.
+
+### 1.6 Is the player dead? (+0x00)
+
+Only while the round runs (round state 2) and the game type is not 12; otherwise the byte keeps its value.
+
+| Playback | The byte is 1 exactly when all of this holds |
+|---|---|
+| film | the exception below does not apply; the match is not rewinding; the HUD is shown; there is an answer to "which player is watched", its index is 0 to 9, and that player is dead |
+| no film | the exception below does not apply; the net player record of the screen's player is missing, or it says that the player is dead |
+
+Exception: in a co-op game, a screen's player with a record who is a hunter (team 1) and has picked an enemy (record
++0x600 is not 0) does not count as dead.
+
+### 1.7 Fading
+
+The visibility of each of the four slots moves by 4 * fade speed * frame length: up when the slot is open at the end of
+this call, down when it is closed. It never leaves the range 0.0 to 1.0, and it ends at exactly 0.0 or exactly 1.0 when
+the step would reach or pass that end. A slot at speed 1.0 thus needs a quarter of a second.
+
+The results may differ from the exact value by up to 0.000001. The inputs are ordinary numbers; the sign of a zero does
+not matter.
+
+### 1.8 What is kept
+
+At the end, +0x68 holds the round state of this call (also in game type 12).
+
+### 1.9 Diagnostic words (`ext_eb()`)
+
+| Word | At the end of a call that did something |
+|---|---|
+| 181 | one higher |
+| 185 | one higher when Select was pressed as in 1.5 |
+| 188 | with the setting "only the scoreboard": higher by the number of times the tables of 1.4 and the test setting say "opened" for slot 2 or 3 in this call (0, 1 or 2), whether the slot is open or not. Without the setting: unchanged |
+| 190 | the bit pattern of slot 0's visibility |
+
+### 1.10 Examples
+
+Unless a row says something else: screen 0, one player, game type 1, no co-op, no film, no free camera, no setting, the
+player's record is there and says "alive", Select not pressed, last round state = round state, results not ready, the
+process has no state id, all visibilities 0.0 and all speeds 1.0, frame length 0.03125 s (one step = 0.125).
+
+**Slots.** "Open before" and "open after" name the open slots. "Switch" lists the calls of the slot switch that change
+something, as slot, open, sound. For one slot they stand in the order in which they happen; between different slots the
+order does not matter. What is closed quietly is not in the list.
+
+| # | Case | Open before | Open after | Switch |
+|---|---|---|---|---|
+| A1 | state 2, Select pressed | none | 0 | (0, 1, 1) |
+| A2 | state 2, Select pressed | 0 | none | (0, 0, 1) |
+| A3 | state 2 | 0 | 0 | none |
+| A4 | state 2, last state 5 | 0 | none | (0, 0, 0) |
+| A5 | state 2, last state 5, Select pressed | none | 0 | (0, 1, 1) |
+| A6 | state 2, last state 5, Select pressed | 0 | 0 | (0, 0, 0), (0, 1, 1) |
+| A7 | state 3, results ready | 0 | 2 | (0, 0, 0), (2, 1, 0) |
+| A8 | state 3, results ready | 2 | 2 | none |
+| A9 | state 3, results not ready, leaving (mode word 3) | none | 0 | (0, 1, 0) |
+| A10 | state 3, results not ready, process state 0x9f514949 with mode word 4 | 0 | none | (0, 0, 0) |
+| A11 | state 3, results ready, leaving (mode word 8) | 0 | 2 | (2, 1, 0) |
+| A11b | state 3, results ready, leaving (mode word 8) | none | 2 | (0, 1, 0), (2, 1, 0) |
+| A12 | state 4, type 10 | 0, 2 | 3 | (0, 0, 0), (2, 0, 0), (3, 1, 0) |
+| A13 | state 4, type 10, leaving (mode word 8) | none | 0, 3 | (0, 1, 0), (3, 1, 0) |
+| A14 | state 4, type 1 | 2 | none | (2, 0, 0) |
+| A14b | state 4, type 1, leaving (mode word 3) | none | none | (0, 1, 0) |
+| A15 | state 5, step word 1 | 2 | 0 | (0, 1, 0), (2, 0, 0) |
+| A16 | state 5, step word 3 | 0 | 0 | none |
+| A17 | state 5, step word 3, type 10 | 3 | none | (3, 0, 0) |
+| A17b | state 5, step word 3, type 10 | none | none | (3, 1, 0), (3, 0, 0) |
+| A18 | state 5, step word 1, type 8 (co-op) | 0, 2 | none | (2, 0, 0) |
+| A19 | state 5, step word 1, rewinding | 0 | none | (0, 0, 0) |
+| A20 | state 0 | 0, 2 | none | (0, 0, 0), (2, 0, 0) |
+| A21 | state 2, type 12, Select pressed | none | none | none |
+| A22 | state 3, type 12, results ready | none | 2 | (2, 1, 0) |
+| A22b | state 3, type 12, results ready | 2 | 2 | (2, 1, 0) |
+| A23 | state 2, test setting on | 0 | 2 | (2, 1, 0) |
+| A23b | state 2, test setting on | 2 | 2 | (2, 0, 0), (2, 1, 0) |
+| A23c | state 3, results ready, test setting on | 2 | 2 | none |
+| A23d | state 2, type 12, test setting on | 2 | 2 | (2, 1, 0) |
+| A23e | state 5, step word 1, test setting on | 2 | 2 | (0, 1, 0), (2, 0, 0), (2, 1, 0) |
+| A24 | state 3, results ready, free camera | 2 | none | none |
+| A24b | state 3, results ready, free camera | none | none | (2, 1, 0) |
+| A24c | state 5, step word 1, free camera | none | none | (0, 1, 0) |
+| A24d | state 2, free camera, test setting on | none | none | (2, 1, 0) |
+| A25 | state 3, results ready, "only the scoreboard" | 0 | none | (0, 0, 0) |
+| A26 | state 2, "only the scoreboard", Select pressed | none | 0 | (0, 1, 1) |
+| A27 | state 4, type 10, "only the scoreboard" | 2 | none | (2, 0, 0) |
+| A28 | state 3, results ready, the answer about the free camera is 0x100 | 2 | 2 | none |
+| A29 | state 0, free camera | 0 | none | (0, 0, 0) |
+| A30 | state 2, free camera, Select pressed | none | none | (0, 1, 1) |
+| A31 | state 2, free camera, Select pressed | 0 | none | (0, 0, 1) |
+| A32 | state 5, step word 3, type 10, "only the scoreboard" | none | none | none |
+| A33 | state 3, results ready, "only the scoreboard", test setting on | none | none | none |
+| A34 | state 2, last state 5, free camera, Select pressed | 0 | none | (0, 0, 0), (0, 1, 1) |
+
+More about some rows:
+
+| # | Also |
+|---|---|
+| A1 | speed of slot 0 = 2.0, its visibility 0.25, word 185 one higher, word 190 = 0x3e800000 |
+| A2 | with visibility 1.0 before: 0.75 after |
+| A6 | speed of slot 0 = 2.0, word 185 one higher; with visibility 0.5 before: 0.75 after |
+| A7 | visibility of slot 2 = 0.125 |
+| A21 | the dead byte keeps its value, word 185 stays |
+| A22b, A23b | with visibility 0.5 of slot 2 before: 0.625 after |
+| A24b, A24c | the same again in every further call. In A24b, with visibility 1.0 of slot 2 before: 0.875 after |
+| A25, A27, A32 | word 188 one higher |
+| A33 | word 188 two higher |
+| A30, A31, A34 | speed of slot 0 = 2.0, word 185 one higher |
+
+**Select that does nothing.** State 2, slot 0 closed, Select pressed, and in addition one of these; slot 0 stays closed
+and word 185 stays:
+
+| # | In addition |
+|---|---|
+| B1 | bit 0x2 of the pad's +0x9c is set |
+| B2 | the u64 at image 0x17b4a68 is 1 |
+| B3 | u32 menu +0x08 = 1 and u32 menu +0x0c = 1 |
+| B4 | the u8 at image 0x17c5b70 is 1, film playback |
+| B5 | the u8 at image 0x17d7ab4 is 1 |
+| B6 | the pad object is null |
+
+With menu +0x08 = 1 and menu +0x0c = 0 (B7), and with image 0x17c5b70 = 1 without film playback (B8), slot 0 does open.
+
+**The dead byte.** State 2; the byte is 1 before when the result is 0, and 0 before when the result is 1.
+
+| # | Case | Byte after |
 |---|---|---|
-| 0x17cb060 | object | the net game manager, "NGM" below |
-| NGM + 0x370 + 8·k | pointer | the net player record of local screen k (may be null / invalid) |
-| NGM + 0x390 + 0x9c0·i | record | net player record i, i = 0..9. Record: s32 +0x39c and +0x3a0 (dead when +0x3a0 < +0x39c), s32 +0x21c, s32 +0x600 |
-| NGM + 0x6808 | s32 | round state "R": 2 = the round runs, 3 = round over (results), 4 and 5 = the states after it (5 = match end / leaving) |
-| NGM + 0x680c | s32 | the "mode" word of the ended match |
-| NGM + 0x6810 | s32 | sub-state used in round state 5 |
-| NGM + 0x6a24 | u8 | non-zero = film playback |
-| NGM + 0x6cb0 | u8 | non-zero: the overlay must not dim the background |
-| 0x17d5c61 | u8 | non-zero while multiplayer is active ("MP") |
-| 0x17d7b06 | u8 | (0x17d7a50 + 182) second local player present |
-| 0x17f2fc0 | s32 | second-player state; 3 = second local player present |
-| 0x17d7ab4 | u8 | (0x17d7a50 + 100) non-zero: the Select toggle is off |
-| 0x17d7aa4 | u8 | (0x17d7a50 + 84) non-zero: force the RESULTS slot on (debug setting) |
-| 0x17c5b70 | u8 | read together with the film byte for the Select toggle (4.2 step B6) |
-| 0x17b4a68 | u64 | must be 0 for the Select toggle |
-| 0x17b4a5f | u8 | (0x17b4a48 + 0x17) non-zero: no overlay is drawn at all |
-| 0x17b4a90 + 0x114 | s32 | game clock in ticks of 1/300 s |
-| 0x17b4a90 + 0x11c | f32 | frame time in seconds (also copied as a 32-bit pattern, 4.4 step 8) |
-| 0x1b3ee38 | handle | the net game process ("PROC" = `u3x_rp_h(address of image 0x1b3ee38)`, may be null) |
-| 0x16e2fa0 | pointer | the game's pad object. Pad record of pad n = that pointer + 0x7e0 + 0x1d8·n; in a record: u32 +0x94 = buttons pressed this frame (bit 0x100000 = Select), u32 +0x9c = flags (bit 0x2 = input blocked) |
-| 0x17bd080, 0x17bfa10 | object | the menu of screen 0 / of screen 1 |
-| 0x17c23a0 | u32 | "current user" word of the menu system (written, 4.4 step 4) |
-| 0x16e8110 | f32 (as u32) | strength of the screen fade quad (saved, set to 0x3f800000 = 1.0, restored) |
+| C1 | the player's record says "alive" | 0 |
+| C2 | the player's record says "dead" | 1 |
+| C3 | no record for the screen's player | 1 |
+| C4 | type 8 (co-op), dead, team 1, picked enemy 5 | 0 |
+| C5 | type 8 (co-op), dead, team 1, picked enemy 0 | 1 |
+| C6 | type 8 (co-op), dead, team 0, picked enemy 5 | 1 |
+| C7 | type 1, dead, team 1, picked enemy 5 | 1 |
+| C8 | film, watched player 4 is dead, HUD shown | 1 |
+| C9 | film, watched player 4 is dead, HUD not shown (answer 0) | 0 |
+| C10 | film, watched player 4 is dead, no answer about the HUD | 0 |
+| C11 | film, answer 10 for the watched player | 0 |
+| C12 | film, no answer about the watched player, the screen's own player is dead | 0 |
+| C13 | film, watched player 4 is dead, HUD shown, rewinding | 0 |
+| C14 | film, watched player 4 is alive, HUD shown | 0 |
 
-Menu object fields: u32 +0x08 non-zero = a menu page is up; u32 +0x0c = 1 while the menu is open; +0x10 = the part
-the draw context points to; u64 +0x390 + 8·i, i = 0..159: the registered pages, the list ends at the first null;
-f32 +0xdcc background dim amount; u8 +0xdd4 "dim requested this frame"; u8 +0xdf5 the menu's user index; u32
-+0x13fc (copied into the draw context); u32 +0x2694 (written, 4.4 step 4).
+**Fading.** One slot, one call.
 
-Menu page fields: u32 +0x10 page id; s32 +0xac number of children; u64 +0xb0 pointer to the array of child
-pointers; child: u8 +8 non-zero = it has the focus.
+| # | Slot at the end | Visibility before | Speed | Frame length | Visibility after |
+|---|---|---|---|---|---|
+| F1 | open | 0.5 | 1.0 | 0.03125 | 0.625 |
+| F2 | closed | 0.5 | 1.0 | 0.03125 | 0.375 |
+| F3 | open | 0.9 | 2.0 | 0.03125 | 1.0 exactly |
+| F4 | closed | 0.1 | 1.0 | 0.03125 | 0.0 exactly |
+| F5 | open | 0.0 | 1.0 | 0.016666667 | 0.0666667 |
+| F6 | open | 1.0 | 1.0 | 0.03125 | 1.0 exactly |
+| F7 | closed | 0.75 | 2.0 | 0.0 | 0.75 |
 
-Process state id of a process P ("STATE(P)"): follow P + 0x80 (pointer), then + 0 (pointer), then + 0x10 (pointer),
-and read the u32 at + 0x18 of the last one. When P or any of the three pointers fails `ptr_ok`, STATE is 0.
-State ids used: 0x1f574fac (the string id of "Rewind") and 0x9f514949 (the string id of "Leave").
+**The second screen.** `scr` = 1, state 2, Select pressed on pad 1:
 
-Event ids (queries to PROC, each the string id of the name given): 0x8a87d1da "get-watch-player-index",
-0xf498c2b5 "get-show-hud", 0xe68ae001 "get-free-cam".
+| # | Second player | Slot 0 of screen 1 | Word 181 | Last round state of screen 1 |
+|---|---|---|---|---|
+| S1 | none | stays closed | unchanged | unchanged |
+| S2 | the u8 at image 0x17d7b06 is 1 | open | one higher | 2 |
+| S3 | the s32 at image 0x17f2fc0 is 3 | open | one higher | 2 |
+| S4 | the s32 at image 0x17f2fc0 is 2 | stays closed | unchanged | unchanged |
 
-### 3.4 Float constants
+---
 
-0x00000000 = 0.0, 0x3f800000 = 1.0, 0xbf800000 = -1.0, 0x40000000 = 2.0, 0x40800000 = 4.0, 0x41a00000 = 20.0,
-0x43960000 = 300.0, 0x44a00000 = 1280.0, 0x44340000 = 720.0.
+## 2. `u3x_r19_draw`: the open board over the running game
 
-### 3.5 Table: the pad command list (inventory section C, `r19_pad_cmds`)
+### 2.1 Interface
 
-Meaning: the nine joypad commands that stay enabled while an overlay page is drawn, followed by one zero word (ten
-u32 in all; the game function 0x10dda70 copies ten words when the count is ten or more, and the count passed is
-0x24, so all ten words including the zero are read).
+`extern "C" U3X_FN void u3x_r19_draw(uintptr_t base, void *s, uint8_t *obj, int scr);`
 
-Where the PS4 game holds it: nowhere. The list comes from the PS3 function this code replaces; the PS4 image has
-no copy of it (six of the nine ids occur in PS4 code only as scattered single immediates, three do not occur at
-all). So the values are generated: each entry is the string id (`u3h_crc_sid`, G23 14.1) of a command name. In list
-order:
+`base`, `obj` and `scr` are those of chapter 1; `s` is not needed. The board object is only read.
 
-1. "medal-streak"
-2. "look"
-3. "look-press"
-4. "melee-attack"
-5. "melee-attack-hold"
-6. "melee-attack-release"
-7. "melee-attack-repeat"
-8. "buddy-up"
-9. Pad command 9, name unknown: 0xc1e54d53. A single id, given by value because its name is not known (the id is
-   not in the PS4 image either; section 8, question 1). It is the only word of the list given by value; the other
-   eight are generated from their names.
-10. zero (terminator).
+What it may call. Pages and their children are objects of the game: their first u64 points to a table of functions, and
+"table + 0x10" is the function whose address stands at offset 0x10 of that table.
 
-The names are kept as NUL-separated text in a U3X_RO array; the ten words are built in a 16-byte-aligned local or
-U3X_BSS array before the call (how often they are computed is not observable).
+| Function | Meaning |
+|---|---|
+| layout, image 0x624500: `void (uint8_t *page, void *context, uint8_t *out)` | puts the page's parts in their places. `out` = 0x320 bytes, 16-byte aligned, all zero before the call. Its first four f32 are the page's rectangle afterwards |
+| page frame, image 0x627520: `void (uint8_t *page, void *zero, void *context, void *look, void *rectangle)` | draws the page itself. `zero` = null, `look` = the address context + 0x08, `rectangle` = the four f32 from the layout, at a 16-byte aligned address |
+| layer, image 0x63c430: `void (void *zero, void *zero)` | both null. Draws the layer that parts the focused child from the rest, with the strength at image 0x16e8110 |
+| menu input, image 0x658050: `int32_t (uint8_t *menu, uint64_t zero, uint64_t zero)` | what the player does in the menu right now, as a number. Uses the user number of 2.4 |
+| pad commands, image 0x10dda70: `void (uint8_t *pad_record, uint32_t pad, uint32_t value, const uint32_t *ids, uint32_t count)` | for a few frames, `value` 2 blocks the commands of the list on this pad. Copies at most ten ids; a shorter list is filled up with zeros. The order of the ids has no meaning |
+| page, table + 0x10: `void (uint8_t *page, void *update)` | updates the page |
+| page, table + 0x30: `void (uint8_t *page, int32_t one)` | with 1: switches the page on |
+| child, table + 0x18: `void (uint8_t *child, void *zero, void *context)` | draws the child. `zero` = null |
+| `extern "C" uint32_t u3h_crc_sid(const char *name);` | query: the id of a name |
+| `ext_eb()` (CONVENTIONS.h) | the helper's diagnostic words |
 
-### 3.6 Diagnostics and switch (eb[] of CONVENTIONS.h)
+### 2.2 Game data
 
-eb[180] frames, eb[181] state machine runs, eb[182] pages drawn, eb[183] draws refused, eb[184] id of the last page
-drawn, eb[185] Select toggles, eb[186] screen-1 draws skipped, eb[187] dim requests, eb[188] slot switches held
-back, eb[189] callee check failures, eb[190] bit pattern of slot 0's alpha, eb[191] slot-3 pages set. All counters
-are incremented by 1 (32-bit wrap).
-
-Switch: eb[0] bit 0x80 set (U3MP_RESULTS_SLOT0=1) = only slot 0 may be switched on (4.1 SWITCH).
-
-## 4. Behaviour
-
-### 4.1 Shared small operations
-
-**SWITCH(slot, on, sound).** When slot is not 0, on is true and eb[0] has bit 0x80 set: eb[188] += 1 and nothing
-else. Otherwise game call 0x796640(obj, slot, on ? 1 : 0, sound ? 1 : 0). eb[0] is read at every SWITCH.
-
-**ALLOFF.** Four byte stores of 0 to the on flags, in this order: slot 3 (obj + 0x50), slot 0 (obj + 0x08), slot 1
-(obj + 0x20), slot 2 (obj + 0x38). No game call (the flags are cleared directly; the alphas then fade out).
-
-**CLEAR3.** Three byte stores of 0 to the on flags, in this order: slot 0, slot 1, slot 3.
-
-**QUERY(id).** A result box of three u64 is set to zero; four argument boxes of three u64 each are zero (G04
-describes the same call with 32-byte boxes; zero boxes of 32 bytes are equally good, the game only reads them).
-PROC is resolved anew for every query. Game call 0x1197380(result box, null, id, PROC (also when null), box 1,
-box 2, box 3, box 4), boxes 3 and 4 being the two stack arguments. Afterwards: the query "has an answer" when the
-third u64 of the result box is non-zero; its value is the first u64.
-
-**DEAD(record)** = `u3x_rp_dead(record)` non-zero.
-
-### 4.2 `u3x_r19_tick(base, s, obj, scr)`: the slot state machine
-
-The machine has no state of its own besides obj + 0x68 and the slots; it follows the manager's round state R. It
-never writes R.
-
-**Entry.** MP = (u8 at 0x17d5c61) non-zero. SPLIT = MP and (u8 at 0x17d7b06 non-zero or s32 at 0x17f2fc0 equal to
-3). When SPLIT is false and scr is not 0: return at once (nothing counted, nothing written). Otherwise eb[181] += 1,
-then R = s32 at NGM + 0x6808, read once here and used for the whole run (also for the final store), then
-`u3h_pm_type(base, s)` is called (call T1, always).
-
-**State table.** "Rewinding" = STATE(PROC) equals 0x1f574fac. Columns: the row is chosen top to bottom; "phase 1"
-is what is done first, in order; then every row continues with the phase 2 of its R (second table), then with the
-common tail (4.2.2).
-
-| Row | Condition | Phase 1: calls and stores, in order |
+| Place | Type | Meaning |
 |---|---|---|
-| S12 | T1 returned 12 (whatever R is) | ALLOFF |
-| S2 | R = 2 | steps B1 to B6 of 4.2.1 (dead flag, slots 3 and 0 off after a state 5, Select toggle) |
-| S5 | R = 5 and not Rewinding (PROC resolved and STATE read once for this test) | when the s32 at NGM + 0x6810 is not 3 and `u3h_pm_coop(base, s)` is 0 (asked only when the s32 is not 3): SWITCH(0, on, no sound). Otherwise: `u3h_pm_type(base, s)` again; when it is 10: SWITCH(3, on, no sound); else nothing |
-| SX | any other case (R not 2 and not 5, or R = 5 while Rewinding) | PROC resolved (again); md = s32 at NGM + 0x680c; SWITCH(0, on = (PROC is not null and STATE(PROC) = 0x9f514949 and md is 3 or 8), no sound). The call is always made, with on or off |
+| image 0x16e2fa0 | pointer | the pad object. The record of pad n is at that address + 0x7e0 + 0x1d8 * n |
+| image 0x16e8110 | f32 | strength of the layer |
+| image 0x17b4a5f | u8 | non-zero = no board is drawn at all |
+| image 0x17b4ba4 | s32 | the game clock, 300 ticks per second |
+| image 0x17b4bac | u32 | length of this frame (an f32; it is only handed on) |
+| image 0x17bd080 | object | the menu of screen 0, called "the menu" below |
+| image 0x17c23a0 | u32 | the user number the menu code works with |
+| image 0x17d1d10 | u8 | non-zero = a board does not darken the background |
 
-Phase 2, by the row and R:
-
-| Came from | R | Phase 2: calls and stores, in order |
+| Offset in the menu | Type | Meaning |
 |---|---|---|
-| S2 with a Select toggle this frame | 2 | SWITCH(2, off, no sound); SWITCH(3, off, no sound) |
-| S2 without toggle | 2 | SWITCH(2, off, no sound); SWITCH(3, off, no sound) |
-| S5 | 5 | SWITCH(2, off, no sound); then `u3h_pm_coop(base, s)`: 0 -> SWITCH(3, off, no sound); non-zero -> END-BOARD |
-| S12 or SX | 3, u8 at obj + 0x6c non-zero | CLEAR3; SWITCH(2, on, no sound); SWITCH(3, off, no sound) |
-| S12 or SX | 3, u8 at obj + 0x6c zero | SWITCH(2, off, no sound); SWITCH(3, off, no sound) |
-| S12 or SX | 4 | SWITCH(2, off, no sound); END-BOARD |
-| S12 or SX | 5 (S12, or SX while Rewinding) | SWITCH(2, off, no sound); then `u3h_pm_coop(base, s)`: 0 -> SWITCH(3, off, no sound); non-zero -> END-BOARD |
-| S12 or SX | anything else (0, 1, 2 only via S12, 6, ...) | SWITCH(2, off, no sound); SWITCH(3, off, no sound) |
+| +0x08 | u32 | non-zero = a menu page is up |
+| +0x390 | 160 pointers | the known pages. The list ends at the first null or after 160 |
+| +0xdcc | f32 | how dark the background gets, 0.0 to 1.0 |
+| +0xdd4 | u8 | 1 = somebody has already asked for a dark background in this frame |
+| +0xdf5 | u8 | the menu's user, 0 or 1 |
+| +0x13fc | u32 | is handed on in the context |
+| +0x2694 | u32 | the user number again |
 
-END-BOARD: `u3h_pm_type(base, s)`; when it is 10: SWITCH(3, on, no sound); otherwise ALLOFF.
-
-Notes that follow from the tables and must hold: in row S5 with game type 10 and no co-op, slot 3 is switched on in
-phase 1 and off again in phase 2 of the same frame; with co-op and type 10 SWITCH(3, on) is called twice. In row
-S12 with R = 2 none of the steps B1 to B6 run (no dead flag update, no Select toggle). The "leave" SWITCH(0, ...) of
-row SX is not made in row S12.
-
-#### 4.2.1 Row S2: the running round (steps in order)
-
-B1. trk = the pointer at NGM + 0x370 + 8·scr; when it fails `ptr_ok` it counts as null.
-
-B2. Dead flag (u8 at obj + 0), film playback (u8 at NGM + 0x6a24 non-zero):
-   1. store 0;
-   2. QUERY(0x8a87d1da). When it has an answer: i = the low 32 bits of the value (unsigned); when MP and i <= 9 and
-      DEAD(NGM + 0x390 + 0x9c0·i): store 1;
-   3. QUERY(0xf498c2b5). When it has no answer or the low 8 bits of the value are 0: store 0;
-   4. PROC resolved again; when STATE(PROC) = 0x1f574fac: store 0.
-   All of 1 to 4 are done every time (both queries are always sent, in this order).
-
-B3. Dead flag, no film playback: store 1 when trk is null or DEAD(trk), else store 0. (One store.)
-
-B4. When trk is not null and MP and `u3h_pm_coop(base, s)` is non-zero (asked only when the first two hold) and the
-    s32 at trk + 0x21c is 1 and the s32 at trk + 0x600 is not 0: store 0 to the dead flag.
-
-B5. When the s32 at obj + 0x68 (previous state) is 5: SWITCH(3, off, no sound), then SWITCH(0, off, no sound).
-
-B6. Select toggle. Only when the u8 at 0x17d7ab4 is 0 and (the film byte NGM + 0x6a24 is 0 or the u8 at 0x17c5b70
-    is 0): menu = the menu of screen scr (0x17bfa10 when scr is not 0, else 0x17bd080); P = the pointer at
-    0x16e2fa0; pad = P + 0x7e0 + 0x1d8·scr when P passes `ptr_ok`, else none. The toggle happens when all hold:
-    there is a pad; not (menu u32 +0x08 non-zero and menu u32 +0x0c equal to 1); pad u32 +0x9c has bit 0x2 clear;
-    pad u32 +0x94 has bit 0x100000 set; the u64 at 0x17b4a68 is 0. Then, in order: store the u32 0x40000000 (2.0)
-    at obj + 0x10 (slot 0's speed); SWITCH(0, on = (the u8 at obj + 0x08 is 0, read now), sound); eb[185] += 1.
-
-Phase 2 is the same with and without a toggle (see the table); the old code reached it by two paths.
-
-#### 4.2.2 Common tail (every run that passed the entry test), in order
-
-1. When the u8 at 0x17d7aa4 is non-zero: CLEAR3, then SWITCH(2, on, no sound).
-2. QUERY(0xe68ae001). When it has an answer and the low 8 bits of the value are non-zero: ALLOFF.
-3. Alpha step for the four slots, slot 0 first (4.2.3).
-4. Store R (the value read at entry) as s32 at obj + 0x68.
-5. eb[190] = the u32 at obj + 0x0c (slot 0's alpha pattern after step 3).
-
-#### 4.2.3 Alpha step (float)
-
-dt = the f32 at 0x17b4a90 + 0x11c, read once. For each slot n = 0, 1, 2, 3 in this order, with its on flag, alpha
-and speed read at that moment:
-
-- step = dt × 4.0; d = step × speed; when the on flag is 0, d is negated (sign bit flipped, also for a NaN);
-- v = alpha + d;
-- when v >= 0 is false (v negative or NaN): v = +0.0;
-- then, when v − 1.0 >= 0 (v at least 1, or +infinity): v = 1.0;
-- store v as the slot's alpha.
-
-A v of −0.0 passes both tests and is stored as −0.0 (pattern 0x80000000).
-
-Rounding. New code (PIPELINE.md float rule): every operation single precision on 32-bit patterns, in exactly this
-grouping: `f_mul(dt, 4.0)`, `f_mul(that, speed)`, sign flip, `f_add(alpha, d)`, the two comparisons on the rounded
-sum (the second one as `f_sub(v, 1.0)` compared with 0, or directly v >= 1.0: the same for every input), one store.
-Old build: this whole loop ran on the x87 unit, no single-precision instruction anywhere in the group. dt × 4.0 was
-computed once and stayed in a register at extended precision for all four slots; the product with the speed, the
-negation, the sum with the alpha and both clamp comparisons were made on unrounded extended values; the only
-rounding to 32 bits was the final store of each alpha. (The last store, slot 0's value kept in a register, also fed
-eb[190]: same value as the memory.) Checked in the helper's generated assembly (v7.212): the four slot updates are
-x87 operations with the 32-bit operands (speed, alpha) taken directly from memory, dt × 4.0 is held in a register
-for all four slots, the negation is a sign change selected by the on flag, the two clamp tests compare unrounded
-values, and each alpha is rounded only at its store. How wide "extended" really was depends on the x87 precision
-control of the game's main thread (the PS4 system's default is a 53-bit mantissa); not measured.
-
-#### 4.2.4 The machine as states and transitions
-
-The state is the round state R the manager holds this frame (the machine never changes it); the machine's own
-memory is obj + 0x68 = the R of its previous run, used for one edge only (5 -> 2). Every frame the machine does the
-work of the state it finds (level-triggered), so the calls below are made on every frame in that state, except
-where the previous state is named. Game type 12 overrides every state (last row). In every row the common tail
-(4.2.2) follows and ends with obj + 0x68 = R.
-
-| State (R) | Left when | Calls and stores, in order (game type not 12) |
+| Offset in a page | Type | Meaning |
 |---|---|---|
-| 2 (round runs) | the manager's R changes | B1-B4 (dead flag); only when obj + 0x68 = 5 (first frame after state 5): SWITCH(3, off), SWITCH(0, off); B6 (Select toggle: may store speed 2.0 and SWITCH(0, toggled, sound)); SWITCH(2, off); SWITCH(3, off) |
-| 3 (round over), obj + 0x6c = 0 | R changes, or the game sets obj + 0x6c | SWITCH(0, LEAVE); SWITCH(2, off); SWITCH(3, off) |
-| 3, obj + 0x6c != 0 (results ready) | R changes, or obj + 0x6c is cleared | SWITCH(0, LEAVE); CLEAR3; SWITCH(2, on); SWITCH(3, off) |
-| 4 | R changes | SWITCH(0, LEAVE); SWITCH(2, off); END-BOARD |
-| 5, process not in "Rewind" | R changes, or the process enters "Rewind" | sub-state != 3 and not co-op: SWITCH(0, on); otherwise type 10: SWITCH(3, on); then SWITCH(2, off); co-op: END-BOARD, else SWITCH(3, off) |
-| 5, process in "Rewind" | R changes, or "Rewind" ends | SWITCH(0, LEAVE); SWITCH(2, off); co-op: END-BOARD, else SWITCH(3, off) |
-| any other (0, 1, 6, ...) | R changes | SWITCH(0, LEAVE); SWITCH(2, off); SWITCH(3, off) |
-| any R, game type 12 | the game type changes | ALLOFF; then the R-dependent part of the rows above without SWITCH(0, LEAVE), with "5" taken as the Rewind row (for R = 2: SWITCH(2, off), SWITCH(3, off), nothing of B1-B6) |
+| +0x10 | u32 | the page's id |
+| +0xac | s32 | number of children |
+| +0xb0 | pointer | array of pointers to the children |
 
-LEAVE = on when PROC is not null, STATE(PROC) = 0x9f514949 ("Leave") and the s32 at NGM + 0x680c is 3 or 8; else
-off. The exact call order, the queries and every `u3h_pm_type` / `u3h_pm_coop` call (observable by the stubs) are
-as in the two tables of 4.2; this table is a view of the same rules and adds none.
+A child has the focus when the u8 at its offset +0x08 is not 0.
 
-### 4.3 `u3x_r19_draw(base, s, obj, scr)`: which slot is drawn
+### 2.3 Which slot is drawn, and how it moves
 
-1. When the u8 at 0x17b4a5f is non-zero: return.
-2. Look at the slots from 3 down to 0 and take the first whose alpha a is not equal to 0.0 as a float comparison
-   (+0.0 and −0.0 are skipped; a NaN alpha is "not equal" and is taken). No such slot: return.
-3. When scr is not 0: eb[186] += 1, return (PS4 draws only screen 0's menus).
-4. Easing. Slot on flag non-zero: e = 1 − (1 − a)², k = (−1.0) × 20.0. Flag zero: e = a², k = 1.0 × 20.0.
-   Vertical offset y = (1 − e) × k. Alpha passed = a × 1.0. Horizontal offset = +0.0.
-5. PAGE DRAW (4.4) with menu = the menu of screen 0 (0x17bd080), page id = the slot's u32 at +16, the alpha
-   pattern, the pattern of 0.0, the pattern of y.
-6. When the slot's dim byte (+12) is 0: return. When the u8 at NGM + 0x6cb0 is non-zero: return. When the menu's u8
-   at +0xdd4 is 0: store e as f32 at menu + 0xdcc, store 1 at menu + 0xdd4, eb[187] += 1.
-7. Return. Only this one slot is handled per call; step 6 happens also when the page draw was refused.
+The slot with the highest number whose visibility is not 0.0 is drawn, open or not; the others are not.
 
-Rounding. New code, single precision in this grouping: on: `t = f_sub(1.0, a)`, `e = f_sub(1.0, f_mul(t, t))`,
-`k = f_mul(0xbf800000, 0x41a00000)`; off: `e = f_mul(a, a)`, `k = f_mul(0x3f800000, 0x41a00000)`; then
-`y = f_mul(f_sub(1.0, e), k)`, alpha = `f_mul(a, 0x3f800000)`. Old build: all x87. a was loaded from the slot; e
-was kept at extended precision and used unrounded in (1 − e) × k, and only the product was rounded to 32 bits (the
-y argument); the same e was rounded to 32 bits separately for the store at menu + 0xdcc; a × 1.0 was rounded on its
-store. So the old y can differ from the new one in the last place; that is the accepted deviation of the float
-rule. (Confirmed in the helper's generated assembly, v7.212: e is copied to memory rounded for the later dim store
-while the register copy goes on unrounded into 1 − e.)
+| Situation | What happens |
+|---|---|
+| no slot is visible | nothing |
+| the u8 at image 0x17b4a5f is not 0 | nothing |
+| screen 1, some slot is visible, that u8 is 0 | only word 186 of `ext_eb()` goes up by one: this program draws the boards of screen 0 only |
+| screen 0, some slot is visible, that u8 is 0 | 2.4 for the page of the slot, and 2.6 |
 
-### 4.4 PAGE DRAW (private; menu, page id, alpha pattern, x pattern, y pattern)
+With the visibility v of that slot:
 
-1. When the menu's u32 at +0x08 is non-zero (a menu page is up): eb[183] += 1, return.
-2. Find the page: for i = 0 .. 159 read the u64 at menu + 0x390 + 8·i; a null ends the search without a page; an
-   entry that passes `ptr_ok` and whose u32 at +0x10 equals the page id is the page (first match); other entries
-   are skipped.
-3. No page, or the page has no valid entry 0x10 or no valid entry 0x30 (3.2): eb[183] += 1, return.
-4. g = the menu's u8 at +0xdf5 (as u32). Store g as u32 at image 0x17c23a0, then as u32 at menu + 0x2694.
-5. Build the draw context: 0x50 bytes, 16-byte aligned, all zero, then:
-   - +0x00 u64: the address menu + 0x10;
-   - +0x08: ten f32, the transform. It is the element-wise combination of two transforms. First: {1, 1, 1, 1,
-     alpha, 0, 0, 1, 0, 0}. Second: {1, 1, 1, 1, 1, 0, 0, 1, x, y}. Combination rule: elements 0, 1, 2, 3, 4 and 7
-     are multiplied, elements 5, 6, 8 and 9 are added. Result written: elements 0..3 = 1.0 × 1.0, element 4 = 1.0 × alpha,
-     elements 5 and 6 = 0.0 + 0.0, element 7 = 1.0 × 1.0, element 8 = x + 0.0, element 9 = y + 0.0. The additions
-     matter: a y of −0.0 becomes +0.0. Each element is one single-precision operation (`f_mul` / `f_add`); the old
-     build did each as one x87 operation rounded at its store;
-   - +0x30: four u32: 0, 0, 0x44a00000, 0x44340000 (the screen rectangle 0, 0, 1280, 720);
-   - +0x40 f32: (the s32 at 0x17b4a90 + 0x114) / 300.0. New code: `f_div(f_from_int(clock), 0x43960000)`. Old
-     build: x87, the integer loaded exactly, divided by 300.0 at extended precision, one rounding at the store (for
-     clock values above 2^24 the new code's extra rounding of the integer can change the last place: accepted);
-   - +0x44 u8: 0 (the old code first wrote "menu is open" here and cleared it again before any call);
-   - +0x48 u32: the menu's u32 at +0x13fc.
-6. st = game call 0x658050(menu, 0, 0) as s32; then st becomes 5 when it is 8, stays when it is 1 or 2, and
-   becomes 0 for every other value.
-7. Pad commands: n = 2 when g is 0, else 3. P = the pointer at 0x16e2fa0. When P passes `ptr_ok`: game call
-   0x10dda70(P + 0x7e0 + 0x1d8·n, n, 2, the command list of 3.5, 0x24). Otherwise no call.
-8. Virtual call: the page's entry 0x30 (read again now, called without a further check) with (page, 1).
-   Update record, 16 bytes: u64 the menu; s32 st; u32 the bit pattern of the frame time (u32 at 0x17b4a90 +
-   0x11c). Virtual call: the page's entry 0x10 (read again now) with (page, address of the record).
-9. Zero all 0x320 bytes of the layout output buffer. Game call 0x624500(page, context, output buffer).
-10. Copy the first 16 bytes of the output buffer into a 16-byte-aligned local. Game call 0x627520(page, null,
-    context, context + 8, that local).
-11. CHILDREN (below).
-12. eb[182] += 1; eb[184] = the page id. (Also when CHILDREN refused.)
-
-**CHILDREN (page, context).** n = the s32 at page + 0xac, taken as 0 when negative; A = the pointer at page + 0xb0.
-When n > 64, or n > 0 and A fails `ptr_ok`: eb[183] += 1 and nothing else. Otherwise:
-1. focus = the first child A[i] (i ascending) that passes `ptr_ok` and whose u8 at +8 is non-zero; none: null.
-2. For i = 0 .. n−1 in order: the child A[i], unless it is the same pointer as focus (a null entry while there is
-   no focus is skipped by the same rule), is drawn when it has a valid entry 0x18: call entry(child, null, context).
-3. saved = the u32 at image 0x16e8110; store 0x3f800000 there; game call 0x63c430(null, null); when there is a
-   focus and it has a valid entry 0x18: call entry(focus, null, context); store saved back at 0x16e8110.
-   Step 3 runs also when n is 0.
-
-### 4.5 `u3x_r19_frame(base, s)`
-
-1. eb[180] += 1. `u3h_ol01_tick(base)`. `u3h_rc_auto_tick(base)`. (Every frame, whatever follows.)
-2. When `u3x_r19_callees(base)` returns 0: return 0.
-3. When the u8 at 0x17d5c61 is 0: return 0.
-4. For screen k = 1, then k = 0: obj = image 0x17dd670 + 0x74·k.
-   - When the private "slot 3 page set" flag of screen k is 0: set it to 1; then, when the u32 at obj + 0x60 is 0:
-     store 0xf650325d there and eb[191] += 1.
-   - `u3x_r19_tick(base, s, obj, k)`, then `u3x_r19_draw(base, s, obj, k)`.
-5. Return 0 (always).
-
-### 4.6 `u3x_r19_callees(base)`
-
-When the private result is not 0: return 1 when it is 1, else 0 (no reads). Otherwise set it to 1, then compare all
-seven functions of the list in 3.2 (no early stop): for each whose first u32 differs from the expected word, set
-the result to 2 and eb[189] += 1. Return 1 when the result is 1, else 0.
-
-## 5. State machine summary per slot (derived from 4.2, for orientation)
-
-| Slot | Switched on when | Switched off when |
+| The slot is | Strength g | Vertical shift of the page |
 |---|---|---|
-| 0 (scoreboard) | R = 2: Select pressed while it is off (with sound, speed set to 2.0). R = 5, not Rewinding, sub-state not 3, not co-op. Any SX row: the process is in state "Leave" and md is 3 or 8 | R = 2: Select pressed while it is on; first frame of R = 2 after a state 5. Any SX row otherwise. Directly (flag store): ALLOFF, CLEAR3 |
-| 1 | never | ALLOFF, CLEAR3 (flag stores) |
-| 2 (RESULTS) | R = 3 with obj + 0x6c set (rows S12, SX); the debug byte 0x17d7aa4 | every other frame (SWITCH(2, off) in every phase 2); ALLOFF |
-| 3 (type-10 scoreboard) | game type 10 in R = 4, in R = 5 with co-op, and in row S5 phase 1 when sub-state is 3 or co-op | SWITCH(3, off) in every other phase 2; first frame of R = 2 after a state 5; ALLOFF, CLEAR3 |
+| open | 1 - (1 - v)² | -20 * (1 - g) |
+| closed | v² | +20 * (1 - g) |
 
-With the switch eb[0] bit 0x80 the "on" calls for slots 2 and 3 are not made (counted in eb[188]); the "off" calls
-and the flag stores are unchanged.
+So an opening page comes quickly and settles gently, and a closing page moves off to the other side. The page is drawn
+with the opacity v (not g). Tolerance: 0.000001 for g and v, 0.0001 for the shift.
 
-## 6. Test scenarios
+### 2.4 Drawing the page
 
-Everything can be tested on a fake image with call-recording stubs (no live game needed): stubs for the seven game
-functions and the three virtual entries, for `u3h_pm_type`, `u3h_pm_coop`, `u3h_ol01_tick`, `u3h_rc_auto_tick`; the
-0x796640 stub should set the slot's on byte to the requested value (the alpha step reads it afterwards); the
-0x1197380 stub fills the result box per event id. Compare memory (object, menu, eb[], 0x17c23a0, 0x16e8110), return
-values and the order and arguments of all calls, including the contents of the draw context, the update record, the
-ten command words and the 16 rectangle bytes at call time.
+The page is the first known page of the menu with the slot's page id. Unusable pointers in the list are passed over. The
+drawing is refused in these cases; then no game function is called, word 183 goes up by one, and of what this chapter
+writes only 2.6 is left:
 
-Part A:
-1. Entry: MP 0 with scr 1 (returns, eb[181] unchanged); MP 0 with scr 0 (runs); MP 1 with each of the two
-   split-screen conditions and scr 1.
-2. Type 12 with R = 0, 2, 3 (obj + 0x6c 0 and 1), 4, 5 (co-op 0 / 1).
-3. R = 2: film off: trk null / invalid pointer / alive / dead; co-op exception with +0x21c = 1 and +0x600 non-zero,
-   and each condition failing; film on: every combination of query 1 (no answer, index 3 alive, index 3 dead, index
-   10, MP 0), query 2 (no answer, 0, 1), Rewinding or not; previous state 5; Select toggle with each of its eight
-   conditions failing in turn, with slot 0 on and off, on screen 1 (other menu, other pad record); switch bit 0x80.
-4. R = 5: Rewinding (goes to SX); sub-state 3 / not 3 × co-op × type 10 / other.
-5. R = 0, 1, 3, 4, 6: PROC null, state "Leave" with md 3, 8, 2, other state; obj + 0x6c 0 / 1 for R = 3; type 10 for
-   R = 4.
-6. Tail: debug byte; free-cam query answer 0 / 1 / none.
-7. Alpha step: random alphas, speeds and frame times; values that cross 0 and 1; exact 0 and 1; −0.0 result; NaN
-   alpha, NaN speed, infinities; on and off.
-8. Frame: callee check failing on each of the seven functions (and on several: eb[189] counts each); MP 0; first
-   and second frame (slot-3 page set once; not when already non-zero); order screen 1 then 0.
-9. `u3x_rp_hud_fade`: random arguments (section 7).
+- the menu has no such page;
+- the page's function table is missing, or one of the two functions of the page is missing (table + 0x10, table + 0x30);
+- a menu page is up (menu +0x08).
 
-Part B:
-1. Draw: byte 0x17b4a5f set; all alphas 0 (and −0.0); each slot as the highest visible; scr 1; on / off flag;
-   random alphas (bit-for-bit y, e); dim byte 0 / 1; NGM + 0x6cb0; menu + 0xdd4 already 1.
-2. Page draw: a menu page up; page absent; list ending in a null before the page; an invalid non-null entry before
-   the page; page with invalid entry 0x10 / 0x30; g = 0 and 3; st = 0, 1, 2, 8, 9, −1; pad pointer null / invalid;
-   y of −0.0.
-3. Children: n negative, 0, 1, 64, 65; invalid array; no focus; focus first / last; children without a valid
-   entry; null child pointers.
+Otherwise each of these happens once:
 
-## 7. `u3x_rp_hud_fade` (film block leftover, described here because no film spec has it)
+| Call | Values |
+|---|---|
+| layout | the page, the context of 2.5, a zeroed output block |
+| menu input | the menu, 0, 0 |
+| pad commands, only when the pad object is there | pad 2 when the menu's user is 0, else pad 3; the record of that pad; value 2; the nine ids below; count 9 |
+| page frame | the page, null, the context, context + 0x08, the rectangle from the layout |
+| page, table + 0x10 | the page, the update block below |
+| page, table + 0x30 | the page, 1 |
+| the children and the layer | see 2.4.1 |
 
-`void u3x_rp_hud_fade(uintptr_t base, uint32_t a, uint32_t b, uint32_t c, uint32_t i, uint8_t by)`
+What has to come first, and why:
 
-Game fact: the HUD of screen 0 is at image 0x1805fa0; the u64 at HUD + 0x220 (image 0x18061c0) points to its fade
-object. Fade object fields: u32 +0x04, u8 +0x08, u32 +0x0c, u32 +0x10, u32 +0x14 (a, b and c are float bit
-patterns; the film cameras pass e.g. a = strength, b = 0, c = 1.0, i = 1, by = 0, see `film_cameras.md`).
+- The menu's user (menu +0xdf5) stands in image 0x17c23a0 and in menu +0x2694 before the first call: the game functions
+  look there.
+- The page is switched on, then updated, then laid out, then its frame is drawn, then its children: each of these works
+  with what the one before has made.
+- The menu input is asked before the update, which gets the answer.
+- The pad commands are set before the page is switched on: the page finds these commands blocked from the first frame on.
 
-Behaviour: read the pointer once (it is not checked: a null pointer faults, as before); then five stores in this
-order: c at +0x14, i at +0x04, by at +0x08 (one byte), a at +0x0c, b at +0x10. No call, no result, no float
-arithmetic. The C wrapper `rp_hud_fade` stays as it is.
+The update block, 16 bytes:
 
-Test: fake image with a fade object; compare the five fields and that nothing else in the object changes.
+| Offset | Type | Value |
+|---|---|---|
+| +0x00 | u64 | address of the menu |
+| +0x08 | s32 | from the menu input: 1 gives 1, 2 gives 2, 8 gives 5, everything else gives 0 |
+| +0x0c | u32 | the frame length, bit for bit |
 
-## 8. Bugs, dead code and oddities to keep; open questions
+The nine ids, in any order: 0xc1e54d53 (its name is not known) and those of the names "buddy-up", "look", "look-press",
+"medal-streak", "melee-attack", "melee-attack-hold", "melee-attack-release" and "melee-attack-repeat". The eight are
+worked out with `u3h_crc_sid`, not written down as numbers. So looking around and hitting do not work while a board is
+drawn. A tenth id 0 (count 10) is the same for the game and allowed.
 
-To keep (the new code must do the same):
-1. Row S5 can switch slot 3 on in phase 1 and off in phase 2 of the same frame (type 10, sub-state 3, no co-op),
-   and calls SWITCH(3, on) twice with co-op.
-2. The count passed to 0x10dda70 is 0x24 (a byte size), not 9 or 10; the game copies ten words.
-3. The context byte +0x44 ends as 0.
-4. The page counts as drawn (eb[182], eb[184]) even when CHILDREN refused (eb[183] counted too).
-5. The background dim (4.3 step 6) is requested even when the page draw was refused.
-6. The "slot 3 page set" flags and the callee check result are never reset (not at a new match, not at shutdown).
-7. PROC is resolved again for every query and every state test; the virtual entries 0x30 and 0x10 are read again
-   at call time.
-8. In film playback the dead flag is written up to four times in one run (the HUD runs on the same thread, so only
-   the last value is seen).
-9. ALLOFF and CLEAR3 write the flags directly and in the orders given; they do not go through the game's switch
-   function (no page work, no sound).
-10. The Select toggle works on screen 1's pad and menu, but screen 1's overlay is never drawn (eb[186]).
+After a page was drawn, word 182 is one higher and word 184 is the page's id, also when the children were left out.
 
-Open questions:
-1. Pad command 9 of the list in 3.5: its name is unknown, so its id cannot be generated by the rule, and the PS4
-   image does not hold the id. Eight of nine names were found by matching string ids. Until the name is found the
-   integrator has to decide how the ninth word is supplied (the value is in the old list, `r19_pad_cmds` entry 9 of
-   inventory section C; it is deliberately not written here).
-2. The command names of 3.5 and the event / state names of 3.3 were found by matching their string ids against
-   candidate names; a different name with the same id would give the same word, so this does not affect behaviour.
-3. The argument boxes of 0x1197380 are 24 bytes in this group's old code and 32 bytes in G04's description; the
-   game's read size was not checked.
-4. What 0x17c5b70, 0x17b4a68 and menu + 0x13fc mean is not known (they are only read / copied).
+#### 2.4.1 The children
 
-## 9. Completion check (second describer, 2026-11-14)
+| Children | What is drawn |
+|---|---|
+| more than 64, or at least one but no usable array | no child and no layer; word 183 goes up by one |
+| 0 or less | only the layer |
+| 1 to 64 | all of them, and the layer once |
 
-The whole spec was checked statement by statement against the old code (v7.212 `u3x_fixes.cpp`, the block "fourth
-split, part 12" and `u3x_rp_hud_fade`) and its callers (`r19_frame`, hook kind 77; `rp_hud_fade`, film cameras):
-every call, argument, store order, counter, condition and float grouping above agrees. Added: the split into parts
-A / B (2.1), the state / transition view (4.2.4), the assembly checks of the float rounding (4.2.3, 4.3).
+- The first child in the list that has the focus is drawn last, over the layer. All others, also further ones with the
+  focus, are drawn before the layer, in the order of the list (a later child lies over an earlier one).
+- Without a child with the focus, the layer comes after all children.
+- A child with an unusable pointer or without its function (table + 0x18) is not drawn; the rest is not affected.
+- The strength at image 0x16e8110 is 1.0 while the layer and the focused child are drawn. While the others are drawn, and
+  after the call, it has the value from before.
 
-- The eight command names of 3.5 and the names "Rewind", "Leave", "get-watch-player-index", "get-show-hud",
-  "get-free-cam" were recomputed with the string id rule of G23 14.1 and give exactly the old words.
-- Command 9 (open question 1) is still unknown: about 250 further candidate names (buttons, pause / start / select,
-  scoreboard, camera, weapon, chat and the press / hold / release / repeat forms of the known names) do not give the
-  old word. The PS4 image holds no copy of the list: the word of command 9 does not occur in it at all, and the
-  first command's word occurs only twice, never followed by the second. So the integrator must decide: either the
-  ninth word is supplied as an identified constant with the open question attached, or the owner finds the name.
-- The inventory lists five game functions for G60; the old code calls seven (also 0x796640 and 0x1197380, both
-  reached only through SWITCH and QUERY). The spec covers all seven.
-- No strays: every private helper of the block is part of this spec (2.1 list); `u3x_rp_h` and `u3x_rp_dead` are
-  film helpers (`film_helpers.md`), `u3h_crc_sid` is the C export at the C part's string id function.
-- `u3x_rp_hud_fade` is described by no film spec (`film_helpers.md` item 9 and `film_cameras.md` item 8 say so), so
-  section 7 stays here.
+### 2.5 The context
 
-## Clarifications
+One block of 0x50 bytes, 16-byte aligned. The layout, the page frame and all children get the same block; it is not
+filled again in between.
 
-Added by the tester (2026-11-14). Facts only, confirmed by the old-versus-new test (`reimpl2\G60\test_g60.cpp`,
-v7.212 against part_a.cpp / part_b.cpp). Every statement of sections 3 to 8 that the test checks holds; the old code
-was built twice for it: with single-precision floats (to compare the logic exactly) and as the shipped helper builds
-it (x87, `-mno-sse`, -O2; run with the x87 precision control at 53 and at 64 bits) to measure the float rule.
+| Offset | Type | Value |
+|---|---|---|
+| +0x00 | u64 | address of the menu + 0x10 |
+| +0x08 | 4 f32 | 1.0 each (colour) |
+| +0x18 | f32 | the opacity v |
+| +0x1c | 2 f32 | 0.0 each |
+| +0x24 | f32 | 1.0 (size) |
+| +0x28 | f32 | 0.0 (horizontal shift) |
+| +0x2c | f32 | the vertical shift of 2.3 |
+| +0x30 | 4 f32 | 0.0, 0.0, 1280.0, 720.0 (the screen) |
+| +0x40 | f32 | the game clock in seconds; relative tolerance 0.000001 |
+| +0x44 | u8 | 0 |
+| +0x48 | u32 | the u32 at menu +0x13fc |
+| everything else | | 0 |
 
-1. Pad command list (3.5, open question 1). The eight names give exactly the old first eight words under the string
-   id rule of G23 14.1; the new code's named ninth id equals the old ninth word; the tenth word is 0. All ten words
-   that reach game function 0x10dda70 are the same as before, with the count 0x24.
-2. Event and state ids (3.3). The string ids of "Rewind", "Leave", "get-watch-player-index", "get-show-hud" and
-   "get-free-cam" equal the old words; the slot-3 page id written by `u3x_r19_frame` is the same word as before.
-3. Query boxes (4.1 QUERY, open question 3). The old code passes a result box and four argument boxes of 24 bytes
-   each, all zero at the call and not overlapping; the new code the same. What the game reads from them is not
-   known here (live game).
-4. The second-player bytes (4.2 entry, 2.2) are read only when the MP byte is non-zero, in the old and the new code;
-   not observable with stand-ins.
-5. SWITCH reads eb[0] at every call (old and new): changing bit 0x80 inside any recorded call changes the next
-   SWITCH in both the same way.
-6. ALLOFF and CLEAR3 store in the orders of 4.1 in both; no call lies between the stores, so the order is not
-   observable.
-7. Row S2, the film byte (4.2.1 B2/B3 and B6): the old code reads the film byte NGM + 0x6a24 twice in one run: for
-   the dead-flag steps and again at the Select gate of B6, i.e. after the two queries (0x1197380), the
-   `u3h_pm_coop` call of B4 and the two SWITCH calls of B5. The new code reads it once at the start of the row and
-   uses that value at B6. The results differ only when one of those calls changes the byte; with the gate byte
-   0x17c5b70 set, such a change decides whether the Select toggle happens (seen in 20 one-change cases, none
-   elsewhere).
-8. 4.2.1 B6 after a state 5: B5 has just switched slot 0 off (the stub sets the on flag), so the Select toggle reads
-   the flag as 0 and switches slot 0 on ("read now" is after B5).
-9. 4.2.3, −0.0: an alpha of −0.0 with the on flag 0 and a step of 0 stores −0.0; with the on flag set (d = +0.0) it
-   stores +0.0.
-10. 4.2.4: long frame sequences (600 sequences of 20 to 170 frames, both screens, round states 0 to 6, game types 0,
-    5, 10, 12, co-op, film, Select presses, free cam, results ready, dead flags, split screen, debug byte, switch
-    bit) give the same calls and the same state after every frame in old and new.
-11. Callee check (4.6): a wrong guard word on each of the seven functions, and on several, gives the same result in
-    both; eb[189] counts each differing word once; once the result is set the words are not read again.
-12. Float rule, alpha step (4.2.3), measured against the shipped x87 build, each operation from identical input:
-    of 2.07 million alpha results in random worlds 2013 differ, the largest absolute difference among results of the
-    same kind is 5.96e-8 (one last place near 0.5 to 1); results close to 0 can differ in many last places (the sum
-    cancels) but never by more than that absolute amount. With realistic values (alphas 0 to 1, frame times 1/120
-    to 1/20 s, speeds 0.25 to 8, and whole fades from 1 to 0 and 0 to 1) about 0.45 % differ, by at most 5.96e-8,
-    and no clamp result differs. A clamp result (+0 / −0 / 1.0 / other) differs only in two situations: (a) the frame time
-    × 4, or that × speed, leaves the single-precision range (above 3.4e38 or below 1.2e-38): x87 keeps the value,
-    single precision gives infinity, NaN or 0 (e.g. +0.0 against −0.0, or an alpha kept against 0); (b) a fade-end
-    residual: when alpha + d cancels to below one last place of d, the new code gets exactly 0 where the old one
-    stored a tiny positive alpha (e.g. 2.6e-10); the old code then draws that slot's page for one more frame at an
-    invisible alpha (with the page update, the pad command override and the dim request). (b) appeared in 29 of
-    558,638 operations with random speeds and alphas and never with the realistic values.
-13. Float rule, draw (4.3, 4.4): for alphas 0 to 1 about half of the slide offsets y differ, by at most 1.91e-6 in
-    absolute terms (one last place of 20); near y = 0 the relative difference is large because 1 − e cancels (e.g. old −7.1e-14,
-    new 0 when the alpha is one last place below 1 with the on flag). The dim value e at menu + 0xdcc differs by at
-    most 7.96e-8 for alphas 0 to 1; with the on flag and an alpha below 2^-25, 1 − alpha rounds to 1 in single
-    precision, so the new e is 0 where the old one is about 2 × alpha. The clock seconds are equal for clocks below
-    2^24 ticks and differ by at most one last place above. The other transform elements are equal. The precision
-    control (53 or 64 bits) did not change these figures.
+### 2.6 Darkening the background
+
+This does not depend on whether the page could be drawn. It happens when all of this holds: the slot darkens the
+background (slot +0x0c), the u8 at image 0x17d1d10 is 0, and nobody has asked for it in this frame (menu +0xdd4 is 0
+after the page was drawn). Then:
+
+| Place | Value at the end |
+|---|---|
+| menu +0xdcc | the strength g |
+| menu +0xdd4 | 1 |
+| word 187 of `ext_eb()` | one higher |
+
+Otherwise the three keep their values.
+
+### 2.7 Examples
+
+Unless a row says something else: screen 0, slot 2 with page id 0x3d437466 that darkens the background, no other slot
+visible, a page with that id and no children, menu user 0, pad object there, no menu page up.
+
+**Movement**
+
+| # | Slot 2 | Opacity | Vertical shift | menu +0xdcc |
+|---|---|---|---|---|
+| M1 | open, visibility 0.25 | 0.25 | -11.25 | 0.4375 |
+| M2 | open, visibility 0.5 | 0.5 | -5.0 | 0.75 |
+| M3 | open, visibility 1.0 | 1.0 | 0.0 | 1.0 |
+| M4 | closed, visibility 0.5 | 0.5 | +15.0 | 0.25 |
+| M5 | closed, visibility 0.25 | 0.25 | +18.75 | 0.0625 |
+
+**Which page, and what happens**
+
+| # | Case | Page drawn | Words that go up by one |
+|---|---|---|---|
+| D1 | slot 0 (page 0xf650325d) and slot 2 both visible | 0x3d437466 | 182, 187 |
+| D2 | only slot 0 visible, does not darken | 0xf650325d | 182 |
+| D3 | nothing visible | none | none |
+| D4 | the u8 at image 0x17b4a5f is 1 | none | none |
+| D5 | screen 1 | none | 186 |
+| D6 | the menu does not know the page | none | 183, 187 |
+| D7 | a menu page is up | none | 183, 187 |
+| D8 | the u8 at image 0x17d1d10 is 1 | 0x3d437466 | 182 |
+| D9 | menu +0xdd4 is already 1, +0xdcc is 0.3 | 0x3d437466; +0xdcc stays 0.3 | 182 |
+| D10 | the page stands behind a null in the list | none | 183, 187 |
+| D11 | the page's table has no function at +0x30 | none | 183, 187 |
+| D12 | 65 children | 0x3d437466, no child, no layer | 182, 183, 187 |
+
+**Order of the drawing** ("child 1" is the first in the list)
+
+| # | Children | Drawn, first to last |
+|---|---|---|
+| O1 | 1, 2, 3; none has the focus | child 1, child 2, child 3, layer |
+| O2 | 1, 2, 3; 2 has the focus | child 1, child 3, layer, child 2 |
+| O3 | 1, 2, 3; 1 and 3 have the focus | child 2, child 3, layer, child 1 |
+| O4 | none (number 0, or -1) | layer |
+| O5 | 1, null, 3; 3 has the focus | child 1, layer, child 3 |
+| O6 | 1 without a function, 2; none has the focus | child 2, layer |
+
+With the strength 0.5 before the call, in O2 children 1 and 3 see 0.5, the layer and child 2 see 1.0, and afterwards it
+is 0.5 again.
+
+**Values handed on**
+
+| # | Input | Output |
+|---|---|---|
+| V1 | menu input answers 0, 1, 2, 3, 5, 8, -1 | update +0x08 = 0, 1, 2, 0, 0, 5, 0 |
+| V2 | menu's user 0; 1 | pad 2, record at pad object + 0xb90; pad 3, record at pad object + 0xd68. Image 0x17c23a0 and menu +0x2694 = 0; 1 |
+| V3 | clock 450 | context +0x40 = 1.5 |
+| V4 | frame length 0x3d088889 | update +0x0c = 0x3d088889 |
+| V5 | the pad object is null | no pad commands, everything else as usual |
+
+---
+
+## 3. `u3x_rp_hud_fade`: the fade of the film HUD
+
+### 3.1 Purpose and interface
+
+In film playback the picture shows what a player saw. When that player looks through a scope, the film cameras let the
+HUD of screen 0 fade. This function hands the wanted fade to the game's HUD.
+
+`extern "C" U3X_FN void u3x_rp_hud_fade(uintptr_t base, uint32_t a, uint32_t b, uint32_t c, uint32_t i, uint8_t by);`
+
+`a`, `b` and `c` are f32 values given as bit patterns. All values are allowed; the film cameras use an opacity from 0.0
+to 1.0 for `a`, and 0.0, 1.0, 1, 0 for the other four. It calls nothing.
+
+### 3.2 Result
+
+The pointer at image 0x18061c0 leads to the HUD's fade object. It is always there when this function is called. After the
+call:
+
+| Offset in the fade object | Type | Value |
+|---|---|---|
+| +0x04 | u32 | `i` |
+| +0x08 | u8 | `by` |
+| +0x0c | u32 | `a` |
+| +0x10 | u32 | `b` |
+| +0x14 | u32 | `c` |
+
+The values are stored bit for bit. Everything else in the object keeps its value, also the three bytes after +0x08. The
+object belongs to the game thread, in which this runs, so the order of the writes does not matter.
+
+### 3.3 Example
+
+A fade object of 0x20 bytes, all 0xee before:
+
+| # | Call | Object after, as u32 from +0x00 |
+|---|---|---|
+| H1 | a = 0x3f400000, b = 0, c = 0x3f800000, i = 1, by = 0 | eeeeeeee 00000001 eeeeee00 3f400000 00000000 3f800000 eeeeeeee eeeeeeee |
+| H2 | a = 0x7fc00001, b = 0x80000000, c = 0xffffffff, i = 0xffffffff, by = 0xff | eeeeeeee ffffffff eeeeeeff 7fc00001 80000000 ffffffff eeeeeeee eeeeeeee |
+
+---
+
+## 4. Building (all chapters)
+
+- Functions 1 to 3 have to keep exactly the names and parameters given. Everything else that the new code brings along
+  belongs into a namespace of its own.
+- Declare the helper functions named in 1.1 and 2.1 as they stand there; they exist already.
+- The code is built without SSE: do the float work with the tools of CONVENTIONS.h on bit patterns.
+- There is no C library: `memcpy`, `memset`, `memmove` and `memcmp` do not exist, but the compiler may put calls to them
+  in, above all for zeroed blocks. The finished object file may want only the functions named in 1.1 and 2.1 and
+  `u3h_ext`; look at its list of undefined symbols.
+- The layout's output block may be a `U3X_BSS` variable: it is needed only during one call, and all of this runs in one
+  thread.
+- Constant data goes into `U3X_RO` arrays only.
+
+## 5. Kept functions
+
+**`int u3x_r19_frame(uintptr_t base, void *s)`** runs once per frame of the game and always returns 0. The word 180 of
+`ext_eb()` counts it, and `u3h_ol01_tick(base)` and `u3h_rc_auto_tick(base)` run in every frame. The rest happens only
+when `u3x_r19_callees(base)` says yes and the byte at image 0x17d5c61 is not 0: for screen 1, then for screen 0 (board
+object = image 0x17dd670 + 0x74 per screen) the board is worked out (`u3x_r19_tick`) and drawn (`u3x_r19_draw`). The
+first time a screen comes along, its slot 3 gets the page 0xf650325d (u32 at +0x60) unless a page stands there already;
+word 191 counts that.
+
+**`int u3x_r19_callees(uintptr_t base)`** tells whether the seven game functions the board needs are the expected ones:
+the first 32 bits of 0x624500, 0x627520, 0x10dda70, 0x796640, 0x1197380 and 0x63c430 are 0xe5894855, those of 0x658050 are
+0x0d8d4853. It looks once and keeps the answer (1 yes, 0 no); word 189 counts each function that differs.
+
+## 6. Details
+
+- Every function address in the table of a page or of a child of a page is a multiple of 16. An address that `ptr_ok`
+  refuses counts as missing: the page functions at table + 0x10 and + 0x30 and the child function at table + 0x18.
+- The process with the state id is the net game process, which `u3x_rp_h(image 0x1b3ee38)` gives and to which the events
+  go. Without it there is no state id: the match is not rewinding and the player is not leaving.
+- When the first child with the focus cannot be drawn it still is the one with the focus and is left out. Further
+  children with the focus are drawn before the layer, and the layer is drawn as usual. A child with an unusable pointer
+  has no focus.
+- When the first child with the focus stands more than once in the list it is drawn once, over the layer. Example: list
+  1, 2, 1, and 1 has the focus: child 2, layer, child 1.
+- The order between menu input and pad commands is free: neither looks at what the other changes.
+- The strength of the layer that is put back after the call is the one that stands at image 0x16e8110 right before the
+  layer is drawn, after the children without the focus: some drawing functions of the game write there, and what they
+  leave has to be kept.

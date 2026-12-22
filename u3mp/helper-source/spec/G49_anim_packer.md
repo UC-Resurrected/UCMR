@@ -439,18 +439,11 @@ image words.
 8. Write 1 bit 0.
 9. The actor's frame (4.15).
 10. When the message flags (u32 at msg + 0x148) have bit 0: the camera part (4.15); when it fails: result 0.
-11. First pass over the commands (4.16). When it fails: result 0.
-12. With E = number of table entries and R = number of animation uses noted: when R > 63 or E ≥ 32: ec[70] += 1,
-    result 0.
-13. Write the table and the commands (4.16), then the end code.
-14. Result = the stream position (u32 at bs + 8).
+11. `send_animations` writes the animation part (`S15_pose_stream.md`). When it says no: result 0.
+12. Result = the stream position (u32 at bs + 8).
 
 A result 0 after step 8 leaves the bits written so far in the stream. Writes that do not fit only set the
 overflow word; the steps go on.
-
-**Reading the command list** (both passes): commands are taken in order from W, as long as the current command
-starts before word n. Reading stops for good at the first command whose length is 0 or whose kind is 4 (layer
-end); commands after it are never looked at.
 
 ### 4.15 The actor's frame and the camera part
 
@@ -483,80 +476,9 @@ No CM: ec[68] += 1, the part fails (nothing written). Otherwise:
 
 ### 4.16 The commands: two passes
 
-Notions used by both passes, kept while walking the list from its start:
-
-- **Layer number** L: −1 at the start, +1 at every layer mark (kind 0x19).
-- **Muted**: false at the start; at every layer mark it becomes "not `u3x_layer_replicated(base, the mark's
-  layer id)`" (one call per mark per pass).
-- **Count in layer** C: 0 at the start, set to 0 at every layer mark, +1 at every counted command mark (kind
-  0x1a).
-- A command is **dropped** when muted is true or C ≥ `param6` (signed comparison). The blend has its own rule.
-
-**First pass: which animations are used.** It builds the table (at most 64 entries, each a pair (index, art
-group code)), the list of uses (at most 64 numbers) and the per-layer totals T[0..35] (all 0 at first).
-
-- Kind 0x1a: additionally T[L] += 1 when 0 ≤ L < 36 (muted or not).
-- Kind 8 or 0x1b, not dropped: X = the command's animation; SH = `u3x_stream_root(base, X, scratch)`, or X itself
-  when that is null. `u3x_anim_lookup(base, &code, &index, u32 at SH + 0x18, SH, tabs)`. When it returns 0, or
-  index is −1, or index does not fit in 12 bits (any of bits 12 to 31 set): ec[75] += 1, ec[76] = the u32 at
-  SH + 0x18, the pass fails (no further command has any effect). Otherwise the pair (index, code) is **noted**.
-- Kind 0xc, not dropped: POSE = 0x86dfee10 when `param5` ≠ 0, else 0x1a1c52d3. index = `u3x_tab_find` of POSE in
-  `u3x_art_tab(tabs[0])` (−1 without a table). −1: ec[75] += 1, ec[76] = POSE, the pass fails. Otherwise the pair
-  (index, 0) is noted (no 12-bit test here).
-- Every other kind: nothing.
-
-**Noting a pair**: its entry number is the number of the first equal table entry (both words equal); when there
-is none, the pair is appended (entry number = the old entry count) unless the table already has 64 entries, in
-which case nothing is appended and the entry number is 64. Then, when fewer than 64 uses are noted, the entry
-number is appended to the list of uses.
-
-After the first pass E = table entries, R = noted uses (step 12 of 4.14 refuses R > 63 and E ≥ 32).
-**One entry per use** is true exactly when E = R.
-
-**The table** (layout item 5 of 3.8): E in 5 bits; the one-entry-per-use bit; each entry's index in 12 bits (low
-12 bits) in table order; the same-group bit = 1 when all entries have the same art group code (also when E is 0 or
-1); then the art group code of entry 0 (same-group; for E = 0 that is code 0), or all E codes in order. A code
-below 7 is written in 3 bits; any other value as 3 bits 7 followed by the value in 32 bits.
-
-**Second pass: the commands.** Further state: the **last slot** LS (s32, 0 at the start), the **use number** U
-(0), the **depth** D (signed, 0), and the id of the previous layer mark PL (0). "Depth check" below means:
-when D > 5, ec[69] += 1 (nothing else). "Entry field" means: nothing when one-entry-per-use; otherwise the entry
-number of use U (0 when U ≥ 64) written in W bits (W of 3.8), and ec[69] += 1 when that number is ≥ E.
-
-- Kind 3: nothing.
-- Kind 8 or 0x1b, not dropped: depth check; LS = the command's pose slot; write code 2 (kind 8) or code 3 and
-  sub-code 5 (kind 0x1b); entry field; then the phase:
-  - PH = the command's phase pattern; SH = `u3x_stream_root(base, X, &SP)`. When SH is not null:
-    PH = SP × (float(frame count of SH) − 1.0). When null: SH = X.
-  - F = frame count of SH (u16 at its clip data + 0x22). F < 9: 4 bits, scale 15.0. F > 64: 16 bits, scale
-    65535.0. Otherwise 8 bits, scale 255.0.
-  - Q = `u3x_ppc_ctiwz((PH × scale) ÷ (float(F) − 1.0))`. (F = 1 divides by zero: the conversion's special cases
-    decide the bits. Integer to float is exact here.)
-  - D += 1; write the low bits of Q in that width; U += 1.
-- Kind 0xc, not dropped: depth check; LS = its pose slot; write code 2; entry field; D += 1; write 0 in the width the reader uses for that entry's animation (v7.242: 4, 8 or 16 bits by its frame count, as for kind 8; the animation is entry E's index in table `tabs[group]` when its group code is below 7, else 4 bits; PS3 wrote a fixed 4, too few when a PS4 pose animation has more than 8 frames);
-  U += 1.
-- Kind 0xd, not dropped: depth check; LS = its pose slot; write code 3, sub-code 3; D += 1.
-- Kind 9 (blend). It is left out when muted, or when D < 2, or when C ≥ `param6` unless (0 ≤ L < 36 and C equals
-  T[L]) (a blend after the layer's last counted command still goes out). Otherwise, with A, B, RES, mode and the
-  weight pattern WT from the command:
-  1. write 2 bits: 1 when WT is the pattern of 1.0, else 0;
-  2. B < A: write 1 bit 1. A < B: write 1 bit 0. A = B: ec[69] += 1 and no bit;
-  3. RES = A: write 1 bit 1, and D −= 1 when A < B. Else RES = B: write 1 bit 0, and D −= 1 when B < A. Neither:
-     ec[69] += 1 and no bit (unsigned comparisons throughout);
-  4. LS = RES; depth check;
-  5. write 2 bits: 1 for mode 2, 2 for mode 6, 0 for every other mode;
-  6. when WT is not the pattern of 1.0: write the low 8 bits of `u3x_ppc_ctiwz(WT × 255.0)`.
-- Kind 0xa, not dropped: depth check; BACK = LS − its pose slot (32-bit wrap). When the low 2 bits of BACK are
-  above D − 1 (as unsigned 32-bit numbers; D = 0 never is) nothing is written (v7.239: the receiver could not reach
-  that slot; PS4 NPC command lists give such a reference after commands beyond the layer limit were left out).
-  Else: write code 3, sub-code 0; when any of bits 2 to 31 of BACK is set: ec[69] += 1; write the low 2 bits of
-  BACK. (LS and D stay.)
-- Kind 0x1a: C += 1.
-- Kind 0x19 with layer id ID: when PL or ID is 0x7339d08c ("base"): write code 3, sub-code 2 (also when the new
-  layer is muted). Then C = 0, L += 1, muted is set from ID, PL = ID.
-- Every other kind: nothing.
-
-After the last command: write code 3, sub-code 1.
+`send_animations`: which commands are sent, the table's order and the bits are described in `S15_pose_stream.md`, chapters 4
+and 5 (written again in December 2026). The writer of the table (`write_table`) and the exchange for a match with PS3 players
+(`u3x_shared_animation_notes`) stayed; both take the record `Notes` with the entries of the table.
 
 ## 5. Test scenarios
 

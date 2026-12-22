@@ -223,41 +223,8 @@ low 32 bits. If same body and the u16 at B + 0x54 (zero-extended) equals the slo
 
 ### Part B
 
-**Tab rule SHOWN(id)** (reads game data each time it is asked; camera = s32 at image 0x17c3ba8 + 0x1e68). In order,
-the first rule that applies decides:
-1. id = WIDE and the display width (s32 image 0x18c6b58) is not 1280: hidden.
-2. If either u8 at image 0x17d1d11 or 0x17d1d10 is non-zero: CAM1 with camera != 2: hidden; CAM2 or T682: hidden.
-   Otherwise: CAM1 with camera != 1: hidden; CAM2 with camera != 2: hidden.
-3. CAM0 with camera != 0: hidden.
-4. If bit 0 of the u32 at image 0x17c3ba8 + 0x31c is set: TE81, CAM0, TA65, CAM2, T382, T516, CAM1 are hidden.
-   Otherwise: on = (u8 image 0x17c3571 non-zero) ? (u8 image 0x17c3572 non-zero) : true; T3CF with not on: hidden;
-   TE81 with on: hidden.
-5. If the s32 at image 0x17c5d00 is non-zero: shown unless id is T682, TBD8 or T382.
-6. Else: shown unless id is T516.
-
-**B1 `u3x_k23_update(base, el)`.** In this order:
-1. now = s32 image 0x17b4ba4 (read first). el+0x1d0 = 0.
-2. If u8 image 0x1acab73 is non-zero: eb[202] + 1; return.
-3. Visible list: count = s32 el+0x15c, at most 14 (negative = none). For i = 0 .. count − 1: tab = el + 0xc + 24·i;
-   if SHOWN(u32 tab+0): store `tab` at el + 0x160 + 8·v and v = v + 1. Then el+0x1d0 = v; eb[206] = v.
-4. pads = pointer image 0x16e2fa0; if not `ptr_ok`: return. pad = pads + 0x7e0.
-5. Move (only when bit 0x4000 of pad u32 +0x9c is clear):
-   a. If el+8 is non-zero: `u3x_k23_action(base, el+8)`, then el+8 = 0.
-   b. old = s32 el+0; c = old. `u3x_k23_rep(base, pad, 0x80)` non-zero: c − 1. Then (always called)
-      `u3x_k23_rep(base, pad, 0x20)` non-zero: c + 1. If c < 0: c = 0. Then if c > v − 1 (signed): c = v − 1 (so
-      c = −1 when v = 0). el+0 = c.
-   c. el+4 = (el+4 × 0.5) + (I2F(c) × 0.5): three single-precision operations, each rounded (`f_mul`, `f_from_int`,
-      `f_mul`, `f_add`; 0.5 = 0x3f000000).
-   d. If c != old: game 0x1007610(sound block, 0xf57d53ce, 0), then game 0x119b250(sound block, 0).
-6. page_up = (u32 image 0x17bd088 != 0), read now. el+0x1d8 = page_up ? now − 3000 : now (32-bit wrap).
-   el+0x1d4 = (el+0x1d4 × 0.7) + (target × 0.3), target = page_up ? +0 : 1.0; single precision, each product and the
-   sum rounded (0.7 = 0x3f333333, 0.3 = 0x3e99999a, 1.0 = 0x3f800000; target × 0.3 is computed also when 0).
-7. If el+0x1d4 < 0.9 (0x3f666666, ordered: NaN is not less): return.
-8. confirm = 0x4000 when the pointer at image 0x1b24b80 passes `ptr_ok` and its u8 +0x39b4 is 1; else 0x2000. If
-   pad u32 +0x94 AND confirm is 0: return.
-9. c = s32 el+0 (read again). tab = (0 <= c < v) ? the pointer at el + 0x160 + 8·c : null. If
-   `u3x_k29_eok(tab)` is 0: eb[205] + 1; return.
-10. `u3x_k23_action(base, u32 tab+0)`; then el+8 = u32 tab+4.
+**B1 `u3x_k23_update(base, el)`** with the rule which tab is shown is described in `S19_menu_bits.md`, 6 (written again in December
+2026).
 
 **B2 `u3x_cinema_config_push(base, r)`.** Result 0 in every case.
 1. If r[4] != base + 0x145e698: return.

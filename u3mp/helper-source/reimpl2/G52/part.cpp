@@ -40,7 +40,7 @@ constexpr uint32_t LOCATOR_SIZE = 0x30, LOCATOR_COUNT = 4;
 constexpr uintptr_t CB_WORDS = 0, CB_CAPACITY = 8, CB_POSITION = 0xc, CB_HIGHEST = 0x10;
 
 // snapshot entry area (3.3)
-constexpr uint32_t ENTRY_SIZE = 0x18, ENTRY_LIMIT = 22;
+constexpr uint32_t ENTRY_SIZE = 0x18;
 constexpr uintptr_t ENTRIES_COUNT = 0x210;
 
 enum : int { ERR_NO_ANIM = 4, ERR_DEPTH = 6, ERR_FULL = 7, ERR_SLOT = 8, ERR_ICE_ALIGN = 10 };
@@ -175,34 +175,6 @@ extern "C" U3X_FN void u3x_v_begin(void *visitor) {
     }
 }
 
-// state visitor: one entry of the snapshot list for an anim that has effects
-extern "C" U3X_FN void u3x_v_push(void *visitor, uint32_t phase, uint8_t *anim) {
-    using namespace g52;
-    field<uint32_t>(visitor, V_KEY) = 0;
-    if (!anim) return;
-    const uint8_t *effects = rd<const uint8_t *>(anim, 0x48);
-    if (!effects || rd<uint32_t>(effects, 4) == 0 || !rd<const uint8_t *>(anim, 0x28)) return;
-    field<uint32_t>(visitor, V_KEY) = rd<uint32_t>(effects, 0);
-
-    // a chunk of a streaming animation is stored as that streaming animation
-    uint32_t root_phase = 0;   // reported, not used
-    uint8_t *root = u3h_stream_root(field<uintptr_t>(visitor, V_BASE), anim, &root_phase);
-    uint8_t *stored = root ? root : anim;
-
-    uint8_t *entries = field<uint8_t *>(visitor, V_ENTRIES);
-    const uint32_t count = rd<uint32_t>(entries, ENTRIES_COUNT);
-    if (count >= ENTRY_LIMIT) {   // list full: the key stays set
-        *diag(102) += 1;
-        return;
-    }
-    uint8_t *entry = entries + count * ENTRY_SIZE;
-    field<uint32_t>(entries, ENTRIES_COUNT) = count + 1;   // count first, then the fields
-    field<uint32_t>(entry, 0) = field<uint32_t>(visitor, V_KEY);
-    field<uint8_t *>(entry, 8) = stored;
-    field<uint32_t>(entry, 0x10) = phase;
-    field<uint8_t>(entry, 0x14) = 1;   // set
-    field<uint8_t>(entry, 0x15) = 0;   // referenced again
-}
 
 // locator visitor: sample the channel of the anim into locator number depth
 extern "C" U3X_FN void u3x_v_sample(void *visitor, uint32_t phase, uint8_t *anim, uint32_t depth) {

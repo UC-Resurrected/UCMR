@@ -339,29 +339,7 @@ Reads only.
 
 ### 4.4 `u3x_start_game(base, s)`
 
-1. cd[0] plus 1. `u3h_cg_log(L1, the net menu mode as s32)`.
-2. When `u3x_party_guest(address of the party session)` is non-zero: `u3h_cg_log(L2, −1)`; end.
-3. `u3h_onb_startmatch(base, s)`: non-zero → end. Otherwise `u3h_m03_startmatch(base, s)`: non-zero → end.
-4. `u3h_cg_commit_selection(base, s)`.
-5. When the lobby switches have 0x40: `u3x_start_game_now(base, s)`; end.
-6. **The start function** S: native 7, usable only when it is not null, the net menu mode is 2 and
-   `u3x_mp_lan_or_online(base)` is non-zero (tested in this order; a later test is not made when an earlier one
-   fails). Not usable: end.
-7. now = the game clock (u32). When P is not 0 and now − P (wrapping, unsigned) is below 9000 and the net state is
-   3 or 0xb: `u3h_cg_log(L3, the net state)`; end.
-8. When a popup is up and its page id is 0x453470dd (3.4): end, silently.
-9. `u3x_start_checks(base, s)` is 0: `u3h_cg_log(L4, cd[6] AND 0xff)`; end.
-10. `u3h_cg_log(L5, u3x_lan_party_size(base))`. Then the word at `u3h_cg_t0_ptr()` = now (the value of step 7),
-    or 1 when that is 0.
-11. `u3x_start_prepare(base, s)`.
-12. **The party is told.** B = the party session's backend pointer. When B is not null and (the party session has
-    no room or its own member id equals its host member id): T = the u64 stored at B + 0x40; when T is not 0, the
-    function at address T is called with (B, address of the party session, int 1), result ignored, and cd[3] plus
-    1. (See section 8, oddity 1.)
-13. The menu's u8 at 0x269a = 0.
-14. P = the game clock, read again, or 1 when it is 0.
-15. `u3x_popup_timed(base, s, 0x73a73dd8, 5, 0xe2707dbe, 0xbf6ce4d5)`: non-zero → cd[4] plus 1. Zero → cd[5] plus
-    1 and S is called (no arguments).
+Described in `S19_menu_bits.md`, 5 (written again in December 2026).
 
 ### 4.5 `u3x_start_prepare(base, s)`
 
@@ -388,17 +366,7 @@ S as in 4.4 step 6. Nothing happens when S is not usable or the net state is 3 o
 
 ### 5.1 `u3x_jip_enter(base)`
 
-In this order:
-
-1. Net game manager: the match's net game number (s16 at 0x661c) = the lobby's (s16 at image 0x17d167c).
-2. Call 0x74ba60.
-3. Match session: "start loading" (u8 at 0x1338) = 0. Net object: net step (u32 at +0x408) = 4.
-4. Call 0x72b570(address of the net game manager, 1, 1, 0, 0, 0).
-5. now = the game clock (s32), read after step 4. Net object: deadline (s32 at +0x2c) = now + 9000.
-6. Call 0x651940(address of the menu, 0x69e10dad, 0, 0).
-7. Net state (image 0x1b68810) = 0x31; its enter time (image 0x1b68814) = now.
-8. `u3h_jip_started()`.
-9. `u3h_fj_note(L6, null, null, the u32 at image 0x1b69530 as s32)`.
+Described in `S14_late_join.md`, chapter 3 (written again in December 2026).
 
 ### 5.2 `u3x_latejoin_closed(base, s, r)`
 
@@ -431,19 +399,7 @@ In this order:
 
 ### 5.5 `u3x_elim_wait_text(base)`
 
-1. When ec[0] has bit 2 (value 4): end.
-2. When the flag at `u3h_elim_received()` is non-zero: it becomes 0; `u3x_elim_wait_set(base)`; then the flag at
-   `u3h_elim_send()` = 0 (a guest does not announce).
-3. End when the manager's wait flag (0x354) is 0.
-4. End when the HUD's element block pointer (image 0x1805fa0 + 0x238) is null. E = that block + 0x25f0. End when
-   the first byte of E is not 0 (a message is up).
-5. End when the code check of 0xf32ae0 fails; then end when the code check of 0x139c740 fails.
-6. T = 0xf32ae0(address of image 0x17026b8, 0x02277bd7); when null, T = the pointer stored at image 0x17026b8 +
-   0x10; when that is null too: end.
-7. The two "HUD in use" pointers (image 0x1806480, then image 0x1b24bd8) = the address of image 0x1805fa0.
-8. Call 0x139c740(E, T, 0x80). Then E: u8 at 0x7f = 0; u32 at 0x84 = 0xffffffff; u32 at 0x80 = the game clock; u32
-   at 0x88 = 0; u32 at 0x8c = 0; u8 at 0x90 = 0.
-9. ec[27] plus 1.
+Described in `S19_menu_bits.md`, 10 (written again in December 2026).
 
 ## 6. Tables
 
@@ -548,7 +504,7 @@ Part B:
 10. 5.4: the net-active flag is looked at per record, not once; the result is the same.
 11. 5.5: the received flag is consumed even when the wait is already set; the text is copied without a length
     check beyond the 0x80-byte bound and its last byte forced to 0.
-12. 5.1 makes its three game calls without a code check and does not look at any result.
+12. (Late-join entry: see `S14_late_join.md`, chapter 3.)
 
 ## 9. Open questions
 

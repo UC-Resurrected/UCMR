@@ -470,24 +470,7 @@ PS3 shows its server contact before NetInit at step 0; 8..18 are the live-data l
 
 ### 4.4 `u3x_online_netinit(base, s)`
 
-1. The backend object = `u3h_onb_setup(base)` (4.5).
-2. Call the backend's Init (entry 0). eb[130] = the low 32 bits of its result. If the result is not 0: eb[150] = 4,
-   result −1.
-3. Call the game's session initialisation (image offset 0x7a2360) with the party session. Then zero the seven party
-   state fields of 3.5, each with its own width.
-4. Call the backend's AttachSession (entry 3) with the match session, then with the party session. Then call the
-   backend's entry 8 with the party session and the s32 value 1. Results unused.
-5. **Pool pick.** If the lookup function of the state object (s + 656) is not null, call it with the symbol id
-   0x8653fbe2; if it answers a non-null pointer, the list is what that pointer points to. If there is a list, its
-   count is not 0 and its values pointer is not null:
-   - if the random state is 0, it becomes the local clock (image offset 0x17b4ba4, as u32) with bit 0 set;
-   - the random state advances one step of the generator of 3.7;
-   - the pick index is (random state shifted right by 8 bits) modulo the count;
-   - the u32 at party session + 0x14 = the list value at that index.
-   Otherwise nothing of this step happens (the random state does not advance).
-6. If `u3h_gt_open(base)` is not 0: eb[150] = 5, result −1.
-7. `u3h_cm_online_reset(base)` (4.6), then `u3h_pl_open(base)`.
-8. eb[150] = 6, result 0.
+Described in `S18_small_rest.md`, 1 (written again in December 2026).
 
 ### 4.5 Backend setup: `u3x_onb_setup(base)` (old `u3h_onb_setup`)
 
@@ -507,10 +490,7 @@ An object that was set up before is not shut down first: its bindings, buffer an
 
 ### 4.6 Connection table reset: `u3x_cm_online_reset(base)` (old `u3h_cm_online_reset`)
 
-On the table at image offset 0x17f31b0, in this order: mode flag (+0x4db4) = 0; copy the own network name (0x24
-bytes from image offset 0x17d6010) to +0x4d90; reset the 32 entries in ascending order, each with
-`u3x_cm_reset_entry` (G07 4.9); blocked-name count (+0x4408) = 0; next id (+0) = 0x1234. Nothing else is touched.
-(It is G07's LAN init, 4.10, with the mode flag 0.)
+The connection table is set up for online play in `u3x_online_netinit`: `S18_small_rest.md`, 1 (written again in December 2026; the function `u3x_cm_online_reset` is gone).
 
 ## 5. Behaviour, part 2
 

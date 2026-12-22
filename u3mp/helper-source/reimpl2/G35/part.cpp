@@ -1,4 +1,4 @@
-// G35: custom game start (checks, countdown, preparation, immediate start), late join entry, the Elimination
+// G35: custom game start (checks, countdown, preparation, immediate start), the Elimination
 // late-join gate and the Elimination "waiting for new players" hold and text. Written from
 // spec/G35_custom_game_start.md.
 
@@ -8,8 +8,6 @@ int u3h_mp_code_is(uintptr_t base, uint32_t off, const char *hex12);
 void u3h_show_dialog(uintptr_t base, void *s, uint32_t body, uint32_t title, uint32_t action, int32_t buttons,
                      uint32_t extra, uint32_t close);
 void u3h_cg_log(const char *text, int32_t value);
-void u3h_fj_note(const char *before, const uint8_t *id, const char *after, int32_t value);
-void u3h_jip_started(void);
 uint32_t *u3h_pt_state(void);
 uint32_t *u3h_cg_t0_ptr(void);
 int u3h_onb_startmatch(uintptr_t base, void *s);
@@ -35,50 +33,37 @@ int u3x_start_checks(uintptr_t base, void *s);
 void u3x_start_game(uintptr_t base, void *s);
 void u3x_start_prepare(uintptr_t base, void *s);
 void u3x_start_game_now(uintptr_t base, void *s);
-void u3x_jip_enter(uintptr_t base);
 int u3x_latejoin_closed(uintptr_t base, void *s, uint64_t *r);
 void u3x_elim_wait_set(uintptr_t base);
 int u3x_elim_round_end_hold(uintptr_t base, uint64_t *r);
 void u3x_elim_wait_text(uintptr_t base);
+uint32_t u3x_cg_start_gate(uintptr_t base);   // v7.253 cg block (end of the file)
 }
 
 namespace g35 {
 
 // ---- image offsets
 constexpr uintptr_t GAME_CLOCK = 0x17b4ba4, NET_CLOCK = 0x17b4ca4, MATCH_START = 0x17d5c64, NET_ACTIVE = 0x17d5c61;
-constexpr uintptr_t NET_MENU_MODE = 0x17d603c, NET_STATE = 0x1b68810, NET_STATE_SINCE = 0x1b68814;
-constexpr uintptr_t JIP_STATUS = 0x1b69530, ABORT_FLAG = 0x16e7170, NET_ERROR = 0x17d5c80, NET_CLOCK_OBJ = 0x17c3580;
-constexpr uintptr_t LOBBY_NETGAME = 0x17d167c, NET_OBJECT = 0x17d5c58, NG_MANAGER = 0x17cb060;
+constexpr uintptr_t NET_MENU_MODE = 0x17d603c, NET_STATE = 0x1b68810;
+constexpr uintptr_t ABORT_FLAG = 0x16e7170, NET_ERROR = 0x17d5c80, NET_CLOCK_OBJ = 0x17c3580;
+constexpr uintptr_t NG_MANAGER = 0x17cb060;
 constexpr uintptr_t TEAM_WINS = 0x17e338e, MATCH_SESSION = 0x17d6420, PARTY_SESSION = 0x17dc298, MENU = 0x17bd080;
-constexpr uintptr_t MOST_PLAYERS = 0x13a61e0, TEXT_TABLE = 0x17026b8, HUD = 0x1805fa0;
-constexpr uintptr_t HUD_IN_USE_A = 0x1806480, HUD_IN_USE_B = 0x1b24bd8;
+constexpr uintptr_t MOST_PLAYERS = 0x13a61e0;
 // game functions
-constexpr uint32_t FN_JIP_SETUP = 0x74ba60, FN_MATCH_SETUP = 0x72b570, FN_SHOW_PAGE = 0x651940;
-constexpr uint32_t FN_ROUND_LIMIT = 0x726b00, FN_LEADING_TEAM = 0x737eb0, FN_TEXT = 0xf32ae0, FN_STRNCPY = 0x139c740;
+constexpr uint32_t FN_ROUND_LIMIT = 0x726b00, FN_LEADING_TEAM = 0x737eb0;
 // ids
-constexpr uint32_t PAGE_TIMED = 0x453470dd, PAGE_LATE_JOIN = 0x69e10dad;
-constexpr uint32_t TEXT_COUNTDOWN = 0x73a73dd8, ACT_COUNTDOWN_DONE = 0xe2707dbe, ACT_COUNTDOWN_CANCEL = 0xbf6ce4d5;
-constexpr uint32_t DIALOG_TITLE = 0xc6467f2d, DIALOG_CLOSE = 0xe1e040aa, TEXT_ELIM_WAIT = 0x02277bd7;
+constexpr uint32_t PAGE_TIMED = 0x453470dd;
+extern "C" void u3x_pmsg_ps3(uintptr_t base, uint32_t type, const void *d, uint32_t n);   // v7.276: 0x114 to PS3 members
+constexpr uint32_t DIALOG_TITLE = 0xc6467f2d, DIALOG_CLOSE = 0xe1e040aa;
 constexpr uint32_t MAP_LIST_SYMBOL = 0x0dec97a4;
 constexpr int32_t ELIMINATION = 10;
 // lobby switches (s + 0x3d78)
-constexpr uint32_t SW_KEEP_KILLVIS = 8, SW_NO_COUNTDOWN = 0x40, SW_LONE_START = 0x80, SW_LONE_START_18 = 0x20000;
+constexpr uint32_t SW_KEEP_KILLVIS = 8, SW_LONE_START = 0x80, SW_LONE_START_18 = 0x20000;
 constexpr uint32_t SW_NO_MINIMUM = 0x80000, SW_NO_RESET = 0x20000000;
 
-U3X_RO const char L1[] = "Start pressed, net mode ";
-U3X_RO const char L2[] = "only the party leader can start (this PC is a party member)";
-U3X_RO const char L3[] = "already starting, net state ";
-U3X_RO const char L4[] = "a start check refused it (2 party too big, 3 too few players, 4 teams): ";
-U3X_RO const char L5[] = "checks passed, countdown next; party size ";
-U3X_RO const char L6[] = "join in progress: late join started (0x31), status ";
 U3X_RO const char K[] = "san-upper-multi-killvis";
 U3X_RO const char CODE_ROUND_LIMIT[] = "554889e54157415641545349";
 U3X_RO const char CODE_LEADING_TEAM[] = "554889e54157415641545348";
-U3X_RO const char CODE_TEXT[] = "554889e541565389f34989fe";
-U3X_RO const char CODE_STRNCPY[] = "ff25826c3400681a000000e9";
-
-// P: game clock of the last start the countdown path issued (0 = none yet)
-U3X_BSS uint32_t last_start;
 
 template <typename T> [[gnu::always_inline]] inline T &fld(void *p, uintptr_t off) {
     return *reinterpret_cast<T *>(static_cast<uint8_t *>(p) + off);
@@ -176,6 +161,7 @@ extern "C" U3X_FN int u3x_start_checks(uintptr_t base, void *s) {
            (static_cast<uint32_t>(most) << 24);
     c[6] = 0;
 
+    if (const uint32_t body = u3x_cg_start_gate(base)) return refuse(base, s, 5, body, 0);   // v7.253 cg R3 (content)
     if (n > most) return refuse(base, s, 2, 0x4a936499, 0x13cabc15);
 
     const uint32_t z = lobby_switches(s);
@@ -274,93 +260,8 @@ extern "C" U3X_FN void u3x_start_game_now(uintptr_t base, void *s) {
     start();
 }
 
-// 4.4: the lobby's Start button
-extern "C" U3X_FN void u3x_start_game(uintptr_t base, void *s) {
-    using namespace g35;
-    uint8_t *const party = img(base, PARTY_SESSION);
-    uint8_t *const menu = img(base, MENU);
-
-    ++cd()[0];
-    u3h_cg_log(L1, at<int32_t>(base + NET_MENU_MODE));
-    if (u3x_party_guest(party)) {
-        u3h_cg_log(L2, -1);
-        return;
-    }
-    if (u3h_onb_startmatch(base, s)) return;
-    if (u3h_m03_startmatch(base, s)) return;
-    u3h_cg_commit_selection(base, s);
-    if (lobby_switches(s) & SW_NO_COUNTDOWN) {
-        u3x_start_game_now(base, s);
-        return;
-    }
-
-    const StartFn start = start_function(base, s);
-    if (!start) return;
-
-    const uint32_t now = at<uint32_t>(base + GAME_CLOCK);
-    if (last_start != 0 && now - last_start < 9000u && starting(base)) {
-        u3h_cg_log(L3, at<int32_t>(base + NET_STATE));
-        return;
-    }
-    if (uint8_t *const popup = fld<uint8_t *>(menu, 0x898))
-        if (fld<uint32_t>(popup, 0x10) == PAGE_TIMED) return;   // the countdown is already up
-
-    if (!u3x_start_checks(base, s)) {
-        u3h_cg_log(L4, static_cast<int32_t>(cd()[6] & 0xff));
-        return;
-    }
-    u3h_cg_log(L5, u3x_lan_party_size(base));
-    *u3h_cg_t0_ptr() = now ? now : 1;
-
-    u3x_start_prepare(base, s);
-
-    // the party leader locks the party: entry 8 of the backend's function table (coordinator's decision)
-    if (uint8_t *const backend = fld<uint8_t *>(party, 8)) {
-        if (fld<uint64_t>(party, 0x18) == 0 || fld<uint32_t>(party, 0x12e4) == fld<uint32_t>(party, 0x12e8)) {
-            using SetAttribute = uint64_t (*)(void *backend, void *session, int value);
-            uint8_t *const table = fld<uint8_t *>(backend, 0);
-            if (const SetAttribute lock = fld<SetAttribute>(table, 8 * 8)) {
-                lock(backend, party, 1);
-                ++cd()[3];
-            }
-        }
-    }
-
-    fld<uint8_t>(menu, 0x269a) = 0;
-    const uint32_t again = at<uint32_t>(base + GAME_CLOCK);
-    last_start = again ? again : 1;
-
-    if (u3x_popup_timed(base, s, TEXT_COUNTDOWN, 5, ACT_COUNTDOWN_DONE, ACT_COUNTDOWN_CANCEL)) {
-        ++cd()[4];
-    } else {
-        ++cd()[5];
-        start();
-    }
-}
 
 // ---------------------------------------------------------------------------------------------- part B
-
-// 5.1: puts the game into its late-join flow
-extern "C" U3X_FN void u3x_jip_enter(uintptr_t base) {
-    using namespace g35;
-    uint8_t *const manager = img(base, NG_MANAGER);
-    uint8_t *const net = img(base, NET_OBJECT);
-
-    fld<int16_t>(manager, 0x661c) = at<int16_t>(base + LOBBY_NETGAME);
-    game_call<void>(base + FN_JIP_SETUP);
-    at<uint8_t>(base + MATCH_SESSION + 0x1338) = 0;
-    fld<uint32_t>(net, 0x408) = 4;
-    game_call<void, void *, int, int, int, int, int>(base + FN_MATCH_SETUP, manager, 1, 1, 0, 0, 0);
-
-    const uint32_t now = at<uint32_t>(base + GAME_CLOCK);
-    fld<int32_t>(net, 0x2c) = static_cast<int32_t>(now + 9000u);
-    game_call<void, void *, uint32_t, int, int>(base + FN_SHOW_PAGE, img(base, MENU), PAGE_LATE_JOIN, 0, 0);
-    at<uint32_t>(base + NET_STATE) = 0x31;
-    at<uint32_t>(base + NET_STATE_SINCE) = now;
-
-    u3h_jip_started();
-    u3h_fj_note(L6, nullptr, nullptr, at<int32_t>(base + JIP_STATUS));
-}
 
 // 5.2: "is late join closed?" for Elimination; every other type is left to the game
 extern "C" U3X_FN int u3x_latejoin_closed(uintptr_t base, void *s, uint64_t *r) {
@@ -433,40 +334,3 @@ extern "C" U3X_FN int u3x_elim_round_end_hold(uintptr_t base, uint64_t *r) {
     return 1;
 }
 
-// 5.5: the HUD message of the Elimination wait
-extern "C" U3X_FN void u3x_elim_wait_text(uintptr_t base) {
-    using namespace g35;
-    if (ec()[0] & 4) return;
-
-    volatile uint8_t *const received = u3h_elim_received();
-    if (*received) {   // the host announced the wait: a guest sets it and does not announce it again
-        *received = 0;
-        u3x_elim_wait_set(base);
-        *u3h_elim_send() = 0;
-    }
-    if (!at<uint8_t>(base + NG_MANAGER + 0x354)) return;
-
-    uint8_t *const block = at<uint8_t *>(base + HUD + 0x238);
-    if (!block) return;
-    uint8_t *const msg = block + 0x25f0;
-    if (msg[0]) return;   // a message is up
-
-    if (!u3h_mp_code_is(base, FN_TEXT, CODE_TEXT)) return;
-    if (!u3h_mp_code_is(base, FN_STRNCPY, CODE_STRNCPY)) return;
-
-    uint8_t *const table = img(base, TEXT_TABLE);
-    const char *text = game_call<const char *, void *, uint32_t>(base + FN_TEXT, table, TEXT_ELIM_WAIT);
-    if (!text) text = fld<const char *>(table, 0x10);
-    if (!text) return;
-
-    at<uint8_t *>(base + HUD_IN_USE_A) = img(base, HUD);
-    at<uint8_t *>(base + HUD_IN_USE_B) = img(base, HUD);
-    game_call<void, void *, const char *, uint64_t>(base + FN_STRNCPY, msg, text, 0x80);
-    fld<uint8_t>(msg, 0x7f) = 0;
-    fld<uint32_t>(msg, 0x84) = 0xffffffffu;
-    fld<uint32_t>(msg, 0x80) = at<uint32_t>(base + GAME_CLOCK);
-    fld<uint32_t>(msg, 0x88) = 0;
-    fld<uint32_t>(msg, 0x8c) = 0;
-    fld<uint8_t>(msg, 0x90) = 0;
-    ++ec()[27];
-}

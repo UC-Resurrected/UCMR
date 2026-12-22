@@ -284,44 +284,7 @@ the walk ends. No entry: 0. Nothing is written.
 
 ### 4.4 `u3x_emblem_look(b, regs)`
 
-EM = image 0x17c3440. In this order:
-
-1. Off (3.10): return 0. Nothing else happens.
-2. OBJ = `regs[5]` as a pointer. Null: return 1 (no counter changes).
-3. D = the u64 at EM + 0x78 (default record). Choose four record values R0..R3: R2 = D, R3 = 0, and
-   - **match** (s32 at image 0x17d1868 equals 2): TEAM = game 0x737eb0(b + 0x17cb060); TP =
-     `u3x_emblem_team_player(b, TEAM)`; OWN = `u3x_emblem_object_player(b, OBJ)` (the game call first, then these
-     two). When OWN is null: R0 = R1 = D and the team player TP takes OWN's place. When the player so chosen is not
-     null: R1 = the u64 at player + 0x7f0, R0 = the u64 at player + 0x7e8 (they replace D; they may be 0). So: the
-     object's own player if it has one, else the team's emblem player, else the default record for both.
-   - **otherwise**: TAG = `u3x_emblem_tag(b, pointer at OBJ + 0x38, 0x32f2d823)`; R1 = the u64 at EM + 0x70; R0 =
-     the u64 at EM + 0x68 when TAG is 1, else R1.
-4. ec[133] plus 1; ec[141] = the u32 at OBJ + 0x30; ec[143] = the low 32 bits of OBJ's address; when the s32 at
-   image 0x17d1868 equals 2 (read again): ec[135] plus 1.
-5. Diagnostic only: M = pointer at OBJ + 0x130. When M is not null and the u32 at M + 0x18 is not 0: I = pointer
-   at M + 0x10; when I is not null, the byte at I + 0x60 is not 0 and the pointer at I + 0 is not null: X = game
-   0xe48ea0(that pointer); when X is not null: ec[144] = the u32 at X + 0xd4.
-6. For i = 0, 1, 2, ...:
-   1. N = the object's virtual 0x2c0 (OBJ). The call is made again at the start of EVERY round (so N + 1 calls for
-      a constant positive N, one call when N is 0 or negative). When N <= i (signed): the loop ends.
-   2. ec[134] = N.
-   3. R = R(i) when i < 4, else 0.
-   4. ec[145] = 3 when R is 0; else 2 when R equals the u64 at EM + 0x68 or the u64 at EM + 0x70 (read now);
-      else 1.
-   5. When R is 0: R = the u64 at EM + 0x78 (read now) and ec[142] plus 1.
-   6. When R is 0 or `u3h_emb_is_record(R)` is 0: next round.
-   7. TBL = the pointer at OBJ + 0x240 + 8·(i AND 7). Null: ec[136] plus 1, next round.
-   8. When i > 7: next round (tables beyond the eighth are never written; rounds 8 and up still do steps 1 to 7).
-   9. TEX = the u64 at R + 0 (the record's texture). 0: next round.
-   10. When the u64 at TBL + 8 is not 0: ec[140] plus 1. Then store TEX at TBL + 8. ec[119] plus 1; ec[138] = low
-       32 bits of TEX; ec[139] = high 32 bits.
-   11. SC = the pointer at image 0x17bcf10; when SC is not null and the pointer at SC + 0 equals OBJ: ec[137] plus
-       1.
-7. ec[118] plus 1. Return 1.
-
-Effect in words: render table 0 gets the slot 0 record's texture, table 1 the slot 1 record's, every further table
-(up to the eighth) the default record's; a record slot that is 0 falls back to the default record; a value that is
-not a record of the store, or a record without texture, leaves the table as it is.
+Described in `S16_emblem_look.md`, 1 (written again in December 2026).
 
 ### 4.5 Small services (strays; reached through the `u3h_` exports of 2.3)
 
@@ -340,67 +303,15 @@ not a record of the store, or a record without texture, leaves the table as it i
 
 ### 4.6 `u3x_emblem_players(b, s)`: player mode step
 
-IDX = the s32 at EM + 0x60, read first. Then Flag := 0 (3.4). Then exactly one of:
-
-**(a) IDX is −1: look for work.**
-1. J = the pointer at image 0x1b37530. When J is not null and the u64 at J + 0x20 is not 0: return (a texture load
-   is pending; nothing else this frame).
-2. For i = 0 .. 9: NP = `u3h_emb_np(b, i)`. Skip i when NP is null, or NP is not valid (3.5), or both of its
-   emblem records (u64 at NP + 0x7e8 and u64 at NP + 0x7f0) are non-zero. The first i not skipped is taken, in
-   this order:
-   1. store s32 i at EM + 0x60;
-   2. SRC = `u3h_emb_np(b, i)` (asked a second time, same index);
-   3. copy the 32 bytes at SRC + 0x980 to EM + 0x2c;
-   4. store s32 4 at EM + 0x28;
-   5. Flag := 1;
-   6. store u8 0 at EM + 2 (F), then u8 1 at EM + 1 (T);
-   7. `u3h_emb_new_records(b, 0x50, 0x80)`;
-   8. return.
-3. No player taken: return (the flag stays 0).
-
-**(b) IDX is not −1 and T (u8 at EM + 1) is 0: hand over.** For k = 0, then 1:
-1. R = the u64 at EM + 0x50 + 8·k. Unpin R (3.3).
-2. When F (u8 at EM + 2, read for each k) is 0: NP = `u3h_emb_np(b, IDX as u32)` (asked for each k); when NP is not
-   null: `u3h_emb_set_record(b, NP, k, R)` (also when R is 0), then ec[121] plus 1; when NP is null:
-   `u3h_emb_free_record(b, R)`.
-   When F is not 0: `u3h_emb_free_record(b, R)`.
-3. Store u64 0 at EM + 0x50 + 8·k.
-
-After both: store s32 −1 at EM + 0x60.
-
-**(c) IDX is not −1 and T is not 0:** store u8 0 at EM + 1. Nothing else.
+Described in `S16_emblem_look.md`, 2 (written again in December 2026).
 
 ### 4.7 `u3x_emblem_editor(b, s)`: editor compose request
 
-Nothing when the mode byte (u8 at EM + 0) is 0. Otherwise ec[120] plus 1, then by the countdown C (s32 at EM +
-0x84):
-
-- **C < 1** (a new request), in this order: C := 4; store s32 −1 at EM + 0x60; U = the menu user (3.1); store U at
-  EM + 0x4c; P = `u3h_emb_profile(b, U)`; when P is not null copy 32 bytes from P to EM + 8; store s32 4 at EM + 4;
-  Flag := 1; store u8 1 at EM + 1; `u3h_emb_new_records(b, 0x68, 0x100)`; `u3h_emb_bind(b, s)`.
-- **C >= 1** (a request is already running): C := 4. Nothing else: the layers are NOT read again and the flag is
-  not touched.
+Described in `S16_emblem_look.md`, 2 (written again in December 2026).
 
 ### 4.8 `u3x_emblem_update(b, s)`: per-frame update
 
-**Player mode** (u8 at EM + 0 is 0): unpin the u64 at EM + 0x68, unpin the u64 at EM + 0x70, then
-`u3x_emblem_players(b, s)`. Return.
-
-**Editor mode**, in this order:
-1. U = the menu user. When the u32 at EM + 0x4c differs from U: game 0x66c190(EM); store U at EM + 0x4c; P =
-   `u3h_emb_profile(b, U)`; when P is not null copy 32 bytes from P to EM + 8; store s32 4 at EM + 4;
-   `u3x_emblem_editor(b, s)`.
-2. Flag := 0.
-3. When the u64 at EM + 0x68 is 0: return.
-4. C = s32 at EM + 0x84; when C > 0 store C − 1 there (C below is the new value).
-5. A = the u64 at EM + 0x68, B = the u64 at EM + 0x70.
-6. When F (u8 at EM + 2) is 0:
-   - C >= 2: go on with step 7.
-   - C is 0: unpin A, unpin B, return.
-   - any other C (1 or negative): return.
-
-   When F is not 0: store s32 4 at EM + 0x84 (the request is kept alive) and go on with step 7.
-7. Pin A, pin B. T = the u8 at EM + 1. When T is 0: Flag := 1. Store at EM + 1 the value 1 when T was 0, else 0.
+Described in `S16_emblem_look.md`, 2 (written again in December 2026).
 
 ### 4.9 `u3x_emblem_sweep(b)`: free records nobody references
 
@@ -427,13 +338,7 @@ Nothing when the mode byte (u8 at EM + 0) is 0. Otherwise ec[120] plus 1, then b
 `u3x_emblem_default_record(b)`: R = `u3h_emb_ralloc(4)`. When R is not null: store u16 1 at R + 0x24, then
 `u3x_emb_texcreate(b, R, u3h_emb_zero(), 4)` (result ignored). Return R as a u64 (0 when the store is full).
 
-`u3x_emblem_netinit(b, s)`:
-1. Off: return 0 (the caller, G39, then runs the game's own emblem initialisation).
-2. When the u64 at EM + 0x78 is 0: store `u3h_emb_alloc_default(b)` there.
-3. `u3h_emb_bind(b, s)`; unpin the u64 at EM + 0x78; `u3h_emb_bind(b, s)` a second time.
-4. ec[127] plus 1.
-5. When the mode byte (u8 at EM + 0) is not 0: `u3x_emblem_editor(b, s)`, then ec[146] plus 1.
-6. Return 1.
+`u3x_emblem_netinit(b, s)` is described in `S16_emblem_look.md`, 2 (written again in December 2026).
 
 ### 4.12 `u3x_emblem_shutdown(b)`
 
@@ -538,28 +443,9 @@ Part B:
 
 ## 7. Behaviour that looks odd and must be kept
 
-1. 4.6 (a) asks `u3h_emb_np` twice for the chosen index.
-2. 4.6 (b) calls `u3h_emb_set_record` also when the slot value is 0 (the player's record k is then set to 0), and
-   calls `u3h_emb_np` and reads F again for each of the two slots.
-3. 4.6: a player with one record present and one missing is taken again; `u3h_emb_new_records` fills only the
-   empty manager slots, and the hand-over replaces (and frees) the record the player already had.
-4. 4.7: a new editor request sets IDX to −1 without touching the player slots. Records waiting there stay (still
-   pinned) and are reused by the next player pick; they are not freed by the sweep while the slots reference them.
-5. 4.7 with C >= 1 does not read the profile again; 4.8 step 1 copies the profile and then 4.7 (when C < 1) copies
-   it a second time.
-6. 4.8 step 6: C = 1 and a negative C return without pinning or unpinning; with F set the countdown is first
-   decremented and then set to 4.
-7. 4.4: the virtual 0x2c0 call is repeated every round; rounds 8 and above still count ec[134], ec[145], ec[142]
-   and ec[136] but never write; ec[135] reads the net state a second time; ec[145] compares against the editor
-   slots even during a match.
-8. 4.4 step 3: when the object has its own player, the team player is still computed (and the game's team call is
-   made) although unused.
-9. 4.1 and 4.9 read the net player array without testing the "multiplayer active" byte, 4.2 and `u3x_emb_np` do
+1. 4.1 and 4.9 read the net player array without testing the "multiplayer active" byte, 4.2 and `u3x_emb_np` do
    test it.
-10. 4.11 binds the tables twice around the unpin of the default record; the result of the texture creation is
-    ignored.
-11. 4.10: the shared-empty-texture step runs even when emblems are off.
-12. `u3x_emblem_players` ignores `s`; `u3x_emblem_look` ignores `regs[4]`.
+2. 4.10: the shared-empty-texture step runs even when emblems are off.
 
 ## 8. Open questions
 
@@ -572,18 +458,8 @@ Part B:
 
 ## Clarifications (tester, 2026-11-14)
 
-Old (v7.212) against new on a fake image (`reimpl2\G58\test_g58.cpp`): no missing or wrong fact found; every point
-of section 7 holds on both sides. Facts confirmed by test, in words:
-
-1. 4.6 (b): a player that stops being valid between the pick and the hand-over still gets the records; only a null
-   answer of `u3h_emb_np` (multiplayer inactive) or F set makes the hand-over free them.
-2. 4.6 (b): F is read again for slot 1 after the `u3h_emb_set_record` call of slot 0; when that call sets F, slot 1
-   is freed without a `u3h_emb_np` question.
-3. 4.7 / 4.13: an editor request that finds the store full leaves both editor slots 0; later updates return at
-   4.8 step 3 and later requests (C stays 4, so C >= 1) never ask for records again.
-4. 4.11: the pin of the default record (u16 1 at R + 0x24) is stored before `u3x_emb_texcreate` is called; the
+1. 4.11: the pin of the default record (u16 1 at R + 0x24) is stored before `u3x_emb_texcreate` is called; the
    texture creation's result changes nothing.
-5. With ten players, the two editor records and the default record in use (23 records), the store does not run
+2. With ten players, the two editor records and the default record in use (23 records), the store does not run
    full.
-6. Section 8.1 (ownership of the record store functions) cannot be settled by an old-against-new test; the test
-   stands in for them by the contracts of 2.3, the same for both sides.
+

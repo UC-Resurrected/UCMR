@@ -266,14 +266,7 @@ Diagnostic counters, all u32, all only ever incremented by 1 (or stored) by this
 
 ### 4.1 `u3x_session_members`
 
-1. When the session has no backend (pointer at +8 null) or no room id (u64 at +0x18 is 0): result 0, `out` untouched.
-2. Otherwise the 10 member slots are visited in slot order and every slot in use (byte +0x25 non-zero) is listed.
-   A slot is normally added at the end of the list. Exception: when the list already holds at least one member and
-   the slot's member id (+0x2c) equals the session's own member id (+0x12e4), the slot takes the FIRST place and the
-   member that was first goes to the end (the new last place); the members between keep their places. (Slots in
-   use A, B, Self, D give Self, B, A, D. An own slot that is the first one in use is simply first. If more than one
-   slot carries the own id, the rule applies to each in turn.)
-3. Result: the number of slots listed. Nothing but `out[0 .. result−1]` is written.
+Described in `S17_session_bits.md`, 1 (written again in December 2026).
 
 ### 4.2 `u3x_ec_find_np` (old `ec_find_np`)
 
@@ -283,34 +276,7 @@ member's key (member +0) by `u3x_key_equal(player key, member key)`, and its use
 
 ### 4.3 `u3x_ec_enter` (old `ec_enter`)
 
-In this order:
-
-1. Start time: when the net clock pointer (image 0x17c3580) is non-null, the s32 at clock +0xc is stored at
-   `st` +0x1c. When it is null the field keeps its value.
-2. When the code check of 3.5 passes for image 0x74b290, that function is called (no arguments).
-3. The byte at `st` +0x18 is set to 0.
-4. Readiness reset. The member list of the MATCH session is built (4.1). For each listed member, in list order:
-   - the net player of that member with user number 0 (4.2), when there is one, gets its byte +0x5ee set to 0;
-   - then, when the code check passes for image 0x7a3400, that function is called with (match session, member).
-     This call is made for every listed member, whether or not a net player was found. When it returns a record
-     whose byte at offset 25 is non-zero, the net player of that member with user number 1, when there is one, gets
-     its byte +0x5ee set to 0. (Check fails, null result or byte 0: nothing for user 1.)
-5. Party members without a player. Only when the u32 at image 0x17d603c equals 2: the member list of the PARTY
-   session is built and replaces the list of step 4 (also when it is empty). For each of its members, in list
-   order, that has no net player with user number 0: kick request (3.3) on the party session with that member's id
-   (member +0x2c) and flag 0; nd[32] is incremented for each request whose backend call was really made (not when
-   3.3 does nothing).
-6. Players without a member. Only when the net-active byte (image 0x17d5c61) is non-zero: for each of the 10 net
-   player records in index order that has user number 0 (s32 at +0x1e8 equals 0) and a non-zero net player id
-   (with user number 0 that is: the low 12 bits of the u32 at +0x1e4 are not all 0): when no member of the CURRENT
-   list (the party list when step 5 built one, else the match list of step 4) has this very record as its user-0
-   net player (4.2), a kick request is made on the MATCH session (always the match session) with the u32 at
-   player +0x5b0 as id and flag 1; nd[32] counts it as in step 5. With an empty current list every such player is
-   requested to be kicked.
-7. nd[33] is incremented and nd[34] is set to the u32 now at `st` +0x1c (read back from the state object, so it is
-   the old content when step 1 stored nothing).
-
-The record contents are read when they are needed (after the earlier steps' game calls), not before step 2.
+Described in `S17_session_bits.md`, 2 (written again in December 2026).
 
 ### 4.4 `u3x_members_check`
 
@@ -327,63 +293,11 @@ non-zero. Then:
 
 ### 4.5 `u3x_players_check`
 
-The net clock pointer (image 0x17c3580) is read once at the start; "net time now" below is the s32 at that object
-+0xc, or 0 when the pointer is null. The 10 net player records are handled in index order, each on its own. A
-record is skipped entirely (no effect) when any of these holds, tested on the state before anything is changed:
-
-- it is one of the two local players (its address equals the pointer at manager +0x370 or +0x378);
-- its joined byte (+0xe1) is 0, or its leaving byte (+0x5e4) is non-zero;
-- its net player id (3.1) is 0;
-- its connection id (s32 at +0x5b4) is −1.
-
-For the others, let E be the connection entry with that connection id (`u3x_entry_by_id`), possibly none, and "main"
-mean: the main player pointer (manager +0x380) is non-null and the net player id of the record it points to equals
-this record's id. Exactly one of the following cases applies:
-
-| Case | Condition | Effects |
-|---|---|---|
-| live | E exists and its lost byte (+6) is 0 | stamp, then the silence test below |
-| gone | (no E, or E's lost byte non-zero) and main | byte +0x5e4 of the player = 1; u32 at player +0x1e4 = 0; eb[122] + 1 |
-| lost, not main | E exists, lost byte non-zero, not main | stamp |
-| none | no E and not main | nothing |
-
-"Stamp" = the s32 at E +0xe0 (sub-object +0xa0) is set to net time now, and eb[123] + 1.
-
-Silence test (only in the case "live", after the stamp):
-
-1. Gate: it continues only when the s32 at image 0x17d5c98 is 0, or the game object pointer (image 0x1b24b80) is
-   non-null and its byte at +0x3a04 is non-zero. Otherwise nothing more for this player, and `u3h_link_timeout` is
-   NOT called.
-2. `u3h_link_timeout(base, E)` is called (exactly once for this player in this run). Result 0: nothing more.
-3. Result non-zero: when the player's byte +0x1ec is non-zero, nothing more. Otherwise, when `u3x_session_host` is
-   true for the match session: `u3x_session_kick(match session, the u32 at player +0x1e4)` (the whole word, not
-   only its low 12 bits) and eb[124] + 1 (counted also when the kick request does nothing); when it is false: E's
-   lost byte (+6) is set to 1 and eb[125] + 1.
-
-`u3h_link_timeout` is called in no other situation (not for skipped players, not in the other three cases).
+Described in `S17_session_bits.md`, 3 (written again in December 2026).
 
 ### 4.6 `u3x_gt_base_write`
 
-Let out = u32 at sub +8 and acked = u32 at sub +0x18 on entry. The window is open when (out − acked) modulo 2^32 is
-less than 31.
-
-**Window full** (not open): `u3x_gt_header(sub, b, 0)` is called (header with flag 0 and the unchanged sequence
-numbers), eb[118] + 1. Nothing else.
-
-**Window open**, in this order:
-
-1. sub +8 = out + 1 (call it N).
-2. `u3x_gt_header(sub, b, 1)`: it therefore writes N AND 0x7ff as the sequence.
-3. The u32 at sub +0x1c + 4·(N AND 31) is set to the in sequence (u32 at sub +0xc).
-4. `u3h_gt_stamp(base, sub, 0xa4)`.
-5. Virtual slot 0 of the sub-object is called (sub). A null result ends the function here: no record, no payload,
-   no counter (steps 1 to 4 stay done).
-6. The record is filled and appended to the in-flight list, all before step 7, using the sub-object's fields as
-   they are after step 5: record +4 = N; when the list head (sub +0x100) is null the record becomes the head,
-   otherwise the pointer at (current tail, sub +0x108) +8 is set to the record; the tail becomes the record;
-   record +0 = the u32 at sub +0xa0; record +8 = null.
-7. Virtual slot 2 is called with (sub, b, record); result ignored.
-8. eb[101] + 1.
+Described in `S17_session_bits.md`, 4 (written again in December 2026).
 
 ### 4.7 `u3x_gt_base_header`
 
@@ -533,23 +447,11 @@ values and the order and arguments of every call.
 
 ## 6. Old-code peculiarities to keep (or known to be without effect)
 
-1. `u3x_session_members` does not keep the slot order behind the own member: the displaced first member lands at the
-   end (4.1). Callers that send kicks or messages in list order show this order. Keep.
-2. `ec_enter`: the last loop compares against the party list when the mode word is 2 but always kicks from the match
-   session; with an empty list it requests a kick for every user-0 player that has an id; it uses player +0x5b0 as
-   the id while the monitor's silence kick (4.5) uses the whole word at player +0x1e4. Keep all three.
-3. `ec_enter` counts nd[32] only for backend calls really made; the monitor's counters eb[121] and eb[124] count
-   every attempt. Keep both.
-4. `ec_enter` kept comparing all members after a match was found, and tested "id non-zero" with the full id formula
-   before the user-number test. Both have no observable effect; the conditions of 4.3 step 6 are equivalent.
+1 to 4. (gone with the functions of 4.1 and 4.3)
 5. `u3x_members_check` also computed the connection state of each member (2 when the entry is active and has a link
    handle, else −1) and used it only when no entry exists, where it is always −1. No observable effect; the rule of
    4.4 is complete.
-6. `u3x_players_check` repeated, after the stamp / gone mark, the tests "joined", "id non-zero" (with the id word
-   just cleared, without re-testing the leaving byte), "entry exists", "lost byte 0", and later "is a local
-   player". After a gone mark or a lost-entry stamp the lost-byte / entry tests always end the player's handling,
-   and after a live stamp none of them can fail, so the table and the silence test of 4.5 are the complete
-   behaviour.
+6. (gone)
 7. `u3x_gt_base_header`: for a bit index of 32 or more (c ≥ 33) the old code shifts a 32-bit one by that amount,
    which the language leaves undefined (on x86 the index is taken modulo 32). This cannot occur while the object is
    consistent: step 3 limits A to the out sequence and 4.6 keeps (out − acked) at 31 or less, so c ≤ 31. Tests keep
@@ -575,22 +477,7 @@ counts as behaviour: how many such calls are made, and in which order, is part o
    `u3x_key_equal(record + 0x5b8, member)` (player key as first argument, member key as second). The user number is
    looked at only when that call answered non-zero. So the function makes (index of the record returned + 1) calls,
    and 10 calls when it returns null, whatever the user numbers are.
-2. 4.3, code checks. `u3h_mp_code_is` is called once for image 0x74b290 (step 2) and then once per listed match
-   member for image 0x7a3400: after that member's user-0 lookup and readiness reset, immediately before the call it
-   guards. Each answer is used for that one member (it is not remembered: with answers pass, fail, pass the function
-   is called for the first and third member). No such call for an empty list and none in steps 5 to 7. In total
-   1 + (number of listed match members) calls.
-3. 4.3 step 6, id test. The Enter makes no call to `u3x_net_player_id`; the test is made in place on the record's
-   fields.
-4. 4.3 step 6, member search. For every examined player (user number 0, id not 0) the user-0 lookup of 4.2 is made
-   for EVERY member of the current list, in list order, also after one of them has returned this record (section
-   6, item 4). The outcome is the same as stopping at the first match, but the `u3x_key_equal` calls for the
-   remaining members are made.
-5. 4.3, read moments. The mode word and the net-active byte are read once each, when their step starts. A session's
-   backend pointer and that backend's function table pointer are read afresh at every kick request; a member's id
-   and a player's fields are read when that member / player is handled (after the earlier game calls). nd[33] is
-   incremented and nd[34] stored at the very end; nd[34] is the word found at `st` +0x1c at that moment, so a value
-   a game call left there wins over the net time stored in step 1.
+2 to 5. (gone)
 6. 4.4, gate. `u3x_session_host(match session)` is called first on every call, also when `arg` is 0; `arg` is tested
    after it.
 7. 4.4, own member. The lookup `u3x_find_member(session, own member id)` is made (once) whenever the room id is
@@ -601,22 +488,7 @@ counts as behaviour: how many such calls are made, and in which order, is part o
    when an entry with that id exists, is active (byte +4) and has a non-zero s32 at +0x34, else -1, and makes its own
    `u3x_entry_by_id` call. Its answer never changes the outcome (section 6, item 5). The connection id is read once
    per member; the member id is read at the moment of the kick.
-9. 4.5, net time. The clock POINTER (image 0x17c3580) is read once, at the start. The time (s32 at +0xc of that
-   object) is read at each stamp. A stamp made after an earlier player's `u3h_link_timeout` or `u3x_session_kick`
-   call therefore carries the time as it is at that moment; a change of the pointer during the run is not seen.
-10. 4.5, manager pointers. The two local-player pointers (manager +0x370, +0x378) are read afresh for each record
-    when its turn comes. The main pointer (+0x380) is read afresh for each record that reaches the cases without a
-    usable link (no entry, or lost byte set); it is not read for a live link. The repeated "is a local player" test
-    of section 6, item 6 comes after a non-zero `u3h_link_timeout` answer and reads the two pointers again; it can
-    only matter if `u3h_link_timeout` itself made that very record a local player (the real one only keeps its own
-    per-entry times).
-11. 4.5, ids. The old players check makes NO call to `u3x_net_player_id`: the rule of 3.1 is evaluated in place for
-    the record and for the main record. The values are the ones `u3x_net_player_id` gives.
-12. 4.5, order for a live link: `u3x_entry_by_id`; stamp; gate; `u3h_link_timeout`; byte +0x1ec (read after the
-    timeout call); `u3x_session_host` (asked only for a player that timed out and has byte +0x1ec = 0, once per such
-    player); then the word at +0x1e4 is read and `u3x_session_kick` called; then eb[124].
-13. 4.6 holds as written. In addition: the function table pointer of the sub-object is read afresh for slot 0 and
-    for slot 2; the list head, the tail and the tag source (+0xa0) are read after slot 0 has returned.
+9 to 13. (gone)
 14. 4.7 holds as written. In addition: the function table pointer is read afresh at each slot 3 / 4 call; the
     counter at +0xb0 / +0xac is read and incremented after the slot call has returned; because the list head is
     read afresh at each step, a head changed by a slot 3 / 4 callee or by the allocator is the one taken next.

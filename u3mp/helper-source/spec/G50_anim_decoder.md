@@ -264,65 +264,11 @@ must still be written exactly as stated (they are observable).
 
 ### 4.4 `u3x_decode_anim`: start and header
 
-1. `u3x_v_begin(visitor)`; visitor instance base = `a4`, depth base = `a5`.
-2. If `nbytes` is 0: `u3x_v_error(visitor, 12)` and return (`ec[101]` is not written).
-3. Set up a reader with `u3x_bits_init(reader, bits, nbytes)` and read the header of 3.3 in order: W; attached
-   and, if set, the attach id (visitor attach id = it, else 0); the bound frame into the visitor's frame; if
-   `flags` bit 0 the camera frame, zoom byte and aim vector (discarded); N; direct; the N ids; the "one type" bit
-   and the type field(s), so that every entry i < N has an id and a type (a 32-bit replacement value is taken as it
-   is, even when it is below 7). No error is tested during the header: failed reads give 0 and the walk goes on.
-4. Read the first command code (2 bits) and, if it is 3, its sub code (3 bits). The "current sub code" starts as
-   6 and changes only when a code 3 is read.
+Described in `S15_pose_stream.md`, chapters 4 and 6 (written again in December 2026).
 
 ### 4.5 `u3x_decode_anim`: the command loop
 
-State: next list entry E = 0 (u32), depth D = 0 (u32, wraps like unsigned arithmetic).
-
-Repeat while the visitor's abort flag is clear and the current sub code is not 1:
-
-1. If the reader's error word is set: `u3x_v_error(visitor, 1)`; stop. Else if the visitor's error is non-zero:
-   stop.
-2. Handle the command:
-
-   **Anim (code 2) or marker anim (code 3, sub 5)**
-   a. If not direct: E = the index field. If E ≥ N: error 11; stop.
-   b. t = type of entry E, id = id of entry E. Group = `tabs[t]` when t < 7, else `u3x_art_group_sid(base, t)`.
-      Null: error 3; stop.
-   c. Anim: if id is 0xfff: `u3x_anim_by_index(tabs[0], a6)` when `tabs[0]` is non-null, else none. Otherwise, W
-      clear: `u3x_anim_by_index(group, id)`; W set: `u3x_anim_by_sid(group, id)`. No anim, or an anim whose clip
-      pointer (+0x28) is null: error 4; stop.
-   d. Phase: read and de-quantise it by 3.3 (width from `u3x_v_frames(anim)` when W is clear).
-   e. If the anim's flag bit 2 is set (streamed): id4 = u32 at anim +0x18; record =
-      `u3x_stream_record(base, id4)`. With a record: phase = u32 at record +0x20, then anim = game function
-      0xfd4c60(anim, id4, pointer to the phase word) (the function may change the phase; the anim may come back
-      null). Without a record: phase = 0 and anim = null.
-   f. If the reader's error word is set: error 1; stop. (Steps b to e have run with the zeros the failed reads
-      returned, including a possible call of 0xfd4c60.)
-   g. E += 1. Code 2: `u3x_v_anim(visitor, phase, anim, D)`; marker anim:
-      `u3x_v_mark(visitor, phase, anim, D, a7)`. Then D += 1.
-
-   **Blend (code 0 or 1)**
-   a. If D < 2: error 2; stop.
-   b. Read order. Order 1: a = D − 1, b = D − 2. Order 0: a = D − 2, b = D − 1.
-   c. Read target. Target 1: into = a; target 0: into = b. If "into" is the smaller of the two slot numbers
-      (D − 2): D −= 1.
-   d. Read mode (mapped by 3.3). Code 0: read the 8-bit weight and de-quantise it; code 1: weight = 0x3f800000.
-   e. If the reader's error word is set: error 1; stop.
-   f. `u3x_v_blend(visitor, weight, a, b, into, mode)` (with the slot numbers computed before the change of D).
-
-   **Code 3, sub 0**: read the 2-bit "back" value d. If D − 1 < d as unsigned 32-bit numbers: nothing (v7.239; the
-   PS3 decoder only asserts here, and stopping gave up whole NPC states). Else `u3x_v_sub0(visitor, D − d − 1)`.
-   (D = 0 never skips: D − 1 wraps to the largest number.)
-   **Sub 2**: `u3x_v_sub2(visitor)`. **Sub 3**: `u3x_v_sub3(visitor, D)`, then D += 1.
-   **Sub 4**: D −= 1, then `u3x_v_sub4(visitor)`. **Sub 6, 7** (and sub 5 is handled above): nothing.
-
-3. Read the next command code and, if it is 3, its sub code. This read happens after every handled command,
-   before the loop's conditions are tested again (also when the visitor has just set abort).
-
-After the loop, however it ended: if the reader's error word is set and the visitor's error is 0:
-`u3x_v_error(visitor, 1)`. Then `ec[101]` = the reader's bit position.
-
-"error k; stop" = `u3x_v_error(visitor, k)` and leave the loop (the after-loop steps still run).
+Described in `S15_pose_stream.md`, chapters 4 and 6 (written again in December 2026).
 
 ### 4.6 The three small visitor functions (strays)
 

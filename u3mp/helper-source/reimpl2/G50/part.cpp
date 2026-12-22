@@ -1,4 +1,4 @@
-// G50: anim state decoder and its entry points (written from spec/G50_anim_decoder.md).
+// G50: the entry points of the anim state decoder (written from spec/G50_anim_decoder.md).
 
 extern "C" {
 uint8_t *u3h_ext(void);
@@ -8,29 +8,12 @@ uint64_t u3h_call_f32(uintptr_t fn, uint32_t f0, uint64_t a0, uint64_t a1, uint6
 uint32_t u3h_anim_pack(uintptr_t base, uint8_t *msg, uint8_t *stream, uint8_t *actor, uint8_t **tabs);
 uint32_t *u3h_repl_error(void);
 void u3h_repl_loop(uintptr_t base, uint8_t *actor, uint8_t **tabs, uint8_t *msg, uint32_t bits);
-void u3x_bits_init(void *reader, uint8_t *buf, uint32_t nbytes);
-uint32_t u3x_bits_read(void *reader, uint32_t n);
-void u3x_bits_frame(uintptr_t base, void *reader, uint8_t *frame);
-void u3x_bits_vector(uintptr_t base, void *reader, uint8_t *vec);
-void u3x_frame_fresh(uint8_t *frame);
-uint8_t *u3x_art_group_sid(uintptr_t base, uint32_t sid);
-uint8_t *u3x_anim_by_index(uint8_t *group, int32_t index);
-uint8_t *u3x_anim_by_sid(uint8_t *group, uint32_t sid);
-uint8_t *u3x_stream_record(uintptr_t base, uint32_t id);
 uint32_t u3x_v_frames(const uint8_t *anim);
-void u3x_v_begin(void *visitor);
-void u3x_v_blend(void *visitor, uint32_t weight, uint32_t a, uint32_t b, uint32_t into, uint32_t mode);
-void u3x_v_mark(void *visitor, uint32_t phase, uint8_t *anim, uint32_t depth, int32_t a7);
-void u3x_v_sub0(void *visitor, uint32_t x);
-void u3x_v_sub2(void *visitor);
-void u3x_v_sub4(void *visitor);
 void u3x_v_push(void *visitor, uint32_t phase, uint8_t *anim);
 void u3x_v_pose(void *visitor, uint32_t frame, uint8_t *anim, uint32_t index);
 void u3x_v_bind(void *visitor, uint32_t index);
 void u3x_v_sample(void *visitor, uint32_t phase, uint8_t *anim, uint32_t depth);
 
-void u3x_decode_anim(void *visitor, uint8_t *bits, uint32_t nbytes, uint32_t flags, uint8_t **tabs, int32_t a4,
-                     int32_t a5, int32_t a6, int32_t a7);
 void u3x_apply_decode(uintptr_t base, const uint64_t *regs);
 int u3x_blended_locator(uintptr_t base, uint64_t *regs);
 void u3x_npc_bits(uintptr_t base, const uint64_t *regs);
@@ -65,13 +48,6 @@ static_assert(__builtin_offsetof(Visitor, abort) == 0x14c);
 static_assert(__builtin_offsetof(Visitor, kind) == 0x150);
 static_assert(__builtin_offsetof(Visitor, error) == 0x154);
 
-// G51's bit reader record: only its position and error words are read here
-struct alignas(8) Reader {
-    uint8_t raw[0x20];
-    uint32_t position() const { return rd<uint32_t>(raw, 8); }
-    bool failed() const { return rd<uint32_t>(raw, 0x18) != 0; }
-};
-
 // the bit stream block the packer writes through
 struct alignas(16) PackBlock {
     uint8_t *buffer;
@@ -86,32 +62,12 @@ struct alignas(16) Locator {
 constexpr uint32_t SNAPSHOT_SIZE = 0x3f0, SNAPSHOT_COUNT = 6, SNAPSHOTS_AT = 0xb0;
 constexpr uint32_t ENTRY_AREA_AT = 0x10, ENTRY_AREA_SIZE = 0x214;
 constexpr uint32_t TABS_AT = 0x68;
-constexpr uint32_t DEFAULT_ANIM = 0xfff;
 
 inline uint32_t *ec() { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450); }
-
-// a w-bit quantised value as a float pattern: q * (1 / (2^w - 1)), the constant rounded to float first
-inline uint32_t dequantise(uint32_t q, uint32_t width) {
-    const uint32_t step = width == 4 ? 0x3d888889u : width == 8 ? 0x3b808081u : 0x37800080u;
-    return f_mul(f_from_int(static_cast<int32_t>(q)), step);
-}
 
 // frame of a phase: phase * (frames - 1), the subtraction first
 inline uint32_t frame_of_phase(uint32_t phase, const uint8_t *anim) {
     return f_mul(phase, f_sub(f_from_int(static_cast<int32_t>(u3x_v_frames(anim))), F_ONE));
-}
-
-// a type field: 3 bits, 7 = replaced by the 32 bits that follow
-inline uint32_t read_type(Reader *r) {
-    const uint32_t t = u3x_bits_read(r, 3);
-    return t == 7 ? u3x_bits_read(r, 32) : t;
-}
-
-// a command code; the sub code changes only with code 3
-inline uint32_t read_command(Reader *r, uint32_t *sub) {
-    const uint32_t code = u3x_bits_read(r, 2);
-    if (code == 3) *sub = u3x_bits_read(r, 3);
-    return code;
 }
 
 inline void zero_bytes(uint8_t *p, uint32_t n) {
@@ -166,119 +122,6 @@ extern "C" U3X_FN void u3x_v_sub3(void *visitor, uint32_t depth) {
     if (v->kind != 1) return;
     if (depth + static_cast<uint32_t>(v->depth_base) > 6) u3x_v_error(v, 6);
     else u3x_v_bind(v, depth + static_cast<uint32_t>(v->instance_base));
-}
-
-extern "C" U3X_FN void u3x_decode_anim(void *visitor, uint8_t *bits, uint32_t nbytes, uint32_t flags, uint8_t **tabs,
-                                       int32_t a4, int32_t a5, int32_t a6, int32_t a7) {
-    using namespace g50;
-    Visitor *v = static_cast<Visitor *>(visitor);
-    const uintptr_t base = v->base;   // image base as it is before u3x_v_begin
-    u3x_v_begin(v);
-    v->instance_base = a4;
-    v->depth_base = a5;
-    if (!nbytes) { u3x_v_error(v, 12); return; }
-
-    // ---- header (no error test: failed reads give 0 and the walk goes on)
-    Reader reader;
-    Reader *r = &reader;
-    u3x_bits_init(r, bits, nbytes);
-    const bool wide = u3x_bits_read(r, 1) != 0;
-    v->attach_id = u3x_bits_read(r, 1) ? u3x_bits_read(r, 13) : 0;
-    u3x_bits_frame(base, r, v->frame);
-    if (flags & 1) {   // camera block: read and dropped
-        alignas(16) uint8_t camera[0x60];
-        alignas(16) uint8_t aim[0x10];
-        u3x_frame_fresh(camera);
-        u3x_bits_frame(base, r, camera);
-        u3x_bits_read(r, 8);
-        u3x_bits_vector(base, r, aim);
-    }
-    const uint32_t count = u3x_bits_read(r, 5);
-    const bool direct = u3x_bits_read(r, 1) != 0;
-    uint32_t ids[31], types[31];
-    for (uint32_t i = 0; i < count; ++i) ids[i] = u3x_bits_read(r, wide ? 32 : 12);
-    if (u3x_bits_read(r, 1)) {
-        const uint32_t t = read_type(r);
-        for (uint32_t i = 0; i < count; ++i) types[i] = t;
-    } else {
-        for (uint32_t i = 0; i < count; ++i) types[i] = read_type(r);
-    }
-    const uint32_t index_bits = count <= 2 ? 1 : count <= 4 ? 2 : count <= 8 ? 3 : count <= 16 ? 4 : 5;
-
-    // ---- commands
-    uint32_t sub = 6;
-    uint32_t code = read_command(r, &sub);
-    uint32_t entry = 0, depth = 0;
-    while (!v->abort && sub != 1) {
-        if (reader.failed()) { u3x_v_error(v, 1); break; }
-        if (v->error) break;
-
-        const bool marker_anim = code == 3 && sub == 5;
-        if (code == 2 || marker_anim) {
-            if (!direct) entry = u3x_bits_read(r, index_bits);
-            if (entry >= count) { u3x_v_error(v, 11); break; }
-            const uint32_t type = types[entry], id = ids[entry];
-            uint8_t *group = type < 7 ? tabs[type] : u3x_art_group_sid(base, type);
-            if (!group) { u3x_v_error(v, 3); break; }
-            uint8_t *anim;
-            if (id == DEFAULT_ANIM) anim = tabs[0] ? u3x_anim_by_index(tabs[0], a6) : nullptr;
-            else if (wide) anim = u3x_anim_by_sid(group, id);
-            else anim = u3x_anim_by_index(group, static_cast<int32_t>(id));
-            if (!anim || !rd<uint8_t *>(anim, 0x28)) { u3x_v_error(v, 4); break; }
-
-            uint32_t width = 16;
-            if (!wide) {
-                const uint32_t frames = u3x_v_frames(anim);
-                width = frames <= 8 ? 4 : frames <= 64 ? 8 : 16;
-            }
-            uint32_t phase = dequantise(u3x_bits_read(r, width), width);
-
-            if (rd<uint32_t>(anim, 0x24) & 4) {   // streamed: the game's record gives phase and chunk
-                const uint32_t anim_id = rd<uint32_t>(anim, 0x18);
-                const uint8_t *record = u3x_stream_record(base, anim_id);
-                if (record) {
-                    phase = rd<uint32_t>(record, 0x20);
-                    anim = game_call<uint8_t *>(base + 0xfd4c60, anim, anim_id, &phase);
-                } else {
-                    phase = 0;
-                    anim = nullptr;
-                }
-            }
-            if (reader.failed()) { u3x_v_error(v, 1); break; }
-            entry += 1;
-            if (marker_anim) u3x_v_mark(v, phase, anim, depth, a7);
-            else u3x_v_anim(v, phase, anim, depth);
-            depth += 1;
-        } else if (code < 2) {   // blend: code 0 with a weight, code 1 with weight 1.0
-            if (depth < 2) { u3x_v_error(v, 2); break; }
-            const uint32_t low = depth - 2, high = depth - 1;
-            const bool swapped = u3x_bits_read(r, 1) != 0;
-            const uint32_t a = swapped ? high : low, b = swapped ? low : high;
-            const uint32_t into = u3x_bits_read(r, 1) ? a : b;
-            if (into == low) depth -= 1;
-            const uint32_t wire_mode = u3x_bits_read(r, 2);
-            const uint32_t mode = wire_mode == 1 ? 2 : wire_mode == 2 ? 6 : 1;
-            const uint32_t weight = code == 0 ? dequantise(u3x_bits_read(r, 8), 8) : F_ONE;
-            if (reader.failed()) { u3x_v_error(v, 1); break; }
-            u3x_v_blend(v, weight, a, b, into, mode);
-        } else if (sub == 0) {   // reference to an earlier slot (depth 0 wraps and never fails)
-            const uint32_t back = u3x_bits_read(r, 2);
-            if (depth - 1 < back) { u3x_v_error(v, 5); break; }
-            u3x_v_sub0(v, depth - back - 1);
-        } else if (sub == 2) {
-            u3x_v_sub2(v);
-        } else if (sub == 3) {
-            u3x_v_sub3(v, depth);
-            depth += 1;
-        } else if (sub == 4) {
-            depth -= 1;
-            u3x_v_sub4(v);
-        }
-        code = read_command(r, &sub);
-    }
-
-    if (reader.failed() && !v->error) u3x_v_error(v, 1);
-    ec()[101] = reader.position();
 }
 
 extern "C" U3X_FN void u3x_apply_decode(uintptr_t base, const uint64_t *regs) {

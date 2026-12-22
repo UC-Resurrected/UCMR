@@ -38,9 +38,7 @@ constexpr uintptr_t G_CAMERA_MODE = 0x17c5a10, G_PLAY_SPEED = 0x16e716c, G_CAMER
                     G_FOLLOW_PARAMS = 0x1b5b4d0, G_FIXED_PARAMS = 0x1b5b6c0, G_RERECORDING = 0x17c5d00,
                     G_RECORD_STREAM = 0x1b68840, G_RERECORD_STREAM = 0x17c3850, G_READ_POSITION = 0x17c3840,
                     G_WRITER_STAMP = 0x17c3c58, G_NET_MANAGER = 0x17cb060, G_NET_MANAGER_PTR = 0x16e2f50,
-                    G_HUD = 0x1805fa0, G_GAME = 0x1b24b98, G_CLASS_REGISTRY = 0x1b3efd8,
-                    G_PAUSE_REQUEST = 0x17c3571, G_PAUSE_COMPANION = 0x17c3572,
-                    G_CLOCK0_SCALE = 0x17b4adc, G_CLOCK1_SCALE = 0x17b4b1c;
+                    G_HUD = 0x1805fa0, G_GAME = 0x1b24b98, G_CLASS_REGISTRY = 0x1b3efd8;
 
 constexpr uintptr_t TRACKERS = 0x390, TRACKER_SIZE = 0x9c0;
 constexpr int TRACKER_COUNT = 10;
@@ -298,28 +296,3 @@ U3X_FN void u3x_bookmark_create(uintptr_t base, uint8_t *bm, int32_t t) {
     at<uint8_t *>(base + G_RECORD_STREAM) = nullptr;
 }
 
-// ---- screenshot request (spec 4.12): no photo utility here, so every step takes the failure path.
-U3X_FN int u3x_rp_screenshot_step(uintptr_t base, uint8_t *st, uint8_t *own) {
-    using namespace film_helpers;
-    static_cast<void>(st);
-    put<uint8_t>(own, 0x1bc, 0);
-    at<uint8_t>(base + G_PAUSE_COMPANION) = 1;
-    at<uint8_t>(base + G_PAUSE_REQUEST) = 1;
-
-    uint32_t stopped = 0;   // time scale 0.0 for clock 1, then clock 0
-    u3x_ovr_scale(base, reinterpret_cast<uint8_t *>(base + G_CLOCK1_SCALE), &stopped);
-    u3x_ovr_scale(base, reinterpret_cast<uint8_t *>(base + G_CLOCK0_SCALE), &stopped);
-
-    const int32_t state = rd<int32_t>(own, 0x1b4);
-    if (state == 0) {
-        put<int32_t>(own, 0x1b4, 1);
-    } else if (state == 1) {
-        put<int32_t>(own, 0x1b4, 10);
-    } else if (state == 10 || state == 12 || state == 14) {
-        put<int32_t>(own, 0x1b4, state + 1);
-        put<uint8_t>(own, 0x1b2, 0);
-    }
-
-    *u3x_rp_pad(base) = 0;
-    return 1;
-}

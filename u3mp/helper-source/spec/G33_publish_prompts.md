@@ -399,50 +399,11 @@ B = the image base stored in the helper's state block (u64 at ext + 0x21b0).
 **`u3x_native_underwater`.** n[1] += 1. B is 0: return 0. Otherwise r = the u8 result of game function
 0x1221430(first argument); n[2] = r (0 .. 255); return 1 when r is non-zero, else 0.
 
-**`u3x_native_disable_zipline`.** n[3] += 1. B is 0: return 0. Otherwise:
-
-1. player = first argument; n[4] = player (as u32). The setting = the byte at image 0x17fad00 + 0x20 · player +
-   0xf (player as a signed 64-bit number; it is not range checked).
-2. weight = the u32 at image 0x14481f0.
-3. **Cancel the pending change.** Game function 0x12284e0 through a call block: float slot 0 = weight; integers
-   (0x309861e2, address of the setting, address of a byte that holds 0, 1, B + 0x12284c0, B + 0x1228ca0); both
-   stack slots 0; every other slot 0. When it returns an entry: its u32 at +0x28 = 0 and bit 3 (value 8) of its u8
-   at +0x49 is set (the other bits kept).
-4. **Queue the value 1.** Game function 0x12284e0 again: float slot 0 = weight; integers (0x4d95edb1, address of
-   the setting, address of a byte that holds 1, 1, B + 0x12284c0, B + 0x12284d0); both stack slots 0. When it
-   returns an entry: its u8 at +0x49 = (old value AND 0xdb) OR 4; its u32 at +0x28 = 101; its s32 at +0x10 = 9 +
-   the current tick count (the s32 at +0x94 of the clock object whose pointer is at image 0x1b24b98; 0 when that
-   pointer is null); n[5] += 1.
-5. Return 0.
-
-The two value bytes only have to be valid during their call. A null entry from either call: that call's
-after-work is skipped, the rest goes on.
+**`u3x_native_disable_zipline`** is described in `S19_menu_bits.md`, 12 (written again in December 2026).
 
 ### 4.12 `u3x_hud_spotted` (part C)
 
-h[0] += 1. Then, each test ending the function with nothing more when it fails, in this order:
-
-1. settings = game function 0x11f2e30(0x9353ed16); null: end.
-2. object = the pointer at settings + 0x78; hud = the pointer at image 0x1806480; either null: end.
-3. screen = the s32 at hud + 0x1d0; not 0 and not 1: end.
-4. player = the pointer at image 0x17cb3d0 + 8 · screen; null: end. `u3h_spot_flag(base, player)` is 0: end.
-5. element = the pointer at object + 0x158; null: end.
-
-Then the element is drawn:
-
-- image = the u32 at element + 4.
-- index = the position (from 0) of the first entry of the HUD image table (3.4) whose image id equals image; −1
-  when there is none, when the directory pointer is null, when the table pointer is null, when the count is 0 or
-  when the entries pointer is null.
-- h[2] = image; h[3] = index (as u32); h[1] += 1.
-- One call of game function 0x11b8dd0 through a call block: integers (0, image zero-extended to 64 bits, index
-  as an unsigned 32-bit value (so −1 is 0xffffffff), the address of a 16-byte aligned copy of the four u32 at
-  element + 0x30 .. + 0x3f (the colour), 1 when the s32 at element + 0x24 is non-zero else 0, 1); float slot 0 =
-  the 8 bytes at element + 0x1c (position x, y); float slot 1 = the 8 bytes at element + 0x14 (width, height);
-  float slot 2 = the 8 bytes at element + 0x28 (direction pair); float slot 3 = 0; float slot 4 = 0x3f800000 in
-  both halves (1.0, 1.0); stack slots 0. All values are copied as they are.
-
-The element is drawn even when its image is not in the table (index −1).
+Described in `S19_menu_bits.md`, 11 (written again in December 2026).
 
 ## 5. Test scenarios
 

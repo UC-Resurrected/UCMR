@@ -310,67 +310,11 @@ Otherwise nothing. The handle words are not changed.
 
 ### 4.4 `u3x_coop_spectate` (part A)
 
-N = `u3x_hunter_count(base)`; screen = s32 at `p` + 0x1e8; "sel" = the s32 at `p` + 0x600; PAGE = 0xd3a938b7 (the
-hunter class page). First c[13] = N, always.
-
-**Not spectating** (the round state is not 2, or N is 0), in this order:
-1. `u3x_menu_page(menu)` is PAGE: `u3x_menu_back(base, menu, 0)`, then `u3x_menu_close(base, menu)`.
-2. sel is not 0 and the camera handle is valid: the camera kill of 4.3.
-3. sel = 0. Result 0.
-
-**Spectating** (round state 2 and N not 0), in this order:
-1. c[3] += 1.
-2. sel is 0, or `u3x_hunter_index(base, sel)` equals N: sel = `u3x_hunter_id(base, 0)`, then the camera kill of
-   4.3.
-3. The camera handle is not valid (also right after step 2): `u3h_cam_fixed(base, s, p, 0)`.
-4. Exactly one of these, the first whose condition holds (none may hold):
-   - **Cycle**: `u3x_menu_page(menu)` is PAGE and `u3x_menu_open(menu)` is 1. Pressed =
-     `u3x_pad_pressed(base, screen)`. Right (0x20) set: target = index of sel + 1. Else left (0x80) set: target =
-     index of sel − 1. Neither: nothing. With a target: below 0 becomes N − 1; N or above becomes 0; sel =
-     `u3x_hunter_id(base, target)`; c[6] += 1; `u3h_cam_fixed(base, s, p, 0)`. Right wins when both are set.
-     "Index of sel" is `u3x_hunter_index(base, sel)` (with more than 32 AIs and sel not among the first 32 it is
-     32: kept as it is).
-   - **Open the page**: the u8 at `p` + 0x60c is 0, `menu` is not null and `u3x_menu_open(menu)` is 0:
-     `u3x_menu_show(base, menu, PAGE)`; the s32 at `menu` + 0x2694 (the menu's user) = screen; c[4] += 1;
-     `u3h_cam_fixed(base, s, p, 0)`.
-   - **Ask the host**: `u3x_menu_open(menu)` is 0, the u8 at `p` + 0x5fd is 0, the u8 at `p` + 0x60c is not 0, and
-     then (called only when the three before hold) `u3x_spawner_occupied(base, s, sel)` is 0: the u8 at
-     `p` + 0x5fd = 1, then `u3x_send_spoiler(base, u3x_net_player_id(p))`.
-5. c[12] = sel. Result 1.
-
-`menu` may be null: then only "ask the host" can apply. `p` is never null.
+Described in `S17_session_bits.md`, 11 (written again in December 2026).
 
 ### 4.5 `u3x_native_npc_fight` (part B)
 
-Script arguments: (net player id, NPC name, damage, attack name). Result always 0; "stop" below = return 0.
-
-1. B = the u64 at extension state + 0x21b0. 0: stop (nothing called). The u8 at image 0x17d5c61 is 0: stop.
-2. The reader block (3.5): 0x11cc560(block, `argc`, `argv`, `ctx`, 4). The two descriptor words are read. Then, in
-   this order: player id = take a number; NPC name = take a name; damage = take a number; attack = take a name.
-   All four are always taken (two calls of 0x11cc9d0), whatever their values.
-3. The attacker's record: player id 0: stop. Otherwise the first of the ten net player records (order 0 .. 9)
-   whose `u3x_net_player_id` equals the player id; none: stop. Its character handle (+0x10) not valid: stop.
-   "attacker" = that character object.
-4. The tracker (3.6): number of buckets ≤ 0 or bucket array null: stop. Start at the bucket of the NPC name and
-   follow the "next" pointers until a node with that name or a null pointer (the walk is not limited to the
-   bucket). Null, or the node is the end marker (the pointer in the array right after the last bucket): stop. The
-   NPC handle of the tracker not valid: stop. "npc" = its object.
-5. Only when this machine is the host (3.1): the first of the tracker's three attacker slots, in order, that
-   holds the player id or 0 is used and the search ends there: a slot with the id gets the damage added to its sum
-   (32-bit wrap); an empty slot gets the id, and its sum is SET to the damage. All three held by others: nothing.
-6. The health part of the npc (pointer at +0x310) is null: stop (the note of step 5 stays). health = slot 0x78 of
-   the health part.
-7. Not the host and damage (unsigned 32-bit, as a 64-bit number) below health (signed): stop. So a guest applies
-   only a hit of at least the remaining health; a health of 0 or less never stops it.
-8. dead before = slot 0x3a8 of the npc (non-zero?); slot 0x5e0 of the npc with the damage; dead after = slot 0x3a8
-   again. `ext_ea()[46]` += 1.
-9. Dead before equals dead after, or not the host: stop.
-10. A hit record: 0x90 bytes, 16-byte aligned, all zero, then the u32 at +0x10 and +0x14 = 0x7fcccccc (the game's
-    "not set" pattern, a NaN), at +0x4c and +0x6c = 0x3f800000 (1.0). 0x55cb20(record, attacker).
-11. A local s32 T = the net clock (image 0x17b4ca4). 0x6ae7a0 with ten arguments: (u32 attack, attacker, npc,
-    pointer to T, 0, 0, and on the stack 0, 0, 0, pointer to the hit record); the five zeros are full 64-bit
-    zeros.
-12. Bit 0 of the npc's u8 at +0x70a is set; `ext_ea()[47]` += 1.
+Described in `S17_session_bits.md`, 12 (written again in December 2026).
 
 ### 4.6 `u3x_hero_fix_all` (part C)
 

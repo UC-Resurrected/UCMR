@@ -1,10 +1,8 @@
-// G53 part A: the 1.19 player-info fields (message 0x3a) and the hat stat modifiers.
-// Written from spec G53_player_info_hats.md, sections 4.1 to 4.7.
+// G53 part A: the 1.19 player-info fields (message 0x3a).
+// Written from spec G53_player_info_hats.md, sections 4.1 to 4.5.
 
 extern "C" uint8_t *u3h_np119(void);
 extern "C" void u3h_taunt_want(uintptr_t base, uint32_t id);
-extern "C" uint8_t *u3x_sym_table(void *s, uint32_t id);
-extern "C" uint8_t *u3x_netgame_cur(uintptr_t base, void *s);
 extern "C" int32_t u3x_netgame_type(uintptr_t base, void *s);
 extern "C" uint32_t u3x_net_player_id(const uint8_t *np);
 
@@ -13,9 +11,6 @@ extern "C" int u3x_pinfo_serial(uintptr_t base, uint64_t *regs, int write);
 extern "C" void u3x_pinfo_process(uintptr_t base, const uint8_t *msg);
 extern "C" void u3x_np_taunt_want(uintptr_t base, uint8_t *np);
 extern "C" int u3x_booster_skip(uintptr_t base, void *s, uint64_t *regs);
-extern "C" void u3x_hat_mods(uintptr_t base, void *s, uint8_t *np);
-extern "C" int u3x_add_hat_mods(uint8_t *np, const uint8_t *rows, int32_t row_count, uint32_t item, uint32_t slot,
-                                uint32_t *added);
 
 namespace g53a {
 namespace {
@@ -30,21 +25,14 @@ constexpr uintptr_t PROFILE_SIZE = 0x7b00;
 constexpr uintptr_t BITS_WRITE = 0x1272b50;
 constexpr uintptr_t BITS_WRITE_BOOL = 0x1272c90;
 constexpr uintptr_t BITS_READ = 0x1272c00;
-constexpr uintptr_t BOOSTERS_ON = 0x73fbc0;
-constexpr uintptr_t PLAYER_LOOK = 0x784b20;
-constexpr uintptr_t LOOK_ITEM = 0x9952a0;
 
 // switch bits of ec[0]
 constexpr uint32_t SW_TAUNT_OFF = 8, SW_PINFO_OFF = 32, SW_HAT_MODS_OFF = 64;
 
-constexpr uint32_t SYM_HAT_MODS = 0xb8a3581b;
 constexpr uint32_t BOOSTER_LEFT_OUT = 0xdff8181f;
 constexpr int32_t GAME_TYPE_LEFT_OUT = 0x13;
-constexpr uint32_t MOD_LIST_MAX = 16;
 
 // the first 12 code bytes a game function must have before it is called
-U3X_RO const uint8_t code_player_look[12] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x89, 0xfb, 0x40, 0x0f};
-U3X_RO const uint8_t code_look_item[12] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
 U3X_RO const uint8_t code_bits_write[12] = {0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x44, 0x8b, 0x5f, 0x08, 0x45, 0x89};
 U3X_RO const uint8_t code_bits_read[12] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x8b, 0x57, 0x08, 0x89, 0xd3};
 
@@ -120,10 +108,21 @@ U3X_FN int u3x_pinfo_serial(uintptr_t base, uint64_t *regs, int write) {
     return 1;
 }
 
+// v7.273: 1 when u3x_pinfo_serial writes (write 1) or reads (write 0) the three 1.19 fields itself. They are the same
+// fields a PS3 adds (8-bit, flag, 32-bit), so the crossplay hook on type 58 (u3x_xp_hook sub 24 / 25) then adds no
+// second copy for a PS3 player.
+extern "C" U3X_FN int u3x_pinfo_tail(uintptr_t base, int write) {
+    using namespace g53a;
+    const uint32_t *e = ec();
+    if ((e[0] & SW_PINFO_OFF) || !(write ? e[41] : e[40])) return 0;
+    return code_is(base, BITS_WRITE, code_bits_write) && code_is(base, BITS_READ, code_bits_read) ? 1 : 0;
+}
+
 // 4.3: keep the received 1.19 fields for the player the message is about
 U3X_FN void u3x_pinfo_process(uintptr_t base, const uint8_t *msg) {
     using namespace g53a;
     uint32_t *e = ec();
+    u3x_v52_pinfo_in(base, rd<uint32_t>(msg, 0x14));   // v7.252: "info received" as PS3, the fresh-looks mark
     if (e[0] & SW_PINFO_OFF) return;
     const uint32_t id = rd<uint32_t>(msg, 0x14);
     uint8_t *infos = u3h_np119();
@@ -135,6 +134,7 @@ U3X_FN void u3x_pinfo_process(uintptr_t base, const uint8_t *msg) {
         const uint8_t hats_off = msg[0x6a];
         const uint32_t taunt = rd<uint32_t>(msg, 0xc0);
         record[0x208] = flags & 7;
+        record[0x20a] = static_cast<uint8_t>(profile_flag);   // v7.294: the 1.19 badge mark where PS3 keeps it (score record + 0xe)
         uint8_t *info = info_entry(infos, i);
         info[6] = static_cast<uint8_t>(profile_flag);
         info[4] = msg[0x69];
@@ -173,62 +173,3 @@ U3X_FN int u3x_booster_skip(uintptr_t base, void *s, uint64_t *regs) {
     return 0;
 }
 
-// 4.6: append the modifiers of the hat parts a net player wears to its rebuilt list
-U3X_FN void u3x_hat_mods(uintptr_t base, void *s, uint8_t *np) {
-    using namespace g53a;
-    uint32_t *e = ec();
-    if (e[0] & SW_HAT_MODS_OFF) return;
-    if (!np) return;
-    const int slot = player_slot(base, np);
-    if (!at<uint8_t>(base + 0x17d5c58 + 9) || !at<uint32_t>(base + NGM + 0x6808)) return;
-    const uint8_t *netgame = u3x_netgame_cur(base, s);
-    if (netgame && rd<uint32_t>(netgame, 0x6c)) return;
-    if (!code_is(base, PLAYER_LOOK, code_player_look) || !code_is(base, LOOK_ITEM, code_look_item)) return;
-    if (!game_call<uint8_t>(base + BOOSTERS_ON, base + NGM)) return;
-    const uint8_t *table = u3x_sym_table(s, SYM_HAT_MODS);
-    if (!table) return;
-    if (slot >= 0 && info_entry(u3h_np119(), slot)[5]) return;   // the player switched hat stats off
-    e[48]++;
-    const uint8_t *look = game_call<const uint8_t *>(base + PLAYER_LOOK, np, uint32_t{0});
-    if (!look) return;
-    const int32_t row_count = rd<int32_t>(table, 0);
-    const uint8_t *rows = rd<const uint8_t *>(table, 8);
-    if (!rows) return;
-    for (uint32_t k = 2; k <= 6; k++) {
-        const uint8_t *item = game_call<const uint8_t *>(base + LOOK_ITEM, uint64_t{0}, static_cast<uint32_t>(look[0]),
-                                                         static_cast<uint32_t>(look[1]), k - 2,
-                                                         static_cast<uint32_t>(look[k]));
-        if (!item) continue;
-        if (u3x_add_hat_mods(np, rows, row_count, rd<uint32_t>(item, 0), k, e + 47) < 0) {
-            e[49]++;   // list full: the remaining parts are left out
-            return;
-        }
-    }
-}
-
-// 4.7: append the pairs of every table row of one item; -1 when the list is full
-U3X_FN int u3x_add_hat_mods(uint8_t *np, const uint8_t *rows, int32_t row_count, uint32_t item, uint32_t slot,
-                            uint32_t *added) {
-    using namespace g53a;
-    for (int32_t r = 0; r < row_count; r++) {
-        const uint8_t *row = rows + 16 * static_cast<intptr_t>(r);
-        if (rd<uint32_t>(row, 0) != item) continue;
-        const int32_t pair_count = rd<int32_t>(row, 4);
-        const uint8_t *pairs = rd<const uint8_t *>(row, 8);
-        if (!pairs) continue;
-        for (int32_t j = 0; j < pair_count; j++) {
-            const uint8_t *pair = pairs + 8 * static_cast<intptr_t>(j);
-            const uint32_t count = rd<uint32_t>(np, 0x84c);
-            if (count >= MOD_LIST_MAX) return -1;
-            uint8_t *entry = np + 0x850 + 16 * static_cast<uintptr_t>(count);
-            wr<uint32_t>(entry, 0, rd<uint32_t>(pair, 0));
-            wr<uint32_t>(entry, 4, rd<uint32_t>(pair, 4));
-            wr<uint32_t>(entry, 8, slot);
-            entry[0xc] = 4;   // a hat entry
-            entry[0xd] = 0;
-            wr<uint32_t>(np, 0x84c, count + 1);
-            ++*added;
-        }
-    }
-    return 0;
-}

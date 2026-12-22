@@ -1,27 +1,18 @@
-/* ===== v5.16 kill-reward port: PS3 f_381ae4 (ScoreManager kill record, called first by the kill handler f_318d88) =====
- * PS4 dropped the whole function, so its kill history, K/D counters, ~40 stat events (which drive medals and missions
- * through 0x5ae4e0) and medal sub-checks never happened. This code restores it 1:1. It is hooked at the entry of the PS4
- * kill handler 0x7350c0 (rdi = NetGameManager 0x17cb060, rsi = kill info), as PS3 calls it first (kind 49).
+/* ===== v5.16: what a kill counts for =====
+ * PS4 does not count kills: no kill history, no kills and deaths, none of the about 40 statistics that lead to medals and
+ * missions, and no medals for the way of the kill. The helper does all of that at the start of PS4's kill handler 0x7350c0
+ * (kind 49; rdi = net game manager 0x17cb060, rsi = the kill).
  *
- * Map (PS3 -> PS4), checked against PS4 code (see NOTES-funcs16.md):
- *  score manager 0x12492a4 -> 0x17dd780 (f004: was 0x17dd778, 8 bytes off; same layout: +0 members, +0xe0 history count, +0xe4 records 0x28 x 512,
- *    +0x50e4 member table 0xa4 {id, .. team byte +7}, +0x574c team records, +0x60cc player records 0x130); PS4 still
- *    reads the history (0x7ad280 GetWeaponIdByStatIndex) and UpdatePlaces = 0x7aa560 (PS3 f_37d61c)
- *  net game manager 0x1223da0 -> 0x17cb060; net players +0x1f0 stride 0x8b0 -> +0x390 stride 0x9c0; local players
- *    +0x1e4/+0x1e8 -> +0x370/+0x378 (pointers); first-blood byte +0x19d -> +0x31d (net sync msg 0x60)
- *  net player: id fields +0x1ac/+0x1b0/+0x1b4 -> +0x1e4/+0x1e8/+0x1ec, team +0x1e4 -> +0x21c, active +0xa9/+0x51c ->
- *    +0xe1/+0x5e4, +0x344/+0x348 -> +0x39c/+0x3a0, +0x5a4 -> +0x674, +0x6a0 -> +0x770, last damager time/id
- *    +0x894/+0x898 -> +0x9a0/+0x9a4 (msg 0x79 handler 0x6cfeb0), character handle +0x10/+0x14 -> +0x10 (u64)/+0x18
- *  game clock *(0x121a5bc)+0xc -> *(0x17c3580)+0xc
- *  f_300a40 -> 0x721050, f_309bbc -> 0x722670, f_3082a4 -> 0x729b10, f_30b3a4 -> 0x7270f0, f_30f008 -> 0x7424a0,
- *  f_59c94 (stat event) -> 0x5ae4e0 (first arg unused), f_34c45c (missions) -> 0x773b50 on 0x17da200+user*0x1018,
- *  f_9a77a4 -> 0x11f2bf0, entity table f_2fefe4 -> FNV-1a hash at mgr+0x6520/+0x655c (node+0x18 = handle)
- *  stat index tables: f_2fc84c / f_2fc74c (0x14 PS3 entries) -> PS4 0x13a6170 (0x13 entries) + DC 0x9e354807,
- *  f_3555d4 (0x1c) -> PS4 0x13a66d0[1..0x1a]; "-killed" sid = PS3 f_709b14 crc32 (table 0x13a6ff0 on PS4)
- * Not in this increment (step 2/1b): points/cash/XP, boosters, kickback, +points popups, team score, f_37ae3c and
- * f_3814d8 (weapon defs), the co-op AI branch details (character flags), victim np+0x4e0 (unmapped).
- * Switches (state+0x3d79): bit1 U3MP_KR=0 whole port off, bit2 U3MP_KR_NOHIST, bit3 U3MP_KR_NOKD, bit4
- * U3MP_KR_NOSTAT, bit5 U3MP_KR_NOMEDAL. Counters X.kr[16] (see ExtState). */
+ * Where things are:
+ *  score manager 0x17dd780: +0 members, +0xe0 number of kills in the history, +0xe4 the history (0x28 x 512), +0x50e4 members
+ *    (0xa4 bytes, id first, team at +7), +0x574c teams, +0x60cc players (0x130)
+ *  net game manager: net players +0x390 (0x9c0 bytes each), local players +0x370 / +0x378, first kill of the match +0x31d
+ *  net player: ids +0x1e4 / +0x1e8 / +0x1ec, team +0x21c, active +0xe1 / +0x5e4, +0x39c time of the last death, +0x3a0 of the
+ *    last start, +0x674 id of the partner, +0x770, last damage +0x9a0 (time) / +0x9a4 (by whom), character +0x10 / +0x18
+ *  game clock *(0x17c3580)+0xc; statistics 0x5ae4e0 (first argument unused); missions 0x773b50 (0x17da200 + user * 0x1018)
+ *  list of weapon statistics 0x13a6170 (0x13 entries), then the entries of 0x9e354807; second list 0x13a66d0 (1 to 0x1a)
+ * Switches (state+0x3d79): bit 1 U3MP_KR=0 all of it off, bit 2 U3MP_KR_NOHIST no history, bit 3 U3MP_KR_NOKD no kills and
+ * deaths, bit 4 U3MP_KR_NOSTAT no statistics, bit 5 U3MP_KR_NOMEDAL no medals. Counters: X.kr[16] (see ExtState). */
 #define KR_OFF 0x200u
 #define KR_NOHIST 0x400u
 #define KR_NOKD 0x800u
@@ -54,12 +45,9 @@ static int kr_tag(uintptr_t base,uint8_t *tags,uint32_t sid,uint32_t bucket){
  uint8_t *t=(uint8_t*)(base+0x1b3efd8);if(!tags||!*t)return 0;
  return u3x_has_tag(t+bucket,tags,sid);}   /* v7.131 C++ */
 static uint8_t *kr_ng(uintptr_t base){return (uint8_t*)(base+0x17cb060u);}
-/* f004 fix: the PS3 score-manager fields sit 8 bytes further on PS4. Every PS4 reader passes 0x17dd778+8: GetWeaponIdByStatIndex
- * 0x7ad280 (callers 0xa19e09/0xbbcbf5: lea rdi,[0x17dd778]; add rdi,8; it reads the count at rdi+0xe0 and the victim at rdi+0xe8),
- * UpdatePlaces 0x7aa560 (0x77a8a6: lea rdi,[rbx+8]), and the spawner score 0x730a00 reads the history count at 0x17dd778+0xe8 and
- * the records at +0xec (victim +0xf0, time +0xf4, victim pos +0x100), member ids at +0x50ec, player records at +0x60d4. With the
- * object at 0x17dd778 the port wrote the history count 8 bytes low, so the spawner score read the victim id/team bytes of record
- * 0 as the count and ran off the table (fault 0x73227b after a death, City of Brass). PS3 0x12492a4 = PS4 0x17dd780. */
+/* f004: the score manager is at 0x17dd780, not at 0x17dd778. PS4 passes 0x17dd778 + 8 everywhere, for example to the choice of
+ * a spawn place (0x730a00), which reads the kill history. With the address 8 too low it took a player's id for the number of
+ * kills and ran off the table: the game crashed after a death in City of Brass (0x73227b). */
 static uint8_t *kr_S(uintptr_t base){return (uint8_t*)(base+0x17dd780u);}
 static KRec *kr_rec(uint8_t *S,uint32_t i){return (KRec*)(S+0xe4+(uint64_t)i*0x28);}
 static uint32_t kr_n(uint8_t *S){return *(uint32_t*)(S+0xe0);}
@@ -151,13 +139,12 @@ static int kr_30ffa8(uintptr_t base,uint8_t *np,int b){return u3x_kr_30ffa8(base
 static int32_t kr_5b62c(uintptr_t base,uint32_t w,uint32_t id,uint8_t *knp,int b){
  return u3x_ai_kill_points(base,w,id,knp,b);}   /* v7.169 C++ */
 
-/* ---- booster / kickback kill rewards (PS3 f_381ae4 0x382c..0x3833xx and f_37d1cc) ----
-   PS4 shapes taken from 0x7acd30 (PS4 counterpart of PS3 f_3803e8, same booster pattern): booster value = float
-   0x689d20(0x17c3b78, id, np, out) (PS3 f_29e7f4 on 0x121b968); inventory = character +0x520 (PS3 +0x3d8), PS3 vtable
-   offset k -> PS4 2k: add ammo vt+0xe8 (inv, {u32 weapon, i32 amount, u8 0}, out), give pickup vt+0xf0 (inv, pickup,
-   0, 0, out), current weapon vt+0x80 / vt+0x78, slot weapon vt+0x70 (inv, 2); weapon id = weapon +0x6ec (PS3 +0x568,
-   f_6cd964); weapon def 0xd436b0 (PS3 f_6cf864, ammo per pickup +0x58, +4). Kickback meter = 0x17d79f0 + user*0x20 [0]
-   (PS3 0x12306ac, f_32806c clamps at 0). */
+/* ---- what boosters and kickbacks give for a kill ----
+ *   Value of a booster: 0x689d20(0x17c3b78, id, net player, out), a float. Inventory: character +0x520; its vtable: +0xe8 add
+ *   ammunition (inventory, {u32 weapon, i32 amount, u8 0}, out), +0xf0 give an item (inventory, item, 0, 0, out), +0x80 /
+ *   +0x78 weapon in the hand, +0x70 weapon of a slot (inventory, 2). Weapon id: weapon +0x6ec. Weapon definition 0xd436b0
+ *   (ammunition per item at +0x58, +4). The kickback meter is the first word at 0x17d79f0 + user * 0x20 and never goes below
+ *   0. */
 #define KR_NOBOOST 0x10000u
 /* PS3 0x382bd0..0x383300: rewards for the killer's linked local player (np +0x674) */
 static void kr_booster_kill(uintptr_t base,ProfileState *s,uint8_t *knp,uint32_t fl,uint32_t w){
@@ -166,12 +153,10 @@ static void kr_booster_kill(uintptr_t base,ProfileState *s,uint8_t *knp,uint32_t
 static void kr_37d1cc(uintptr_t base,ProfileState *s,uint8_t *S,uint8_t *knp){
  u3x_weapon_boosters(base,s,S,knp);}   /* v7.158 C++ */
 
-/* ---- weapon-definition medal checks (PS3 f_37ae3c, f_3814d8) ----
-   weapon def f_6ce8b4 = DC 0x61d589d9 hash map {u32 n, u32 keys[] @8, def* values[] @0x10} (PS4 inline 0x437180),
-   category at def+8; per-net-game weapon data f_6cf7e4 = PS4 0xd415e0 (binary search in DC 0x9e354807 / 0xb4ca46a6),
-   PS3 fields +4k -> PS4 +8k (0xd41680/0xd41720/0xd417c0/0xd41860 vs PS3 f_6cf940/f_6cf90c/f_6cf8d8/f_6cf8a4; +0x10 ->
-   +0x20 also at PS4 0x7ad208). The pointed-to data (*e) keeps PS3 offsets (+4 at PS4 0x7ad22f); its +0x17c "type" is
-   assumed unchanged. */
+/* ---- medals for the kind of weapon ----
+ *   Weapon definitions: table 0x61d589d9 {u32 n, u32 keys at +8, pointers at +0x10}, category at +8 of a definition. A
+ *   weapon's data for the net game: 0xd415e0 (tables 0x9e354807 and 0xb4ca46a6), its fields 8 bytes apart. The data behind
+ *   them has PS3's offsets; for its type at +0x17c that is taken for granted, not checked. */
 static uint8_t *kr_wdef(uintptr_t base,uint32_t w){
  return u3x_weapon_definition(base,w);}   /* v7.158 C++ */
 static void kr_37ae3c(uintptr_t base,ProfileState *s,uint8_t *S,uint8_t *knp,uint8_t *info,int team_mode){
@@ -183,27 +168,17 @@ static void kr_3814d8(uintptr_t base,ProfileState *s,uint8_t *S,uint8_t *knp){
 /* ---- the port ---- */
 EXT static void kr_port(uintptr_t base,uint8_t *info,ProfileState *s){u3x_kr_port(base,info,(void*)s);}   /* v7.212 C++ */
 
-/* ---- v5.23 mission completion (PS3 f_34b91c, called by the mission tracker f_34c45c = PS4 0x773b50 when a mission's
-   progress reaches its target; PS4 dropped the call, its text ids 0xc423e4f5 / 0x065ba916 and the cash reward).
-   PS4 shapes: tracker user index +0x1004 (PS3 +0xa04); mission def same layout as PS3 (+0 id, +4 name text, +0x1c level,
-   +0x24 cash reward, +0x34 booster id); profile data = *(0x17dd610) + user*0x7b00 + 0x248 with PS3 data offsets
-   (+0x161c current mission, +0x1620, +0xd04, +0xc84 completed bits, +0x504 cash via 0x660fb0 = f_5af2c);
-   text db 0x17026b8: lookup 0xf32ae0 (= f_799f8c), [TEXT] formatter 0xf32bd0 (= f_79a9a8), cash "$1,000" 0xf32080
-   (= f_796d78); booster table 0x687d30(0x17c3b40, id) (= f_29d33c, record 0x38: +8 name, +0x28 icon; PS3 +0x20);
-   HUD message queue (= f_262d48, inlined on PS4 at 0x774d89): menu 0x17bd080 / 0x17bfa10 (PS3 0x12151a0 / 0x1216a50),
-   4 slots: text +0x26a8+i*0x80, params +0x28a8+i*0x30, first-slot clock +0x26a4; icon (= f_97202c(.,id,1)) from the
-   tables *(0x1b24bc8)+0x28 / +0x20 like PS4 0x774c9c. */
+/* ---- v5.23: a mission is finished: message and cash ----
+ *   When a mission's progress reaches its target (0x773b50), PS4 does nothing. The helper marks it as finished, shows
+ *   the message (0xc423e4f5, 0x065ba916) and pays the cash.
+ *   Mission tracker: user +0x1004. Mission: +0 id, +4 name, +0x1c level, +0x24 cash, +0x34 booster. Profile record
+ *   *(0x17dd610) + user * 0x7b00 + 0x248: +0x161c current mission, +0x1620, +0xd04, +0xc84 finished missions (bits), +0x504
+ *   cash (through 0x660fb0). Texts: 0xf32ae0 finds one, 0xf32bd0 fills it in, 0xf32080 writes cash ("$1,000"). Booster
+ *   0x687d30(0x17c3b40, id): +8 name, +0x28 icon. The HUD shows up to 4 messages (menu 0x17bd080 / 0x17bfa10): text +0x26a8 +
+ *   i * 0x80, values +0x28a8 + i * 0x30, clock of the first +0x26a4; icons from the tables *(0x1b24bc8) +0x28 and +0x20. */
 static const char *ms_text(uintptr_t base,uint32_t id){
  return u3x_ms_text(base,id);}   /* v7.174 C++ */
 static int ms_len(const char *a){return u3x_ms_len(a);}
-/* replace the first tag in buf (size n) with rep, like PS3 f_799ff8 */
-static void ms_rep(char *buf,int n,const char *tag,const char *rep){
- u3x_ms_replace(buf,n,tag,rep);}
-static void ms_itoa(char *b,int32_t v){u3x_ms_itoa(b,v);}
-static int32_t ms_icon_find(uint8_t *t,uint32_t id){
- return u3x_ms_icon_find(t,id);}
-static void ms_icon(uintptr_t base,uint32_t id,uint32_t ic[3]){
- u3x_ms_icon(base,id,ic);}
 static int ms_hud(uintptr_t base,int user,const char *txt,uint32_t type,int32_t level,const uint32_t ic[3]){
  return u3x_ms_hud(base,user,txt,type,level,ic);}
 static void ms_34b91c(uintptr_t base,ProfileState *s,uint8_t *trk,int32_t *def){

@@ -349,16 +349,7 @@ and ends the search. The entries pointer is not tested for null.
 
 ### 4.3 `u3x_invite_accept(base, s, callback)`: Accept on the clicked invite
 
-1. row = `u3h_fi_selected()` (asked in every case). Nothing more when count is 0 or row < 0. (No upper limit is
-   tested here.)
-2. When the net menu mode is not 0: `u3h_show(base, s, 0xb99a3235, 0)` (the lobby page; result ignored).
-3. When `u3h_key_ok(base, key of the row)` is non-zero:
-   - the row's name is not empty and friends are busy: the function ends here (the invite stays; no delete, no
-     counter; step 2 has already happened);
-   - otherwise the inviter is looked for among the friends (rule above, with the row's name field); when found:
-     `u3x_send_join(base, inviter entry + 1, the row's party id (u64 at row +8), callback)`.
-4. In every other case (key not ours, inviter not found, or join asked): busy becomes 1, then
-   `u3h_fi_delete(base, row)`, then ea[112] is incremented.
+Described in `S18_small_rest.md`, 9 (written again in December 2026).
 
 ### 4.4 `u3x_send_join(base, id, party, callback)` (stray): ask a player to let us join
 

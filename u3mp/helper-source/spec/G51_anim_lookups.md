@@ -85,7 +85,7 @@ Two parts, if two implementers are wanted (about 200 old lines in all, so one is
 | `u3h_ext` | CONVENTIONS.h | the helper's state; the words `ec[]` are u32 at `u3h_ext() + 0x4450` | 4.10, 4.13 |
 | `u3x_tab_find` (old code: through the C export `u3h_tab_find`, same signature, which only forwards) | `int32_t u3x_tab_find(uint8_t *table, uint32_t key)` | G49: binary search of an anim table (3.3) for an entry whose name id is `key`; its index, or -1 (also -1 when the table has no entry array) | 4.8 |
 | `u3h_find_art_group_name` | `uint8_t *u3h_find_art_group_name(uintptr_t base, const char *name)` | C part: the loaded art group with that name (null for a null or empty name, or when none is loaded): name id through the game's name-id function, then the search of 4.6 | 4.10 |
-| `u3x_handle_obj` | `uint8_t *u3x_handle_obj(uint8_t *handle)` | existing one-liner (G46 2.2): the object a game handle {pointer to an object slot at +0, u32 id at +8} still names, or null. Its use in 4.11 is optional | 4.11 |
+| `u3x_handle_obj` | `uint8_t *u3x_handle_obj(uint8_t *handle)` | existing one-liner (G46 3): the object a game handle {pointer to an object slot at +0, u32 id at +8} still names, or null. Its use in 4.11 is optional | 4.11 |
 | `u3h_pick_snapshot` | `int32_t u3h_pick_snapshot(uintptr_t base, uint8_t *generator, uint32_t *blend)` | C export that forwards to `u3x_generator_pick` (4.12) | 4.13 |
 | `u3h_net_art_group` | `uint8_t *u3h_net_art_group(uintptr_t base, uint32_t row, uint32_t col)` | C export that forwards to `u3x_net_art_group` (4.10) | 4.13 |
 | `u3h_anim_by_sid` | `uint8_t *u3h_anim_by_sid(uint8_t *group, uint32_t sid)` | C export that forwards to `u3x_anim_by_sid` (4.8) | 4.13 |
@@ -333,16 +333,8 @@ G = element 4, CB = element 5, GROUP = low 32 bits of element 7, FIRST = low 32 
 6. Prepare a visitor record (G50 3.2; 0x160 bytes, 16-byte aligned, a local): base = `base`, kind = 1, error = 0,
    commands = CB, entries = null, channel = 0. Its other fields need no value (the decoder and the visitors set
    what they use).
-7. **No snapshot pair** (IDX = -1): the generator's pose anim plays.
-   1. AG = `u3h_net_art_group(base, u32 at G +0x60, u32 at G +0x2178)`.
-   2. A = `u3h_anim_by_sid(AG, u32 at G +0x217c)` when AG is not null, else null (no call).
-   3. SK = `u3h_skeleton(G)` (always called, after the lookups).
-   4. If A is not null and the s32 at A +0x40 equals SK: `u3h_v_pose(visitor, 0, A, FIRST)` (frame pattern 0 =
-      0.0).
-   5. If A is not null and the skeletons differ: two local u64 words O1 = O2 = 0;
-      `u3h_call_f32(base + 0xdc4240, 0, A, SK as u32 zero-extended, &O1, &O2)`. If the low byte of the result is
-      non-zero: `ec[103]` += 1, then `u3h_v_ice(visitor, 0xc, FIRST, O1, 0, O2)`.
-   6. If A is null, or the retarget call answered 0: `u3h_v_bind(visitor, FIRST)`.
+7. **No snapshot pair** (IDX = -1): the generator's pose anim plays: `pose_commands(base, visitor, G, FIRST)`, described in
+   `G03_film_playback.md`, chapter 4.
 8. **A snapshot pair** (any other IDX; not range-checked): S0 = G + 0xb0 + IDX x 0x3f0 (IDX signed), S1 = S0 +
    0x3f0.
    1. Snapshot step (4.14) for S0 with other = S1, instance FIRST, depth argument 0.
@@ -355,22 +347,8 @@ G = element 4, CB = element 5, GROUP = low 32 bits of element 7, FIRST = low 32 
 
 ### 4.14 The snapshot step (visitor, G, S, other, instance I, depth argument D, GROUP)
 
-T = the float pattern at S +4. E = the ice copy that holds T: the first copy (G +8) if `u3x_float_equal`(its time,
-T), else the second (G +0x28) if `u3x_float_equal`(its time, T), else none.
-
-1. E exists and its pending byte is 0 (a finished copy): `u3h_v_ice(visitor, 0xc, I, E.P1, E.P2, E.P0)`. Done
-   (no decode).
-2. Otherwise `u3h_decode(visitor, S, G, I as s32, D)`. If the visitor's error is now non-zero: done.
-3. If there is no E: take the copy that holds neither T nor the time of `other` (pattern at other +4), by
-   `u3x_float_equal` on the copies' times: the first copy unless its time equals one of the two, then the second
-   unless its time equals one of the two. If both are taken: `u3h_v_error(visitor, 9)`; done. Otherwise E = that
-   copy; set its pending byte to 1 and its time word to T (the pattern, copied), in that order.
-4. If there was an E (pending, from the start) and GROUP = 1: set its pending byte to 0. (With GROUP = 0 it stays
-   pending.)
-5. `u3h_v_ice(visitor, 0xe, I, E.P1, E.P2, E.P0)`.
-
-The pointers P0 to P2 of a copy are never written here. Note the argument order of the ice command: P1, P2, then
-P0.
+`snapshot_step`: described in `G03_film_playback.md`, chapter 4 (written again in December 2026). It takes the visitor, G,
+the snapshot, the other snapshot of the pair, the instance, the depth argument and GROUP.
 
 ## 5. Test scenarios
 

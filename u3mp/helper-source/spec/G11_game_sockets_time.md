@@ -559,22 +559,7 @@ Then, in this order:
 
 ### 4.12 One time sample (`u3x_time_sample`)
 
-With k = the sample count and C = `u3x_net_clock(base)`:
-
-1. k ≥ 8: nothing.
-2. d = C − t0 (32-bit, wrapping); h = d / 2 rounded toward zero. Sample k's half-round-trip word = h. This store
-   happens before the next test.
-3. h ≤ 0 (that is d < 2): nothing more; the count stays (the answer is not used).
-4. Sample k's clock-difference word = (th − C) + h. eb[108] + 1.
-5. When k is 7 (this is the eighth sample), the sync completes:
-   - the 8 sample records are put in ascending order of their half-round-trip word (signed), records with equal
-     words keeping their order (whole 16-byte records move);
-   - M = (the sum of the clock-difference words of the first four records, wrapping) / 4, rounded toward zero;
-   - the net time (s32 at image 0x17c3578) = C + M; eb[109] + 1; eb[110] = M;
-   - when the resync flag (`u3h_time_sync(3)`) is non-zero: it is cleared, and for each of the 10 net player
-     records whose joined byte (+0xe1) is non-zero: each of the s32 at +0x39c, +0x3a0, +0x3a8 that is not 0 grows
-     by M; then the u32 at +0x5f0 and at +0x5f4 become 0.
-6. The count grows by 1 (7 becomes 8: no further sample until `u3h_sync_reset`).
+Described in `G03_film_playback.md`, chapter 3 (written again in December 2026).
 
 ### 4.13 After a completed sync (`u3x_time_synced`)
 

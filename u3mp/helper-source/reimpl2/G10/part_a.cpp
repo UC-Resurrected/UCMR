@@ -43,7 +43,6 @@ int u3x_lan_party_size(uintptr_t base);
 namespace g10a {
 
 // ---- layouts (spec 3.2 to 3.5)
-constexpr uintptr_t BE_NAME = 8;              // 0x24 bytes: this player's network name
 constexpr uintptr_t BE_ROOM_COUNT = 0x50;     // s32
 constexpr uintptr_t BE_ROOMS = 0x58;          // 20 entries of 0x38 bytes
 constexpr uintptr_t BE_BINDINGS = 0x4b8;      // 4 bindings of 0x9140 bytes
@@ -57,10 +56,6 @@ constexpr uintptr_t BIND_SIZE = 0x9140;
 constexpr uintptr_t BIND_SERVER = 8;          // room server object
 constexpr uintptr_t BIND_CLIENT = 0x8930;     // socket record
 constexpr uintptr_t BIND_RECEIVED = 0x893c;   // u32
-
-constexpr uintptr_t SRV_CAPACITY = 4;         // u32
-constexpr uintptr_t SRV_ROOM_ID = 0x10;       // u64
-constexpr uintptr_t SRV_LISTEN_PORT = 0x20;   // port field of the listening socket record
 
 constexpr int ROOM_LIST_MAX = 20;
 constexpr uintptr_t ROOM_ENTRY = 0x38;
@@ -105,41 +100,6 @@ template <typename F> [[gnu::always_inline]] inline F sock_import(int k) {
     for (int i = 0; i < 8; ++i) a.zero[i] = 0;
 }
 
-// a binding is advertised: it has a session, the session is a party session, its room server runs
-U3X_FN bool advertised(uint8_t *bind) {
-    void *session = rd<void *>(bind, 0);
-    if (!session) return false;
-    if (!(u3h_lnb_call(session, 0) & 0xff)) return false;
-    return u3x_lnb_srv_running(bind + BIND_SERVER) != 0;
-}
-
-// answers a discovery query with the list of this machine's party rooms
-U3X_FN void answer_query(void *be, uint32_t ip, uint32_t port) {
-    uint8_t out[0x800];
-    Stream w{out, 0, sizeof out};
-
-    // the id byte goes in first, then the bindings are counted, then the count is written
-    u3x_stream_put(&w, MSG_ANSWER, 1);
-    uint32_t rooms = 0;
-    for (int i = 0; i < BINDINGS; ++i)
-        if (advertised(binding(be, i))) ++rooms;
-    u3x_stream_put(&w, rooms, 4);
-
-    for (int i = 0; i < BINDINGS; ++i) {
-        uint8_t *bind = binding(be, i);
-        if (!advertised(bind)) continue;
-        const uint8_t *srv = bind + BIND_SERVER;
-        u3x_stream_put(&w, rd<uint32_t>(srv, SRV_LISTEN_PORT) & 0xffff, 2);
-        u3x_stream_put(&w, rd<uint64_t>(srv, SRV_ROOM_ID), 8);
-        u3x_stream_put(&w, u3x_lnb_srv_count(srv), 2);
-        u3x_stream_put(&w, rd<uint32_t>(srv, SRV_CAPACITY) & 0xffff, 2);
-        for (uint32_t j = 0; j < NAME_BLOCK; ++j)
-            u3x_stream_put(&w, j < NAME_LEN ? rd<uint8_t>(be, BE_NAME + j) : 0, 1);
-    }
-
-    u3x_sock_sendto(disc_sock(be), out, w.pos < w.limit ? w.pos : w.limit, ip, port);
-    ext_eb()[74]++;
-}
 
 // takes the room records of a discovery answer into the room list
 U3X_FN void read_answer(void *be, Stream *r, uint32_t ip) {

@@ -3,7 +3,6 @@
 // "Creating Party..." popup. The invite manager (part B) is reached only through the C part's u3h_fi_... exports.
 
 // ---- existing type of the C++ part (G18 section 3); drop this definition where the file already has it
-struct QuickActions { uint32_t argument, page; int32_t count; uint32_t pairs[16]; };
 
 // ---- functions of the C part, of other groups and of the shared tools (spec 2.2)
 extern "C" {
@@ -37,8 +36,13 @@ void u3h_wait_popup(uintptr_t base, uint32_t text, uintptr_t callback);
 uint64_t u3x_network_usec();
 int u3x_quick_action_add(QuickActions *q, uint32_t text, uint32_t action);
 
+void u3x_friend_click(uintptr_t base, const int32_t *ev);
+
 // this part
 int u3x_invite_list(uintptr_t base, int32_t *ev, void *s);
+int u3x_invite_tab_rows(uintptr_t base, int32_t *ev, void *s);
+void u3x_invite_tab_widget(uint8_t *tabs, uint32_t n);
+void u3x_friends_row_click(uintptr_t base, void *s, const int32_t *ev);
 void u3x_invite_click(uintptr_t base, void *s, const int32_t *ev);
 void u3x_invite_accept(uintptr_t base, void *s, uintptr_t callback);
 void u3x_send_join(uintptr_t base, const uint8_t *id, uint64_t party, uintptr_t callback);
@@ -64,11 +68,11 @@ constexpr uintptr_t GAME_POPUP_CLOSE = 0x652200;
 // ---- ids (spec 3.8)
 constexpr uint32_t LIST_TAG = 0x4c414eb2;
 constexpr uint32_t TAB_INVITES = 0x885ef7e9;
+constexpr uint32_t WIDGET_INVITES = 0x6ca335e2, WIDGET_FRIENDS = 0x7e4e92d5;   // the two lists of the Friends page
 constexpr uint32_t ROW_ICON_SLOT = 0xf5a294f3;
 constexpr uint32_t TEXT_NO_INVITES = 0x52237405;
 constexpr uint32_t TEXT_JOINING = 0xe4e03363;
 constexpr uint32_t PAGE_FRIEND_ACTIONS = 0xecc3219d;
-constexpr uint32_t PAGE_LOBBY = 0xb99a3235;
 constexpr uint32_t MESSAGE_JOIN = 0x10b;
 
 constexpr int NAME_BYTES = 0x14;
@@ -171,34 +175,39 @@ U3X_FN static void list_entered(uintptr_t base, const int32_t *ev, void *s) {
     u3h_fi_refresh(base, s, 0);
 }
 
-// the questions about one row (n = number of invites listed): only a friend's invite gets a name, an icon and an age
+// the questions about one row (n = number of invites listed): invites from non-friends (or while the friend list is
+// busy) still show the inviter's name, online icon and age
 U3X_FN static void row_answer(uintptr_t base, int32_t *ev, void *s, int32_t operation, int32_t n) {
     const int32_t i = ev[1];
     if (i < 0 || i >= 10) return;
 
+    // no invites: the list still has row 0 (operation 6), and it says "No invites" as on the PS3. Its name field is
+    // empty, so it matches no friend: answered before the friend lookup (it was left blank behind that lookup)
+    if (n == 0) {
+        if (operation == 2 && static_cast<uint32_t>(ev[0x15]) == 0) answer_text(ev, u3h_text(base, s, TEXT_NO_INVITES));
+        return;
+    }
+    if (i >= n) return;
+
     char name[NAME_BYTES + 1];
     name_text(name, invite_row(base, i) + 0x10);
+    if (!name[0]) return;
     uint8_t *inviter = friend_named(base, name);
     log_row(ev, operation, i, name, inviter != nullptr);
-    if (!inviter) return;
 
     if (operation == 4) {
-        if (static_cast<uint32_t>(ev[0x14]) == ROW_ICON_SLOT && n != 0)
-            u3h_fr_icon22(ev, u3h_fr_state_icon(base, inviter));
+        if (static_cast<uint32_t>(ev[0x14]) == ROW_ICON_SLOT)
+            u3h_fr_icon22(ev, inviter ? u3h_fr_state_icon(base, inviter) : 1);
         return;
     }
     if (operation != 2) return;
 
     const uint32_t column = static_cast<uint32_t>(ev[0x15]);
     if (column == 0) {
-        if (n == 0) {
-            answer_text(ev, u3h_text(base, s, TEXT_NO_INVITES));
-        } else {
-            char *b = u3h_fr_buffer();
-            for (int k = 0; k <= NAME_BYTES; k++) b[k] = name[k];
-            answer_text(ev, b);
-        }
-    } else if (column == 1 && n != 0) {
+        char *b = u3h_fr_buffer();
+        for (int k = 0; k <= NAME_BYTES; k++) b[k] = name[k];
+        answer_text(ev, b);
+    } else if (column == 1) {
         // the age in whole seconds, 32-bit; an invite from the future counts as just sent
         const uint32_t now = static_cast<uint32_t>(u3x_network_usec() / 1000000u);
         const uint32_t sent = static_cast<uint32_t>(u3h_fi_time(i) / 1000000u);
@@ -212,19 +221,41 @@ U3X_FN static void row_answer(uintptr_t base, int32_t *ev, void *s, int32_t oper
 
 extern "C" {
 
-// 4.1: the list source of the Invites tab. 1 = request answered, 0 = not this list.
+// 4.1: the list source of the Invites tab's own control. 1 = request answered, 0 = not this list.
+// v7.234 #91: the game sizes each list of the Friends page once, when the page opens (on the Friends tab); this list
+// had no rows then, got no height and was never drawn after a tab change. Its control now always stays empty, and the
+// Invites tab shows its rows in the Friends list control (u3x_invite_tab_widget, u3x_invite_tab_rows).
 U3X_FN int u3x_invite_list(uintptr_t base, int32_t *ev, void *s) {
     using namespace g20a;
+    (void)s;
     const uint8_t *widget = rd<const uint8_t *>(ev, 0x98);
     if (!widget || rd<uint32_t>(widget, 0x1c) != LIST_TAG) return 0;
     if (u3h_gate_closed(base, ev)) return 1;
+    if (ev[0] == 6) ev[1] = -1;
+    return 1;
+}
 
+// the Invites tab of the Friends page focuses the Friends list control (the tab row's control id), which the game
+// sized when the page opened
+U3X_FN [[clang::minsize]] void u3x_invite_tab_widget(uint8_t *tabs, uint32_t n) {
+    using namespace g20a;
+    for (uint32_t k = 0; k < n && k < 8; k++) {
+        uint32_t *tab = reinterpret_cast<uint32_t *>(tabs + k * 0xc);   // text, (unused here), control id
+        if (tab[0] == TAB_INVITES && tab[2] == WIDGET_INVITES) tab[2] = WIDGET_FRIENDS;
+    }
+}
+
+// a row of the Friends list control was clicked: on the Invites tab it is an invite
+U3X_FN [[clang::minsize]] void u3x_friends_row_click(uintptr_t base, void *s, const int32_t *ev) {
+    if (u3h_fr_tab(base, s) == g20a::TAB_INVITES) u3x_invite_click(base, s, ev);
+    else u3x_friend_click(base, ev);
+}
+
+// the rows of the Invites tab, asked by the Friends list control while that tab is selected (u3x_friend_list)
+U3X_FN int u3x_invite_tab_rows(uintptr_t base, int32_t *ev, void *s) {
+    using namespace g20a;
     const int32_t operation = ev[0];
     if (operation == 6) log_tab(base, s);
-    if (u3h_fr_tab(base, s) != TAB_INVITES) {
-        if (operation == 6) ev[1] = -1;
-        return 1;
-    }
 
     u3h_fi_mark_seen(base, s);
     const int32_t n = static_cast<int32_t>(at<uint32_t>(base + INVITES));
@@ -242,7 +273,8 @@ U3X_FN int u3x_invite_list(uintptr_t base, int32_t *ev, void *s) {
     case 10: *u3h_fi_list_selection() = ev[1]; break;
     case 8: ev[1] = 1; break;
     case 0x17: list_entered(base, ev, s); break;
-    default: row_answer(base, ev, s, operation, n); break;
+    case 2:
+    case 4: row_answer(base, ev, s, operation, n); break;
     }
     return 1;
 }
@@ -274,26 +306,6 @@ U3X_FN void u3x_invite_click(uintptr_t base, void *s, const int32_t *ev) {
     ext_ea()[111]++;
 }
 
-// 4.3: Accept on the clicked invite: ask the inviter (when a friend) to let us in, then delete the invite
-U3X_FN void u3x_invite_accept(uintptr_t base, void *s, uintptr_t callback) {
-    using namespace g20a;
-    const int32_t row = u3h_fi_selected();
-    if (at<uint32_t>(base + INVITES) == 0 || row < 0) return;
-    if (at<uint32_t>(base + NET_MODE) != 0) u3h_show(base, s, PAGE_LOBBY, 0);
-
-    const uint8_t *invite = invite_row(base, row);
-    if (u3h_key_ok(base, rd<uint32_t>(invite, 0))) {
-        char name[NAME_BYTES + 1];
-        name_text(name, invite + 0x10);
-        if (name[0] && friends_busy(base)) return;   // the friend list is being rebuilt: the invite stays
-        const uint8_t *inviter = friend_named(base, name);
-        if (inviter) u3x_send_join(base, inviter + 1, rd<uint64_t>(invite, 8), callback);
-    }
-
-    at<uint8_t>(base + INVITES_BUSY) = 1;
-    u3h_fi_delete(base, row);
-    ext_ea()[112]++;
-}
 
 // 4.4: ask the player `id` to let us join the party
 U3X_FN void u3x_send_join(uintptr_t base, const uint8_t *id, uint64_t party, uintptr_t callback) {
@@ -306,6 +318,7 @@ U3X_FN void u3x_send_join(uintptr_t base, const uint8_t *id, uint64_t party, uin
     message[9] = 0x4a;
     message[10] = 1;
     u3h_mq_send(base, id, MESSAGE_JOIN, message, 0x10);
+    u3x_fj_asked(id, message);   // v7.304: kept to ask again after a refusal
     ext_ea()[107]++;
 
     u3h_fj_note(t_join_asked, id, party ? t_party_known : t_no_party, -1);

@@ -492,10 +492,7 @@ that sum is negative (32-bit signed, wrapping); counter 0x2d9c + 1.
 
 ### 4.16 `u3x_give_grenades(base, inventory, n, out)`
 
-A pick-up block of 0xa0 bytes, at an address that is a multiple of 16, is filled: all zero, except the 16 bytes of
-image 0x1402ac0 copied to +0x10 and again to +0x30; u8 0xff at +0x6c; u32 0x0b8bd6d6 at +0x78; s32 `n` at +0x7c; u8
-0xff at +0x90. Then virtual call slot 0xf0 on `inventory` with (pointer to the block, u32 0, u32 0, `out`); then
-counter 0x2d98 + 1.
+Gone in December 2026: the boosters of `S17_session_bits.md`, 9 give the grenades themselves.
 
 ### 4.17 `u3x_weapon_definition(base, w)`
 
@@ -506,71 +503,15 @@ either: null.
 
 ### 4.18 `u3x_booster_kill(base, s, knp, flags, w)`
 
-The rewards go to the player the killer is linked to.
-
-1. P = `u3h_kr_np_by_id(base, u32 at knp + 0x674)`. Stop when P is null, P is not a local player (3.3), or switch
-   0x10000 is set.
-2. When P has a character C and C's inventory I (pointer at C + 0x520) is not null, with o = 8 zero bytes:
-   - `flags` bit 0x20 clear: d = v(0x0a1b799a, P, o). When d is positive: W = virtual call slot 0x80 on I. When W
-     is not null: D = game call 0xd436b0(W). When D is not null: add ammunition (I, u32 at W + 0x6ec, whole part
-     of (float(s32 at D + 0x58) × d), o). When d is not positive nothing more is called.
-   - `flags` bit 0x20 set: g = whole part of v(0xfca72e93, P, o). When g is not 0: `u3x_give_grenades(base, I, g,
-     o)`.
-3. In every case that passed step 1 (with or without character and inventory): when `w` is 0xc58ae515: add
-   kickback points (P, whole part of v(0x8e5e947e, P, null)).
-
-`knp` is not checked for null.
+Described in `S17_session_bits.md`, 9 (written again in December 2026).
 
 ### 4.19 `u3x_weapon_boosters(base, s, S, knp)`
 
-1. Switch 0x10000 set: stop.
-2. x = `u3h_kr_statw(base, weapon stat index of kill record 0)` (called before the tests of step 3).
-3. C = the character of `knp`; none: stop. I = its inventory; null: stop. o = 8 zero bytes.
-4. When x is 0xc92d29c1, or x is 0x5136f850 and the kind of kill record 0 is 1: a = whole part of
-   v(0x966ccd32, knp, o); when a > 0: add ammunition (I, x, a, o).
-5. When x is 0xc58ae515:
-   - n = whole part of v(0xed737cfb, knp, o). When n is not 0: W = virtual call slot 0x78 on I; when W is not
-     null: D = game call 0xd436b0(W); when D is not null: add ammunition (I, u32 at W + 0x6ec, n × (s32 at
-     D + 0x58) as a wrapping 32-bit product, o).
-   - Then, also when n was 0: g = whole part of v(0x43d8284d, knp, o). When g is not 0: G = virtual call slot 0x70
-     on I with (u32 2). When G is not null and virtual call slot 0x398 on G returns an s32 greater than 0: add
-     ammunition (I, u32 at G + 0x6ec, g, o). Otherwise (G null, or it holds none): `u3x_give_grenades(base, I, g,
-     o)`.
+Described in `S17_session_bits.md`, 9 (written again in December 2026).
 
 ### 4.20 `u3x_category_medals(base, s, S, knp, info, team_mode)`
 
-"Stat(id, amount)" = `u3h_kr_stat(base, s, id, amount, knp)`. "Weapon data(x)" = one game call 0xd415e0(x).
-"Sniper data" = a weapon data pointer whose tuning data pointer (+0) is not null and has weapon type 4.
-
-1. Kill record 0 has equal killer and victim teams: stop, nothing is called.
-2. w = u32 at `info` + 0x38; k = the low 16 bits of the u32 at `info` + 0x30. Def = `u3x_weapon_definition(base, w)`
-   (one lookup call). category = u32 at Def + 8, or 0xfffffffd without a definition.
-3. w is 0x159df996: Stat(0xa828aa55, 1).
-4. The kill records i = 0 .. count − 1 (count = u32 at `S` + 0xe0, not limited), newest first, with five counters
-   (same category, sniper, sniper run, power, weapon 0x33e29a1b) at 0 and a flag "run ended" clear:
-   - a record that is not counted (+0x25 not 0) is skipped entirely;
-   - a record whose killer is k and whose two teams differ:
-     1. x = `u3h_kr_statw(base, its weapon stat index)`;
-     2. x equals w: same category + 1 (no lookup). Otherwise D = `u3x_weapon_definition(base, x)` (one lookup
-        call); when D is not null and the u32 at D + 8 equals category: same category + 1;
-     3. E = weapon data(x). E null: the run has ended. E sniper data: sniper + 1, and sniper run + 1 while the
-        run has not ended. E not sniper data: the run has ended. For a non-null E whose s32 at +0x20 is not 0:
-        power + 1;
-     4. x is 0x33e29a1b: that counter + 1;
-   - any other record whose victim is k (this includes the player's own team kills and suicides): the run has
-     ended.
-5. E = weapon data(w). When not null: for sniper data, Stat(0xceb95908, sniper) then Stat(0xeadf6540, sniper
-   run); then, when the s32 at E + 0x20 is not 0, Stat(0xa1d3f722, power).
-6. w is 0x33e29a1b: Stat(0xcc5567c6, its counter).
-7. When category is below 6 and has a stat name (3.8): Stat(that category's id, same category). Then, when
-   category is 0 or 1 and switch 0x10000 is clear: with every = 5 for a non-zero `team_mode`, else 3: when same
-   category is a multiple of every (0 counts as one) and `knp` is a local player: o = 8 zero bytes; d =
-   v(0x314d02e8, knp, o). When d is positive: E2 = weapon data(w) (called again), C = the character of `knp`;
-   when E2 is not null, the s32 at E2 + 0x20 is 0, the tuning data pointer Tn at E2 + 0 is not null, C exists and
-   its inventory I is not null: add ammunition (I, w, whole part of (float(s32 at Tn + 4) × d), o).
-8. w is 0x08be7587: Stat(0xb550b700, 1).
-
-`knp` and `info` are not checked for null.
+Described in `S17_session_bits.md`, 10 (written again in December 2026).
 
 ### 4.21 `u3x_three_of_each(base, s, S, knp)`
 
@@ -649,8 +590,7 @@ Part B (stubs for `u3h_kr_np_by_id`, `u3h_kr_prec`, `u3h_kr_stat`, `u3h_kr_statw
 4. Kickback points are added at image 0x17d79f0 + 0x20·user, while G25 ("the kickback points of local user u")
    reads that block with 0x30 per user. For user 0 both agree; for a second local user the old code writes a
    different word. Kept as it is (see question 2).
-5. In 4.20 the "multiple of every" test passes for a count of 0, which can happen when the newest record is not
-   counted; then ammunition is given although no category kill is in the history.
+5. (gone)
 6. Symbol lookups go straight to 0x11f2e30, which (G24 section 3) stops the game for a symbol whose module is not
    loaded. The old code relies on the multiplayer scripts being loaded during a match. Kept.
 7. `u3x_weapon_definition` makes its lookup call before it tests `w` = 0.

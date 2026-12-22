@@ -2146,7 +2146,7 @@ extern "C" U3X_FN int u3x_page_saves(uint32_t page, uint32_t event) {
     return 0;
 }
 
-// 4.3: PS3's LAN profile start, replayed once per net start
+// 4.3: loads the player's LAN profile when multiplayer starts
 extern "C" U3X_FN void u3x_mp_profile_start(uintptr_t base, void *s) {
     using namespace s05a;
     q(s, 0) += 1;
@@ -2157,12 +2157,12 @@ extern "C" U3X_FN void u3x_mp_profile_start(uintptr_t base, void *s) {
     if (u3h_mp_natives_ok(base) == 0) { q(s, 9) = 3; return; }
     q(s, 15) = 0;
 
-    // NetInit resets both profile objects, the worker sets slave mode (slave byte read after the resets)
+    // both profiles start empty
     game_call<void>(base + FN_RESET, p0, 0);
     game_call<void>(base + FN_RESET, p0 + PROFILE_SIZE, 0);
     game_call<void>(base + FN_SLAVE, p0, static_cast<int>(p0[SLAVE]), 0);
 
-    // connect step: read the profile into the LAN copy, then sync it with the live record
+    // the saved profile goes into the LAN copy and the live record; without one the live record fills the LAN copy
     const int r = u3h_mp_load(base, s, slot, p0 + LAN_COPY);
     if (r == -2) { q(s, 9) = 5; return; }   // online failure: objects stay reset, q[15] stays 0
     if (r > 0) {   // every positive answer counts as valid
@@ -2181,7 +2181,7 @@ extern "C" U3X_FN void u3x_mp_profile_start(uintptr_t base, void *s) {
 
     u3h_l01_apply(base, s, p0, slot);
 
-    // Connecting state: loadout check, then the unlock manager (slave byte read again, after validate)
+    // the loadouts are checked and the unlock manager is told
     game_call<void>(base + FN_VALIDATE, p0);
     game_call<void>(base + FN_NOTIFY, base + UNLOCK_MANAGER, static_cast<int>(p0[SLAVE]));
 
@@ -2189,7 +2189,7 @@ extern "C" U3X_FN void u3x_mp_profile_start(uintptr_t base, void *s) {
     u3x_publish(base, s, p0);
 }
 
-// 4.4: the publish at the end of PS3's catch-all page event handler
+// 4.4: saves the profile after the menu page events that can change it (u3x_page_saves)
 extern "C" U3X_FN void u3x_mp_page_event(uintptr_t base, void *s, const int32_t *ev) {
     using namespace s05a;
     if (at<uint8_t>(base + MP_ACTIVE) == 0 || at<uint32_t>(base + MATCH_STATE) == 2) return;
@@ -2202,7 +2202,7 @@ extern "C" U3X_FN void u3x_mp_page_event(uintptr_t base, void *s, const int32_t 
     if (u3x_publish(base, s, profile(base, user)) != 0) q(s, 10) += 1;
 }
 
-// 4.5: "Save Game Stats" after a match publishes profiles 0 and 1 (both always)
+// 4.5: "Save Game Stats" after a match saves profiles 0 and 1
 extern "C" U3X_FN void u3x_mp_match_saved(uintptr_t base, void *s) {
     using namespace s05a;
     const int a = u3x_publish(base, s, profile(base, 0));
@@ -2339,24 +2339,24 @@ extern "C" U3X_FN int u3x_join_host_answer(uintptr_t base, const uint8_t *id, co
     u3h_fj_note(t_from, id, t_state, static_cast<int32_t>(st));
 
     if (u3x_join_locked(base)) {
-        u3x_join_answer(base, id, 0, d[8]);   // flag read at the answer
+        u3x_join_answer(base, id, 0, d[8]);
         u3h_fj_note(t_from, id, t_locked, -1);
         return 1;
     }
     const uint64_t match_room = at<uint64_t>(base + MATCH_SES + 0x18);
-    // v7.254 fam (SPEC-families PL-R1): a PS3 requester is accepted while this PC owns or plays in a match room, as
-    // PS3 1.19 does; the party's member-joined step then sends it 0x11b (PS4 code, pm, A7). The v7.245 refusal is gone.
+    // v7.254 fam (SPEC-families PL-R1): a player on PS3 may join the party while this PC owns or plays in a match room;
+    // the party then sends him message 0x11b.
     if (mode == 1 || (ext_ea()[94] != 0 && match_room != 0)) {
-        u3x_join_answer(base, id, 0, d[8]);   // flag read at the answer
+        u3x_join_answer(base, id, 0, d[8]);
         u3h_fj_note(t_from, id, t_mm, static_cast<int32_t>(mode));
         return 1;
     }
     if (st == 0 && rd<uint8_t>(ses, 0x12ec) != 0) {
-        u3x_join_answer(base, id, 0, d[8]);   // flag read at the answer
+        u3x_join_answer(base, id, 0, d[8]);
         u3h_fj_note(t_from, id, t_attr, static_cast<int32_t>(mode));
         return 1;
     }
-    if (st == 6 && u3x_join_can_accept(ses, st)) {   // v7.254 fam (PL-R1): PS3 answers in a party in state 6 only
+    if (st == 6 && u3x_join_can_accept(ses, st)) {   // v7.254 fam (PL-R1): only a party in state 6 can take him
         if (fresh && st == 6) {
             int members = 0;
             for (uint32_t i = 0; i < 10; ++i)
@@ -2368,9 +2368,9 @@ extern "C" U3X_FN int u3x_join_host_answer(uintptr_t base, const uint8_t *id, co
                 return 1;
             }
         }
-        const uint64_t p = u3x_join_party_reply(base);   // reads the mode again (kept)
+        const uint64_t p = u3x_join_party_reply(base);
         if (pc && p != 0) u3h_join_info_send(base, id);
-        u3x_join_answer(base, id, p, d[8]);   // flag read after the info send
+        u3x_join_answer(base, id, p, d[8]);
         if (p != 0) u3h_fj_note(t_from, id, t_acc, static_cast<int32_t>(st));
         else u3h_fj_note(t_from, id, t_zero, -1);
         return st != 6 ? 1 : 0;   // state 6: also queued for the game
@@ -2572,8 +2572,8 @@ U3X_FN uint32_t put_two(char *o, uint32_t n, uint16_t v) {
     return n;
 }
 
-// the download request (G16 3.8) for profile id `id` into o (320 bytes); returns its length. The profile host text is
-// asked before the clock; the host text is cut at 174 characters (G16 Clarification 13).
+// the download request (G16 3.8) for profile id `id` into o (320 bytes); returns its length. The profile host
+// text is cut at 174 characters (G16 Clarification 13).
 U3X_FN uint32_t http_request(char *o, const char *id) {
     const char *host = u3h_profile_host();
     uint16_t st[8];
@@ -2678,7 +2678,7 @@ U3X_FN void ox_download(void *m, uint32_t ip, uint32_t *state) {
     const uint64_t f = u3h_net_connect(ip, HTTP_PORT);
     if (f == NO_SOCKET) { set_state(state, OX_FAILED); return; }
 
-    // the other player's name is read right after the connect, before the host text and the clock are asked
+    // the other player's name
     char name[17];
     const uint32_t name_length = put(name, 0, static_cast<const char *>(u3h_rc(m, F_OX_NAME)), 16);
     name[name_length] = 0;
@@ -2691,8 +2691,7 @@ U3X_FN void ox_download(void *m, uint32_t ip, uint32_t *state) {
         return;
     }
 
-    // receive until the peer closes, an error, or the buffer is full; a failing receive's error is asked but kept
-    // nowhere (no diagnostic word is written by this download)
+    // reads the reply until the other side closes, an error, or a full buffer; an error leaves no diagnostic word
     uint8_t *r = static_cast<uint8_t *>(u3h_rc(m, F_REPLY));
     uint32_t g = 0;
     for (;;) {
@@ -2791,8 +2790,8 @@ U3X_FN void read_row(char *t, bool ranked, uint32_t first, uint8_t *const *rows,
         if (*t == ' ') *t++ = 0;
     }
     const uint32_t at = ranked ? 1 : 0;           // the name's token
-    if (tokens < at + 2 || *count >= *max) return;   // max read from the slot here
-    uint8_t *const row_buffer = *rows;          // row buffer address read from the slot here, for each row
+    if (tokens < at + 2 || *count >= *max) return;
+    uint8_t *const row_buffer = *rows;
     if (row_buffer == nullptr) return;
 
     const uint32_t k = *count;
@@ -2807,7 +2806,7 @@ U3X_FN void read_row(char *t, bool ranked, uint32_t first, uint8_t *const *rows,
     const uint64_t magnitude = leading_number(s);
     *reinterpret_cast<int64_t *>(row + 0x70) = static_cast<int64_t>(negative ? 0 - magnitude : magnitude);
 
-    uint8_t *const blob_buffer = *blobs;        // blob buffer address read from the slot here, for each row
+    uint8_t *const blob_buffer = *blobs;
     if (blob_buffer != nullptr) {
         uint8_t *blob = blob_buffer + 0x40 * k;
         for (uint32_t i = 0; i < 0x40; ++i) blob[i] = 0;
@@ -2838,7 +2837,6 @@ U3X_FN int32_t lb_talk(void *m, uint64_t f, const char *line, const uint32_t *le
     const uint8_t *key = static_cast<const uint8_t *>(u3h_rc(m, F_SESSION));
     uint8_t *w = static_cast<uint8_t *>(u3h_rc(m, F_WRITE));
     const uint32_t counter = be32(static_cast<const uint8_t *>(u3h_rc(m, F_HELLO_REPLY)) + 4);
-    // the line and its length are read from the slot here
     const int frame = u3x_frame_seal(w, reinterpret_cast<const uint8_t *>(line), *length, counter, key);
     if (u3h_net_sendall(f, w, frame) == 0) return -1;
 
@@ -2855,7 +2853,7 @@ U3X_FN int32_t lb_talk(void *m, uint64_t f, const char *line, const uint32_t *le
     char *s = reinterpret_cast<char *>(b + 0x14);
     s[n] = 0;
 
-    if (*kind == 3) return s[0] == '+' ? 0 : -1;   // kind read from the slot here
+    if (*kind == 3) return s[0] == '+' ? 0 : -1;
 
     // reply lines; each line feed becomes a zero, the last line may end without one. Kind 1 = leaderboard-get rows,
     // kind 2 = leaderboard-range rows (placed from the request's first row on)
@@ -2964,8 +2962,8 @@ extern "C" U3X_FN uint32_t u3x_lbs_update_line(char *line, uint32_t board, const
 }
 
 // one leaderboard request over its own connection to the report service address on the hello services' fallback
-// port; rows read into the buffers whose addresses *rows / *blobs hold (read per row), from *count on. Result: rows in the buffers (get / range), 0 for an accepted
-// update, -1 failed.
+// port; the rows go into the buffers *rows / *blobs, from *count on. Result: rows in the buffers (get / range), 0 for an
+// accepted update, -1 failed.
 extern "C" U3X_FN int32_t u3x_lbs_exchange(void *m, const char *line, const uint32_t *length, const uint32_t *kind,
                                            uint8_t *const *rows, uint8_t *const *blobs, const uint32_t *max, uint32_t *count) {
     using namespace s05c;

@@ -640,46 +640,7 @@ ea[127] += 0x1000000 for each item handed over.
 
 ### 4.12 `u3x_i02_bar(base, r, counters)`
 
-F = r[0] and I = r[1] as pointers. Either null: return 1, nothing else. Otherwise, with the names of 3.10 and
-d[n] = `counters[n]`:
-
-1. **Element colour.** R = bits 16 .. 23 of r[2]; B = bits 0 .. 7 of r[3]; A = bits 8 .. 15 of r[4]; G = bits 8 ..
-   15 of r[5] (four numbers 0 .. 255). The colour C = (R/255, G/255, B/255, A/255), each computed as the number
-   converted to float and multiplied by 0x3b808081 (a multiplication, not a division), rounded to single precision.
-2. **Track colour.** A buffer T of four floats, all 0.0 before the call, then game function 0x5b9580(T,
-   0xb9f73e49). **The float register is not set for this call.** The old code computed A/255 for it, but the helper
-   is built without vector instructions and its compiler passed that float on the stack, where the game function
-   does not look. The function therefore took its alpha factor from xmm0 as the game left it (3.10). To do the
-   same, the new code makes this a plain call with two integer arguments and executes no instruction that writes a
-   vector register (no `f_*` helper, no `GameCall` block) before it; the colour arithmetic of step 1 is integer
-   work plus `f_*` operations that can all be done after this call. See 6 item 14 and 7 item 1.
-3. **Track.** Game function 0x647470(a0, a1, Q, T) with Q = a copy of the four rectangle floats at F − 0x1eb0. (a0
-   = pointer at F − 0x2060, a1 = pointer at F − 0x2070. The frame is only read, never written. The game calls of
-   this function do not change the rectangle in the frame, so it does not matter when it is read.)
-4. **Inner rectangle.** x′ = x + 2.0, y′ = y + 2.0, w′ = width − 4.0, h′ = height − 4.0, each one single-precision
-   operation.
-5. v = the u32 at I + 0x10; lo = its low 16 bits; hi = its upper 16 bits. d[0] += 1; d[3] = v; d[4] = A·2^24 +
-   R·2^16 + G·2^8 + B. page = `u3h_active_page(base)`; d[7] = page; when page is 0x35957e36: d[5] += 1; when it is
-   0x6d627b29: d[6] += 1. (All of this also when lo is 0.)
-6. lo = 0: return 1.
-7. **Base fill.** k = w′ · 0.01. bw = (lo as float) · k; when bw is below 1.0, bw = 1.0 (a NaN stays). Game
-   function 0x647470(a0, a1, (x′, y′, bw, h′), C). d[1] += 1.
-8. hi = 0: return 1.
-9. **Second segment.** seg = ((hi − lo) as a signed number, converted to float) · k. Only when seg is above 0.0
-   (false for a NaN): game function 0x647470(a0, a1, (x′ + bw, y′, seg, h′), (C.red · 0.8, C.green · 0.8, C.blue ·
-   0.4, C.alpha)), then d[2] += 1.
-10. Return 1.
-
-Float rule (PIPELINE.md): every operation above is one single-precision operation on 32-bit patterns with the
-`f_*` helpers, in the grouping written: `f_mul(f_from_int(n), 0x3b808081)` for a colour part; `f_add` / `f_sub` for
-the inner rectangle; k = `f_mul(w′, 0x3c23d70a)`; bw = `f_mul(f_from_int(lo), k)`; the test `f_less(bw, 1.0)`; seg =
-`f_mul(f_from_int(hi − lo), k)`; the test `f_less(0.0, seg)`; x′ + bw = `f_add`; the three colour products =
-`f_mul`. Where the old build kept extended precision: only in the base width, which it computed as lo · (w′ · 0.01)
-with the inner product unrounded and one rounding at the end (the second segment used the rounded k). All other
-old results were rounded per operation, as here. The base width can therefore differ from the shipped helper in
-its last bit: the accepted deviation of the float rule.
-
-The rectangle and colour buffers passed to 0x647470 are four floats each, 16-byte aligned (3.9).
+Described in `S19_menu_bits.md`, 4 (written again in December 2026).
 
 ### 4.13 `u3x_stats_defaults(base, s, object)`
 

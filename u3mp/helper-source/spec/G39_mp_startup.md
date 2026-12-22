@@ -367,75 +367,17 @@ Safe to repeat: without entries only LOB[15] is refreshed.
 
 ### 4.4 `u3x_net_init_levels(base, s)`
 
-A "usable name pointer" is a pointer value of at least 0x10000 and below 2^47 (no alignment condition).
-
-1. LOB[0] plus 1.
-2. If native 13 is not null, T = native 13(0x1020810b); else T = null. The list is **valid** when T is a plausible
-   pointer and its count (s32 at +0) is from 0 to 256.
-3. Not valid: LOB[2] = 0xffffffff; LOB[3..11] keep their values.
-4. Valid: LOB[2] = the count; LOB[11] = 0; E = the records pointer (T + 8). If E is a plausible pointer, for
-   i = 0, 1, ... while i is below the count and below 32, with the name pointer of record i:
-   - not a usable name pointer: this i is skipped entirely;
-   - S = `u3h_crc_sid(name)`;
-   - when i is below 8: LOB[3 + i] = S;
-   - when `u3x_level_want_entry(base, S)` is not null: bit i of LOB[11] is set;
-   - when LOB2[2] bit 0 is clear: R = `u3h_stage_unwant(base, S)`; LOB2[0] grows by R; when R is not 0, LOB2[4] = 1.
-5. When LOB2[2] bit 1 is set: LOB2[3] grows by `u3h_stage_unwant(base, 0xe0fdf8f6)`.
-6. `u3x_title_unwant(base, s)`.
+Described in `G39_enter_leave.md`, 6.1 (written again in December 2026).
 
 ### 4.5 `u3x_net_shutdown_levels(base, s)`
 
-1. If LOB2[4] is 0: nothing. Otherwise LOB2[4] = 0 (before anything else).
-2. If native 13 is not null, T = native 13(0x1020810b) (called even when natives 40 or 41 are missing); else null.
-3. Nothing more when native 40 is null, or native 41 is null, or the list is not valid (4.4 step 2).
-4. E = the records pointer. If E is a plausible pointer, for i = 0, 1, ... while i is below the count and below 32:
-   - skip a record whose name pointer is not usable;
-   - S = `u3h_crc_sid(name)`; skip when `u3x_level_want_entry(base, S)` is not null (already wanted);
-   - otherwise build a request block (3.2) on the stack: all zero, hash = native 40(name), sid = S, the u16 at
-     0xc = 4, flags = 3; call native 41(level manager, the block); LOB2[1] plus 1.
+Described in `G39_enter_leave.md`, 6.2 (written again in December 2026).
 
 ## 5. Behaviour, part 2
 
 ### 5.1 `u3x_stage_tick(base, s)`
 
-"Stage name" is the text at image offset 0x17d2518; ST are the stage words (3.4).
-
-**A. Multiplayer is over** (`u3x_mp_lan_or_online(base)` answers 0):
-
-1. If ST[0] is not 0:
-   - if the stage name is not empty: LOB[14] grows by `u3h_stage_unwant(base, u3h_crc_sid(stage name))`; then the
-     stage name's first byte = 0;
-   - `u3h_multi_all(base, s, 0)`;
-   - `u3x_net_shutdown_levels(base, s)`;
-   - ST[0] = 0 and ST[1] = 0.
-2. The title camera: if the second u64 at `s` + 0x26c0 is not 0, and the first is not 0, and native 52 is not null:
-   the second u64 = 0, then native 52(the first u64).
-3. End.
-
-**B. Multiplayer is active:**
-
-1. If native 42, 40, 41 or 45 is null: nothing (not even step 2).
-2. `u3h_multi_all(base, s, 1)`.
-3. If `u3h_stage_logout_hold(base, s, stage name)` answers non-zero: end.
-4. If the match state (u32 at image offset 0x17d1868) is 2: unless bit 22 of the second switch word (`s` + 0x3d78)
-   is set, `u3h_match_stage_cleanup(base, s, native 42, native 45)`. End.
-5. If ST[0] bit 16 is clear and native 46 is not null: native 46(menu scene); set bit 16. (Without native 46 the bit
-   stays clear.)
-6. If ST[0] bit 17 is clear: `u3x_actor_want(base, s, "anim-proto-multiplayer")` (result unused); set bit 17.
-7. `u3x_title_unwant(base, s)`.
-8. If the stage name is empty: write the default stage name (3.7) with its NUL there; set ST[0] bit 0.
-9. S = `u3h_crc_sid(stage name)`; ENT = `u3x_level_want_entry(base, S)`. If ENT is null: build a request block: all
-   zero, hash = native 40(stage name), sid = S, flags = 3 (the u16 at 0xc stays 0); native 41(level manager, the
-   block); ENT = `u3x_level_want_entry(base, S)` again.
-10. If ENT is not null and its flags byte does not have both bit 0 and bit 1: set both; LOB[12] plus 1.
-11. LOB[13] = ENT's flags byte, or 0xff without ENT.
-12. L = native 42(level manager, S). (Only null is tested, not plausibility.)
-13. If L is not null, its state is 8 and ST[1] is not S: native 45(L, 1); then set bit 4 (value 0x10) in the byte
-    at L + 2.
-14. ST[4] = the bitwise OR of the u16 at L + 2 and the state shifted left by 16 (a 32-bit result), read now (after step 13); or
-    0xffffffff when L is null. ST[5] plus 1.
-15. If L is not null, its state (read again) is 8 and native 47 is not null: when eb[1] bit 3 is set, native
-    47(menu scene); in both cases ST[1] = S.
+Described in `G39_enter_leave.md`, 6.3 to 6.5 (written again in December 2026).
 
 ### 5.2 `u3x_net_shutdown_parts(base, s)` (old `u3h_net_shutdown_parts`)
 
@@ -468,17 +410,7 @@ startup phase is 1; or it is 2; or the match state (image offset 0x17d1868) is 2
 
 ### 6.1 `u3x_begin_startup(base, s)`
 
-1. Nothing when the show-page function (`s` + 648) is null, or the startup phase is not 0, or the selected profile
-   (`s` + 132) is 0 or above the profile count (`s` + 128).
-2. `u3h_register_lobby_click(base)` (result unused).
-3. Startup phase = 1; startup ticks = 0; startup error = 0.
-4. `u3h_k43_step(base, 0)`.
-5. If `u3h_show(base, s, 0x9e1863b1, 0)` answers 0: startup phase = 0, startup error = 1.
-
-**v7.270.** After 4: the NetInit stage (6.3) = sign-in, the walk index = 0. The page always opens here, also while
-the RPCN sign-in still runs (owner, 29 Nov 2026: no "Signing in..." popup; PS3's Play Online opens this page at once):
-its step 0 (spinner, "Connecting...") holds until the sign-in wait of 6.3 lets NetInit start. Note: the startup tick
-(6.2) comes from hook kind 3, this page's own data source, so it only runs while the page is drawn.
+Described in `G39_connect_progress.md` (written again in December 2026).
 
 ### 6.2 `u3x_startup_tick(base, s)`
 
@@ -492,107 +424,9 @@ its step 0 (spinner, "Connecting...") holds until the sign-in wait of 6.3 lets N
 
 ### 6.3 The NetInit step (phase 1)
 
-Each numbered item happens in this order; "stop" ends the step for this frame.
-
-1. If `u3h_onb_signin_wait(base, s)` answers non-zero: stop (it is asked again next frame, or it has ended the
-   startup itself).
-2. `u3h_k43_step(base, 0)`.
-
-**v7.270 stages (the PS3 NetInit worker's steps; switch U3MP_CONNECT_WORK=0, eb[3] 0x200: one frame as written
-here).** A stage byte, reset by 6.1, splits this step over frames; "live" = switch on and `u3h_onb_lan_flag()` 0.
-Sign-in: item 1 only (once it answered 0 the sign-in wait is not asked again). Module: live -> step 1; item 3 (the net
-script module); live -> step 3, stop; otherwise straight on with the main stage in the same frame. Levels: n = count of
-the net script list 0x4e45f19f (symbol lookup `s` + 656, u32 count at +0, entries at +8; 0 when missing); while
-i < n: step 8 + 11 i / n, i + 1, stop. Actors: the same with 0x5a4731d2 and 19 + 11 i / n; then step 30, stop. Main,
-one frame (nothing of the network state is set before it, only the module is loaded): step 0, step 5, then item 4 on
-unchanged (7, 43, 44). G13 4.3 item 5 writes step 0 instead of 8 + E / 900 (switch on).
-3. **The net script module.** Call the lookup function (`s` + 656; not tested for null) with 0xbd3bb3b9. If the
-   symbol is not present (3.3): put the load tag 0x12 into a u32 variable, call the loader (`s` + 664) with
-   (0x4240ef2e, address of that variable), and look the symbol up again. If it is still not present: startup
-   error = 2, startup phase = 4, stop.
-4. `u3h_k43_step(base, 5)`.
-5. **Pools.** Call the pool set-up function (`s` + 672) with `base`. If it answers 0: startup error = 3, startup
-   phase = 4, stop.
-6. **Flags.** The LAN flag (u8 at image offset 0x17d5c60) = the low 8 bits of `u3h_onb_lan_flag()`; "multiplayer
-   active" (image offset 0x17d5c61) = 1; "give all store items" (image offset 0x17b2a94) = 1.
-7. **The "net" level.** If natives 42, 40 and 41 are all not null and native 42(level manager, 0x4240ef2e) answers
-   null: build a request block: all zero, hash = native 40("net"), sid = 0x4240ef2e, flags = 0x0a; native 41(level
-   manager, the block).
-8. `u3h_ngm_init(base)`.
-9. `u3x_net_init_levels(base, s)` (4.4).
-10. **Name.** If the selected profile is not 0 and not above the profile count: copy that profile's name (3.4) to
-    the own network name at image offset 0x17d6010: its characters up to the first NUL, at most 16, then one NUL.
-    Bytes behind that NUL keep their old content.
-11. `u3h_onp_name_apply(base)`.
-12. `u3h_cin_netinit(base, s)`.
-13. `u3x_netinit_services(base, s)` (6.6).
-14. **Clan tag.** If the menu user's profile object exists (3.1): each of its four clan tag bytes that is a
-    backslash (0x5c) becomes a blank (0x20).
-15. **Network allocators.** Unless bit 3 of the switch word (`s` + 0x20c0) is set: 6.4.
-16. **Net clock.** 6.5.
-17. The abort flag (u8 at image offset 0x16e7170) = 0.
-18. If native 12 is not null: native 12(match session). Result unused.
-19. **Character list handle.** If the u32 at image offset 0x17c3b40 + 0x2c is 0: it becomes 0x916e03b0, the u64 at
-    +0x30 becomes 0 and the s32 at +0x28 becomes -1 (in this order).
-20. `u3h_k43_step(base, 7)`.
-21. **Backend.** If `u3h_onb_lan_flag()` (asked again) is non-zero: `u3h_lnb_netinit(base, s)`; otherwise
-    `u3h_onb_netinit(base, s)` (result unused).
-22. `u3h_k43_step(base, 43)`.
-23. `u3h_mp_profile_start(base, s)`.
-24. **Failed profile download.** If `u3h_onp_fail_take()` answers non-zero: eb[150] = 8;
-    `u3h_so_note(N-fail, null, ec[101] as s32, null)`; `u3x_net_shutdown_do(base, s)` (5.3; it leaves the startup
-    phase 0); if the show-page function is not null, `u3h_show(base, s, u3h_k01_back_page(), 1)`;
-    `u3x_online_failed(base, s)`; stop.
-25. **Emblems.** If `u3h_emb_netinit(base, s)` answers 0 and bit 30 of the second switch word (`s` + 0x3d78) is
-    clear and native 11 is not null: the u8 at image offset 0x17c3440 = 1, then native 11(emblem state).
-    (`u3h_emb_netinit` is always called.)
-26. `u3h_k43_step(base, 44)`.
-27. Startup phase = 2.
-
-**v7.312 (the server data first, on every Play Online, never for LAN).** PS3 1.19 releases the disc net script module
-at each online multiplayer start (one reference less, unloaded at none, waiting until it is gone) and NetInit loads the
-downloaded net data as the net module; a LAN start keeps the disc module and downloads nothing. Before item 1, the
-stage "sign-in" does, per frame:
-- Online (the LAN flag is 0) with the work steps on (eb[3] bit 9 clear), once per startup (a flag cleared by 6.1):
-  `u3h_level_sync(2)` (the helper loads the net script module again), then `u3h_level_sync(0)`; when that answers
-  RUNNING (0), the stage becomes "sync" and the step ends. The sync stage polls `u3h_level_sync(1, &step, note)` each
-  frame and shows the step (never below what the bar showed); RUNNING: ends; RESTART (3): toast the note, startup
-  phase 0, back page (s + 648 not null), the stage stays; KEPT (2) when `u3h_level_sync(5)` answers UPDATE_DUE (17):
-  as RESTART (toast the note, which says to open the launcher; startup phase 0, back page). The import is older than
-  the launcher's recipe or not finished, so this PC's level data differs from current players'. Objects placed
-  from level data (Plunder's idol spawns by spawn point id, PS3 0x31308c -> 0x2fddd4) would then be in other places
-  than on the others' screens. PS3 too goes online only with the current update. Any other KEPT with a note: toast;
-  then the stage is "sign-in" again. (An older runtime answers op 5 as a poll, never 17: KEPT goes on as before.)
-- Otherwise (LAN, or the switch): when `u3h_level_sync(1)` answers RUNNING (a Play Online sync the player left still
-  writes files), the step ends.
-- When the press asked for it (G13 4.1, v7.312), the press's sign-in check runs once (online only): G13
-  `u3x_signin_possible`; 0: the step ends (the startup has ended).
-- Then item 1.
-
-At item 3 (the net script module), online and while no earlier startup of the run found the module held: when
-`u3h_level_sync(4)` answers RELOAD (4) and the module is there, the module loader's reference count of module
-0x4240ef2e is read (list at image offset 0x1b3aea0 + 8: next pointer at +0, id at +0x10, s32 count at +0x24). Count 1:
-log note "the sync changed dc1/ps4/net.bin after the game had loaded it (a LAN game): the net script module is loaded
-again", then the release function (image offset 0x11f8740) with (0x4240ef2e, 1). When the module is still there
-afterwards: the "held" flag is set for the run and the note "... the old net script module stays (references: <count>):
-restart needed" is logged. With the held flag (online): toast "New level data from the server is in place: start the
-game again to play online.", startup phase 0, back page, end. Then item 3 as written (the load when missing), and after
-it, when RELOAD was answered: `u3h_level_sync(3)`.
-
-**v7.313 (no wait inside the release; the PS3-only values after the sync).** The release at item 3 is called with
-(0x4240ef2e, 0): no wait inside the game's function (with wait it spins the module loader's step until the unload is
-done, with no limit). A "released" flag is set and the stage becomes "unload": per frame, the module loader's step
-(image offset 0x11f7f40) with argument 1, then: the module gone: item 3 again (the load reads the new file); still
-there after 600 such frames: the held flag (as above), the "released" flag cleared, the note "the old net script
-module was released but did not unload within 600 frames: restart needed", item 3 again (online: the held stop).
-At item 3, before anything else, with the "released" flag set (a startup left in the unload stage; LAN too): the module
-there: the stage "unload" as above; gone: the flag is cleared and, after the load, `u3h_level_sync(3)` is called as for
-RELOAD. When the sync stage ends with anything but RUNNING or RESTART, the PS3-only values file is read again
-(`u3x_pv_load`, then `u3x_cg_load`): the runtime puts the sync's new copy into /data first.
-
-New entry points: `int u3x_sync_first()` = work steps on and `u3h_level_sync(2)` answers AVAILABLE (16);
-`void u3x_signin_recheck(int on)` sets or clears the press's check; `int u3x_bar_moved()` = the bar has shown a step
-above 0 this startup.
+The staged work of the Connecting page (sign-in, level data sync, net script module, live-data lists) is described in
+`G39_connect_progress.md`, the main stage `netinit_main(base, s)` that follows it in `G39_enter_leave.md`, 6.6 (both written
+again in December 2026).
 
 ### 6.4 The network allocator step
 

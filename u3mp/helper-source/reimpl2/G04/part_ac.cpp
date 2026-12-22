@@ -8,9 +8,6 @@ uint8_t *u3x_live_object(uint8_t *const *handle, uint32_t id);   // the object b
 uint32_t u3h_sincos(uint32_t x, uint32_t cosine);                // sine (0) or cosine (1) of x, float bits
 }
 
-// the bar layout Part B computes (four float bits)
-struct FilmBarLayout { uint32_t width, left, baseline, top; };
-
 // ---- what this file delivers
 extern "C" {
 int u3x_is_film_action(uint32_t action);
@@ -55,7 +52,6 @@ constexpr uintptr_t UI_IMAGES = 0x1b24b80;            // +0x48: pointer to the U
 constexpr uintptr_t TEXT_TABLE = 0x17026b8;           // the text table object; +0x10: the fallback text
 constexpr uintptr_t FORMAT_H_M_S = 0x1496f61;         // time format with hours
 constexpr uintptr_t FORMAT_M_S = 0x1496f6e;           // time format without hours
-constexpr uintptr_t GAME_CLOCK = 0x17b4a90;           // +0x114: ticks of 1/300 s
 
 constexpr uint32_t PROLOGUE = 0xe5894855u;   // the first four bytes of an ordinary game function
 
@@ -63,15 +59,6 @@ constexpr uint32_t PROLOGUE = 0xe5894855u;   // the first four bytes of an ordin
 constexpr uint32_t F_ZERO = 0;
 constexpr uint32_t F_MINUS_ONE = 0xbf800000u;
 constexpr uint32_t F_255 = 0x437f0000u;
-constexpr uint32_t F_72 = 0x42900000u;               // step from tab to tab
-constexpr uint32_t F_3 = 0x40400000u;
-constexpr uint32_t F_35 = 0x420c0000u;
-constexpr uint32_t F_70 = 0x428c0000u;               // the glow's size
-constexpr uint32_t F_HALF = 0x3f000000u;
-constexpr uint32_t F_0_4 = 0x3ecccccdu;
-constexpr uint32_t F_0_7 = 0x3f333333u;
-constexpr uint32_t F_0_8 = 0x3f4ccccdu;
-constexpr uint32_t F_RADIANS_PER_TICK = 0x3c5a740eu;   // 4/300
 
 constexpr uint32_t NOT_FOUND = 0xffffffffu;
 
@@ -92,11 +79,18 @@ U3X_FN uint32_t not_negative(uint32_t x) { return u3x_k26_fsel(x, x, F_ZERO); }
 // 1.0 when x is 1 or more, else x
 U3X_FN uint32_t at_most_one(uint32_t x) { return u3x_k26_fsel(f_sub(x, F_ONE), F_ONE, x); }
 
-// from a (t = 0) to b (t = 1)
-U3X_FN uint32_t blend(uint32_t a, uint32_t b, uint32_t t) { return f_madd(f_sub(F_ONE, t), a, f_mul(t, b)); }
-
 // does the game function at this image offset start with the expected four bytes?
-U3X_FN bool starts_with(uintptr_t base, uintptr_t function, uint32_t word) { return at<uint32_t>(base + function) == word; }
+// True when the function starts as expected, or with a jmp rel32 into the image: another helper fix hooked it there
+// (sprite, text lookup, panel make / draw are), and a call still reaches the function through that hook, as the
+// game's own calls do. Without this the bar was never drawn once those hooks were in.
+U3X_FN bool starts_with(uintptr_t base, uintptr_t function, uint32_t word) {
+    const uint32_t start = at<uint32_t>(base + function);
+    if (start == word) return true;
+    if ((start & 0xffu) != 0xe9u) return false;
+    const int32_t jump = static_cast<int32_t>(at<uint32_t>(base + function + 1));
+    const uintptr_t target = base + function + 5 + static_cast<uintptr_t>(static_cast<intptr_t>(jump));
+    return target - base < 0x4000000u;   // inside the image and its helper code
+}
 
 // Index of the first class-1 UI image with this id, or NOT_FOUND.
 U3X_FN uint32_t image_index(uintptr_t base, uint32_t id) {
@@ -334,21 +328,3 @@ extern "C" U3X_FN void u3x_k26_time(uintptr_t base, char *buffer, int32_t second
     u3x_k26_call(&call);
 }
 
-// The glow under the selected tab; its opacity swings with the game clock between 0.4 and 0.7 of the bar's.
-extern "C" U3X_FN void u3x_k26_cursor(uintptr_t base, const uint8_t *element, const FilmBarLayout *layout, uint32_t opacity) {
-    using namespace film_ac;
-    const uint32_t cursor = rd<uint32_t>(element, 4);   // smoothed position, in tabs
-    const uint32_t x = f_sub(f_madd(cursor, F_72, layout->left), F_3);
-    const uint32_t y = f_sub(layout->baseline, F_35);
-
-    const uint32_t angle = f_mul(f_from_int(at<int32_t>(base + GAME_CLOCK + 0x114)), F_RADIANS_PER_TICK);
-    const uint32_t wave = f_add(u3h_sincos(angle, 1), F_ONE);   // cosine + 1: 0 to 2
-    const uint32_t pulse = at_most_one(not_negative(f_mul(wave, F_HALF)));   // 0 to 1; a second clamp would change nothing
-
-    alignas(16) uint32_t colour[4];
-    u3x_k26_c4(colour, F_ONE, F_ONE, F_0_8, f_mul(opacity, blend(F_0_4, F_0_7, pulse)));
-
-    uint64_t image;   // not at a multiple of 8
-    __builtin_memcpy(&image, element + 0x1dc, 8);
-    u3x_k26_sprite(base, image, rd<uint32_t>(element, 0x1e4), colour, x, y, F_70, F_70, 0, 1);
-}

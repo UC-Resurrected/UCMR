@@ -189,7 +189,7 @@ _Static_assert(sizeof(ExtState)==0x4850&&offsetof(ExtState,ea)==0x3c50&&offsetof
 static ExtState X EXT_BSS;
 #define fmt_buf (X.fmt)
 static volatile uint8_t lnb_elim_tx EXT_BSS,lnb_elim_rx EXT_BSS;   /* x052: PS3 message 0x98 */
-static void ngm_init_305d2c(uintptr_t base);   /* agent C, agc_port.inc */
+static void match_defaults_init(uintptr_t base);   /* agc_port.inc */
 /* v7.113: independent C++ rewrites of former PS3 ports (u3x_fixes.cpp) */
 __attribute__((visibility("hidden"))) void u3x_match_defaults(uint8_t *mgr);
 __attribute__((visibility("hidden"))) uint32_t u3x_anim_tables(uintptr_t base,uint8_t *gen,uint8_t *(*lookup)(uintptr_t,uint32_t,uint32_t));
@@ -333,7 +333,6 @@ __attribute__((visibility("hidden"))) int u3x_quick_action_drop_profiles(void *q
 /* v7.135: big batch part N (u3x_fixes.cpp) */
 __attribute__((visibility("hidden"))) void u3x_two_lines(char *out,char *end,const char *first,const char *second);
 /* v7.136: big batch part O (u3x_fixes.cpp) */
-__attribute__((visibility("hidden"))) int u3x_add_hat_mods(uint8_t *np,const uint8_t *rows,int32_t row_count,uint32_t item,uint32_t slot,uint32_t *added);
 __attribute__((visibility("hidden"))) uint32_t u3x_weapon_mode_119(uint32_t mode);
 __attribute__((visibility("hidden"))) void u3x_icon_quad(uint32_t *v,uint32_t x,uint32_t y,uint32_t half,uint32_t alpha,uint32_t depth);
 /* v7.138: big batch part P (u3x_fixes.cpp) */
@@ -462,7 +461,6 @@ __attribute__((visibility("hidden"))) uint64_t u3x_stream_get(void *r,int bytes)
 /* v7.151: part 12 (u3x_fixes.cpp) */
 __attribute__((visibility("hidden"))) int u3x_invite_list(uintptr_t base,int32_t *ev,void *s);
 /* v7.152: next batch, part 1 (u3x_fixes.cpp) */
-__attribute__((visibility("hidden"))) int u3x_f4_submesh(uintptr_t base,uint64_t *r);
 __attribute__((visibility("hidden"))) void u3x_spotter(uintptr_t base,void *s,uint8_t *spotter);
 __attribute__((visibility("hidden"))) void u3x_spot_clear(uintptr_t base,uint8_t *np);
 __attribute__((visibility("hidden"))) uint8_t u3x_spot_flag(uintptr_t base,uint8_t *np);
@@ -641,10 +639,6 @@ __attribute__((visibility("hidden"))) void u3x_hat_icon_draw(uintptr_t base,void
 /* v7.174: next batch, part 23 (u3x_fixes.cpp) */
 __attribute__((visibility("hidden"))) const char *u3x_ms_text(uintptr_t base,uint32_t id);
 __attribute__((visibility("hidden"))) int u3x_ms_len(const char *a);
-__attribute__((visibility("hidden"))) void u3x_ms_replace(char *buf,int n,const char *tag,const char *rep);
-__attribute__((visibility("hidden"))) void u3x_ms_itoa(char *b,int32_t v);
-__attribute__((visibility("hidden"))) int32_t u3x_ms_icon_find(const uint8_t *t,uint32_t id);
-__attribute__((visibility("hidden"))) void u3x_ms_icon(uintptr_t base,uint32_t id,uint32_t *ic);
 __attribute__((visibility("hidden"))) int u3x_ms_hud(uintptr_t base,int user,const char *txt,uint32_t type,int32_t level,const uint32_t *ic);
 __attribute__((visibility("hidden"))) void u3x_mission_done(uintptr_t base,const uint8_t *trk,const int32_t *def);
 __attribute__((visibility("hidden"))) void u3x_render_defaults(uintptr_t base);
@@ -991,10 +985,7 @@ __attribute__((visibility("hidden"))) int u3x_i01_self(uintptr_t base,uint8_t *m
 __attribute__((visibility("hidden"))) void u3x_i01_rows(uintptr_t base);
 __attribute__((visibility("hidden"))) int16_t u3x_i01_ngi_push(uintptr_t base);
 __attribute__((visibility("hidden"))) void u3x_i01_ngi_pop(uintptr_t base,int16_t keep);
-__attribute__((visibility("hidden"))) int32_t u3x_i01_type(uintptr_t base,void *s);
 __attribute__((visibility("hidden"))) uint32_t u3x_i01_colour(uintptr_t base,int32_t idx);
-__attribute__((visibility("hidden"))) uint8_t *u3x_i01_np_by_code(uintptr_t base,uint32_t id);
-__attribute__((visibility("hidden"))) int u3x_i01_strcmp(const uint8_t *a,const uint8_t *b);
 __attribute__((visibility("hidden"))) void u3x_i01_row_colour(uintptr_t base,void *s,int32_t *event,uint8_t *m,int guest,uint32_t row);
 __attribute__((visibility("hidden"))) int u3x_i01_party(uintptr_t base,int32_t *event,void *s,const char *selfname);
 __attribute__((visibility("hidden"))) void u3x_i01_click(uintptr_t base,int32_t *ev);
@@ -1370,7 +1361,7 @@ static int emb_netinit119(uintptr_t base,ProfileState *s);   /* c011: PS3 NetIni
 #define NATIVE_LOOKUP_SYMBOL 13 /* 0x11f2e30 ScriptManager LookupSymbolValue(id) */
 #define NATIVE_SESSION_RESET 12 /* 0x7a2360 match session Init/Reset (op-done flags +0xa1..+0xf0 = 1, magic 0x1234) */
 /* v4.86 local-player respawn machine (PS3 f_363ed4), see respawn_tick */
-#define NATIVE_NETPLAYER_SPAWN 53 /* 0x787a00 NetPlayer spawn(p, spawner, force) = PS3 f_360af8 with f_3609cc/f_35fb10 inlined */
+#define NATIVE_NETPLAYER_SPAWN 53 /* 0x787a00 NetPlayer spawn(p, spawner, force) */
 #define NATIVE_SPAWN_LOCATOR 54   /* 0x7838b0 GetSpawnLocator(p, out locator (16-aligned), spawner, index) = PS3 f_35f844 */
 #define NATIVE_RESPAWN_DELAY 55   /* 0x786250 respawn delay in seconds (float in xmm0) = PS3 f_35e030 */
 #define NATIVE_HAS_EFFECT 56      /* 0x793280 net player has effect(p, hash, out) = PS3 f_35b00c (f_29e4d4 wrapper) */
@@ -1477,8 +1468,6 @@ static int l01_draw(uintptr_t base,ProfileState *s,uint64_t *r);   /* agent L l0
 static int l02_draw(uintptr_t base,uint64_t *r);   /* agent L l002 */
 static void l03_item(uintptr_t base,uint64_t *r);   /* agent L l003 */
 static int s_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r);   /* agent S (kind 233) */
-static int f4_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r);   /* agent F4 (kinds 234..239) */
-static void f4_tick(uintptr_t base);   /* agent F4 f4001 */
 static void s16_tick(uintptr_t base);   /* agent S s016 */
 static void s19_count(int what,uint32_t v);   /* agent S s019 */
 static void h04_tick(uintptr_t base);   /* fixer H h004 */
@@ -1583,21 +1572,16 @@ __attribute__((visibility("hidden"))) int u3x_name_utf8(const uint16_t *in,char 
 int u3_profile_name(const uint16_t *in,char out[NAME_BYTES]){
  return u3x_name_utf8(in,out,NAME_BYTES);   /* v7.117 C++ */
 }
-/* ---- MP profile persistence (PS3 NetPlayerData, game/net/net-player-data.cpp) ----
- * PS3 keeps three 0x2828-byte copies of the MP profile record in each 0x7980 profile object
- * (PS4 0x7b00): live data obj+0xc8 (PS4 +0x248), online copy +0x28f0 (+0x2a70) and LAN copy
- * +0x5118 (+0x5298). Publish f_35847c copies the live record to the LAN copy and its thread
- * (f_3588b4 -> f_3571c8) writes the LAN copy to "<savedir>/lan-profiles-86/<LAN name>"
- * ("lan-profiles-coop-86" in coop, 0x122da4d = PS4 0x17d6065); the connect thread (f_3575c8 ->
- * f_35750c) reads it back, checks it and copies it to the live record. The record is
- * self-contained (u32 version 0x56 at +0, payload +8..+0x2808, seal scratch to +0x2828; PS3
- * wrote it verbatim, PS4 kept the size and every offset), so it is stored as one block. PS3
- * sealed it with a block cipher + keyed SHA-1 (f_926ff8 / f_926e9c); a LAN store on PC uses a
- * plain header with an FNV-1a checksum instead. One file per LAN profile slot. */
+/* ---- the saved multiplayer profile ----
+ * Each profile object (0x7b00 bytes) holds the profile record three times, 0x2828 bytes each: live at +0x248, online copy
+ * +0x2a70, LAN copy +0x5298. Saving copies the live record to the LAN copy and writes that to a file; loading goes the other
+ * way. A record has all it needs in itself: version 0x56 at +0, data +8 to +0x2808. PS4 kept PS3's size and offsets, so it is
+ * stored in one piece. PS3 seals it with a cipher; a LAN profile on PC has a plain header with an FNV-1a check number instead.
+ * One file per LAN profile slot; co-op has its own (0x17d6065). */
 #define MP_MAGIC 0x504d3355u        /* "U3MP" */
 #define MP_FILE_VERSION 1u
 #define MP_RECORD_BYTES 0x2828u     /* PS3 f_355820 / PS4 0x77eed0 record size */
-#define MP_RECORD_VERSION 0x56u     /* PS3 f_355820: data+3 = 0x56; checked by f_357398 / f_35750c */
+#define MP_RECORD_VERSION 0x56u     /* the game takes no other version */
 typedef struct { uint32_t magic,version,size,checksum; char name[NAME_BYTES]; } MpFileHeader;
 _Static_assert(sizeof(MpFileHeader)==80,"MP file header ABI");
 uint32_t u3_mp_checksum(const char name[NAME_BYTES],const uint8_t *record){
@@ -1774,26 +1758,17 @@ static uint8_t *active_page_object(uintptr_t base){
  * page is active and the main list can take focus, move focus there once
  * per visit through the native page focus setter 0x623660. */
 
-/* v5.03 lobby scene levels.
- * Level visibility belongs to the level manager: every update (ApplyLoadLists 0x10ec740) walks the level want list
- * (0x1afcf38 count / 0x1afcf40 entries of 0x18 bytes {u64 name hash, u32 sid, u16 type, u8 flags @+0xe, u64}) and calls
- * Level show 0x10f25b0(level, flags & 1) for every loaded level in it. A Level show call from anywhere else only lasts
- * until the next update, and levels that leave the list are unloaded (0x10f1db0). That is why the lobby never showed
- * its stage: the helper wanted it with flags 0 (hidden every frame) and tried to hide the title scene (title-screen +
- * sky-desert-teaser, wanted with flags 1 by the title task 0x575690 / PS3 f_454b4), which the manager re-showed every
- * frame. PS3 did it with the want list:
- *  - NetInit f_2901e0 unwants every level of the boot level list (DC 0x1020810b, wanted at boot by f_426b0 / PS4
- *    0x569ac0 with flags 3 | 0x4000) and the actor package proto-sp, then wants multi-all; the title task no longer
- *    wants its levels once MP is active (0x17d5c61, PS3 0x122d655), so the front-end scene unloads;
- *  - the current stage (NetGameManager+0x74b8, PS3 0x122a334) is wanted visible: PS4 0x743420 {hash, sid, 0, flags 3};
- *  - NetShutdown f_28cb80 unwants the stage, clears its name and wants the boot list again (the title task then
- *    re-wants its own levels).
- * PS4 kept no NetInit/NetShutdown level step. The boot list's contents are not known here (DC module not on hand),
- * and it may hold levels PS4 MP still relies on without multi-all (absent on PS4, e.g. "menu" with
- * loading-menu-cloth, which PS4 match setup 0x72b570 unwants itself), so net_init_levels removes only the title
- * scene's two levels (exactly what the title task's own exit 0x575410 removes) and records the boot list in X.lob for
- * the next comparison. No sky level is requested: neither PS3 nor PS4 0x743420 loads one for the lobby stage (the
- * stage's render settings symbol supplies its sky). */
+/* v5.03 the scene behind the lobby.
+ * The game's level manager decides every frame which levels are visible: it goes by its list of wanted levels (count at
+ * 0x1afcf38, entries from 0x1afcf40, 0x18 bytes each: u64 name hash, u32 sid, u16 type, u8 flags at +0xe with bit 0 =
+ * visible, u64) and unloads what is no longer in it. Showing or hiding a level any other way lasts one frame. So this code
+ * only adds entries to that list and takes them out:
+ *  - when multiplayer starts, the two levels of the title scene (title-screen, sky-desert-teaser) leave the list, so the
+ *    title picture goes away;
+ *  - the lobby's stage (sid and hash at NetGameManager+0x74b8) is wanted visible;
+ *  - when multiplayer ends, the stage leaves the list and the title screen asks for its own levels again.
+ * The other levels of the game's start list stay wanted: PS4's multiplayer may need some of them (PS4 has no multi-all).
+ * X.lob keeps that list for a later comparison. The stage brings its own sky, so no sky level is asked for. */
 static uint32_t crc_sid(const char *p);
 static int stage_ptr_ok(const void *p);
 static int stage_unwant(uintptr_t base,uint32_t sid);
@@ -1836,16 +1811,12 @@ static void net_shutdown_tick(uintptr_t base,ProfileState *s){
 /* t003 (test agent): the body of the NetShutdown point (f_280f68 as ported), shared by net_shutdown_tick and leave_mp_yes. */
 EXT static void net_shutdown_do(uintptr_t base,ProfileState *s){
  u3x_net_shutdown_do(base,s);}   /* v7.184 C++ */
-/* ===== t003 (test agent): "Leave Multiplayer?" Yes (action 0xafb7834c) =====
- * PS3 1.19 registers f_2818ec for 0xafb7834c (0x281fe8..0x282000): NetShutdown f_280f68, then ShowPage(menu, PAGE_ROOT_MAIN
- * 0x37656388, 1, 0) (f_26dd50). PS4's named callback 0x66e520 kept only the ShowPage. With a012's PAGE_MULTIPLAYER handler
- * (pagemp119, PS3 f_298e5c) that is a dead end: ShowPage first asks the current page whether it may leave (0x6531f0), event 3
- * reaches pagemp119 with the multiplayer-active byte (0x17d5c61) still set, the port answers "handled" as PS3 does while MP is
- * active, and the page change is refused. Yes therefore left the player in the lobby (v5.73/v5.74; with U3MP_PAGEMP=0 Back
- * has no dialog and works). Value stub kind 130 at 0x66e520 runs the NetShutdown first (net_shutdown_do, the same body the
- * helper runs at its NetShutdown point), then the original ShowPage. Guards as net_shutdown_tick (not during NetInit or in a
- * match; U3MP_NET_SHUTDOWN=0 keeps the flags). Builder switch U3MP_LEAVE_MP=0 leaves 0x66e520 native.
- * Counters in u3x_fixes.cpp (leave_mp_counts). */
+/* ===== t003: "Leave Multiplayer?" Yes (action 0xafb7834c) =====
+ * "Yes" has to end multiplayer first and then show the main menu page (0x37656388). PS4 kept only the page change, and the
+ * lobby page refuses to go while multiplayer is on (byte 0x17d5c61), so the player stayed in the lobby (v5.73, v5.74). The
+ * value stub of kind 130 at PS4 0x66e520 ends multiplayer (net_shutdown_do) before the game's own page change runs.
+ * It does nothing while multiplayer is starting or in a match. U3MP_NET_SHUTDOWN=0 keeps the flags, U3MP_LEAVE_MP=0 at
+ * build time leaves the game's code alone. Counters: leave_mp_counts in u3x_fixes.cpp. */
 /* sw02 (scratch/session-wire): MP active on the LAN backend (net +4) or the online backend (b014): PS3 runs the lobby in both */
 EXT static int mp_lan_or_online(uintptr_t base){return u3x_mp_lan_or_online(base);}   /* v7.184 C++ */
 EXT static int leave_mp_yes(uintptr_t base,ProfileState *s){
@@ -1871,23 +1842,14 @@ __attribute__((unused)) static void player_handle_tick(uintptr_t base,ProfileSta
    if(!ph[0]||!*(uint64_t*)ph[0]||*(uint32_t*)(*(uint8_t**)ph[0]+0x7c)!=*(uint32_t*)(base+0x1bb9508)){ph[0]=ch;*(uint32_t*)(base+0x1bb9508)=cid;cnt[0]++;}
    else cnt[1]++;}}
 }
-/* v4.95 taunt animation packs. The 1.19 taunt table (net.bin 0xb2b6e512: {count, entries}, 12-byte entries, +0 = taunt id =
- * sid of its animation name "multi-celebrate-<name>") grew from 15 to 44 rows (patch 18). The 14 disc taunts are animations
- * inside anim-proto-multiplayer, which the lobby already loads; every later taunt ships its animation in an actor package of
- * the same name (PS3 patch 18 actor33/multi-celebrate-<name>.pak, converted). Nothing on PS4 requests those packages, and
- * the 1.19 code that did is only in the encrypted 1.19 EBOOT (our PS3 reference eboot predates the table format). Closest
- * port: the taunt is part of the player's look, so its package goes into the PlayerCustomManager package list (0x17f9938,
- * +4 sids / +0xcc names, 50 slots) that loadout_tick fills with the kit models (PS3 f_411444) and requests with 0x996db0,
- * and stays loaded into the match like the kits (v4.76). Playback needs nothing else: the Taunt player state (vtable
- * 0x16a03e0; start 0xb85010) stores the equipped id (profile object +0x784, loaded when +0x7ae8 == 3, stride 0x7b00 at
- * *(0x17dd610)) at +0x128 and the player script plays that animation id, which resolves once the package is logged in
- * (the same way the disc taunts resolve from anim-proto-multiplayer). Sources: the equipped taunt of each LAN profile, and
- * on PAGE_TAUNT 0xa484ac24 the hovered row (0x1b6ac50; table cached at 0x1b6ac48 by the taunt list source 0x75a6d0 =
- * PS3 f_3373d8, which previews it on the lobby character). Remote players' taunts are not sent in the player info on PS4
- * (PS3 f_2f4fd8 has none either), so only local ones are requested.
- * c005 (agent C): the reference eboot is now PS3 1.19 (decrypted); its taunt package code is f_30af18, ported in agc_port.inc
- * (kinds 103/104). The equipped-taunt source below stays as the stand-in for 1.19's per-net-player want of the player-info
- * taunt (0x310b98 -> f_30af18(np+0x4e4)) until that message field is ported; the PAGE_TAUNT source is removed. */
+/* v4.95 the animations of the later taunts.
+ * The taunt table (net.bin 0xb2b6e512: count, entries; 12 bytes each, +0 = the sid of the animation "multi-celebrate-<name>")
+ * has 44 rows. The first 14 taunts are in anim-proto-multiplayer, which the lobby loads anyway. Every later one is in an
+ * actor package of its own name, and nothing on PS4 asks for those packages. So the taunt counts as a part of the player's
+ * look: its package joins the lobby's package list (0x17f9938: sids at +4, names at +0xcc, 50 slots) next to the kit models
+ * and stays loaded in the match. Playing it needs no more: the taunt's id is in the profile (+0x784, profiles 0x7b00 apart).
+ * Limits: only the taunts of this PC's own profiles are asked for here. The players' packages of kinds 103 and 104 are in
+ * agc_port.inc; the taunt page needs nothing here since then. */
 /* v7.196 C++: the taunt packages and the lobby's package list are u3x_taunt_* / u3x_loadout_tick in u3x_fixes.cpp */
 static uint32_t crc_sid(const char *p);
 EXT static void loadout_tick(uintptr_t base,ProfileState *s){u3x_loadout_tick(base,s);}
@@ -1972,31 +1934,22 @@ static uint32_t pt_state[5] EXT_BSS;   /* v7.83 rf18: live, ok0, bk0, ok, seen *
 #define pt_bk0 pt_state[2]
 #define pt_ok pt_state[3]
 #define pt_seen pt_state[4]
-/* BUTTON_MULTIPLAYER_STARTMATCH (0x70e80076; PS4 0x66edf0 stub), PS3 0x292e3c custom-game branch (net mode 2,
- * PS3 0x2931cc..0x293548). v5.13: no longer calls the countdown completion 0x66e9b0 directly. Like PS3 it locks the
- * party session when this PC hosts it (f_374318 / f_3744c8(s,1) = PS4 party session 0x17dc298: count 0 or self ==
- * host, backend vt+0x40(s,1), the inverse of the cancel callback 0x66ecc0), clears the "countdown cancelled" byte
- * (PS3 menu+5637 = PS4 menu+0x269a) and shows popup "Starting in [A]..." (text 0x73a73dd8) for 5 s (PS3: 5 unless
- * the debug byte 0x11d1118+0x2161 is clear, then 2; the PS3 1.19 retail video shows 5), ok callback 0xe2707dbe
- * (PS4 named callback = 0x66e9b0, countdown done -> session Create), cancel 0xbf6ce4d5 (= 0x66ecc0: unlock, close).
- * Not yet ported: the netgame checks before it (map DLC mask f_29c738, party size vs max f_307f24 -> popup 0x4a936499,
- * min players f_3077b0 when flag +124, and the per-team member check for net game type 10). A solo LAN host passes all
- * of them. U3MP_NO_COUNTDOWN=1 (RS2 mode bit6, 0x40) keeps the old direct start. */
+/* The host's "Start Match" button of a custom game (0x70e80076; PS4's own handler is empty).
+ * v5.13: closes the party while the countdown runs (only its host does that; party session 0x17dc298), clears the "countdown
+ * cancelled" byte (menu+0x269a) and shows "Starting in [A]..." (text 0x73a73dd8) for 5 s. The popup's answers are the game's
+ * own actions: 0xe2707dbe (time is up: make the session) and 0xbf6ce4d5 (cancelled: open the party again, close the popup).
+ * The checks before the countdown are described below. U3MP_NO_COUNTDOWN=1 (RS2 mode bit 6, 0x40) starts at once. */
 static void start_prepare(uintptr_t base,ProfileState *s);
-/* v5.14 PS3 f_292e3c custom-game checks before the countdown (PS3 0x2931cc..0x293494), run on the LAN room:
- * 1. map DLC mask (f_307a3c map entry +20 vs f_29c738 owned packs, popups 0x4cebdb46 / 0x58d7fbb3 for the party):
- *    the PS4 map entry has no mask field any more and every converted map ships in the overlay -> always passes.
- * 2. party size f_3757c8(party session) > f_307f24 max players for the net game type -> dialog 0x4a936499
- *    "Your party has too many members for the selected game." (OK, action 0x13cabc15).
- * 3. unless debug byte 0x1230704+124 (BSS, 0 in retail): size < f_3077b0(type,0) min players -> dialog 0x4a93e6b9
- *    (that text id is in no PS3/PS4 language file; v5.14 adds an English line in assets batch28-text).
- * 4. net game type 10: team histogram of the party (member byte +9, teams 1..4); any team holding every counted member
- *    (including an empty party) -> dialog 0x101c7f10 "Your party needs at least one player on each team." (action
- *    0x5350146e). PS3's party is the LAN room here: this PC + the room's active members while hosting.
- * Solo-test override (U3MP_SOLO_START, RS2 bit 0x80, default on in the builder): a lone host skips 3 and 4, like the
- * PS3 debug byte. s007: check 4 reads each member's team from its member data (+9), as PS3 does.
- * Debug: ExtState cd[6] last check failed (2/3/4, 0 = passed; s007: bits 8..15 members counted by check 4, bits 16..31 its
- * team histogram, 4 bits per team 1..4), cd[7] party size | type << 8 | min << 16 | max << 24. */
+/* v5.14 what a custom game must have before its countdown may start. The party is the LAN room: this PC and the room's
+ * active members. The first check that fails tells the player why:
+ *  - too many members for the game type: dialog 0x4a936499 (OK = action 0x13cabc15);
+ *  - too few members: dialog 0x4a93e6b9 (no language file has this text; the import adds an English line);
+ *  - a team game (net game type 10) with everybody on one team, or nobody on any: dialog 0x101c7f10 (action 0x5350146e).
+ *    A member's team (1 to 4) is byte +9 of the member data.
+ * Map packs need no check: the import brings every map.
+ * U3MP_SOLO_START (RS2 bit 0x80, on by default) lets a host who is alone pass the last two.
+ * Diagnostics: cd[6] = the check that failed (2, 3 or 4; 0 = none), bits 8..15 members counted for the team check, bits
+ * 16..31 members per team (4 bits each, teams 1 to 4); cd[7] = members | type << 8 | minimum << 16 | maximum << 24. */
 static int32_t netgame_type(uintptr_t base,ProfileState *s);
 static void show_dialog(uintptr_t base,ProfileState*s,uint32_t body,uint32_t title,uint32_t action,int32_t buttons,uint32_t a6,uint32_t a7);
 /* b010: party size = PS3 f_3757c8 on the party session (lnb_party_size; was the v4.98 room's member count) */
@@ -2054,22 +2007,13 @@ static void rank_icon_as_texture(uintptr_t base,ProfileState *s,int32_t *event);
  * 0x62ea60 looks for store/purchased 0xc1df5e2e, so those icons came out blank. Rewriting hud.pak
  * broke boot (v4.47/v4.50 NEXT), so rename the entries in memory instead, once multiplayer starts. */
 EXT static void hud_alias_names(uintptr_t base,ProfileState *s){u3x_hud_alias_names(base,(void*)s);}   /* r2 S06 */
-/* ===== agent A a001: Profile row "!" marker (UI-BUGS #20) =====
- * PS3 1.19 LIST_MAIN_MENU f_33e61c (datasource enum 0xb8; 1.10 f_334ee8, enum 0xb4) op 4, 0x33ea38..0x33eb5c
- * (1.10 0x3351a0..0x335240): slot 0 of the row whose action is 0xc4acc827 (Profile) gets icon type 47 (the "!" glyph)
- * when  flags = *(u32*)(UnlockMgr 0x12729e0 + 0x110 + 4*user)  &  mask  is non-zero, where
- *   user = byte menu(0x1226c20)+1965 ? 1 : u32 menu+5776            (0x33e884..0x33e898; 1.10 +1893 / +5632)
- *   mask = f_449a8(0x11e1998) ? ~0x1e0 : ~0                          (0x33eae8..0x33eb18)
- * f_449a8 (1.10 f_44718) is the beta/demo title test: title id BCET70043 / NPUA70180 / NPHA80158, or the +0x21c0 word
- * 0xc0e2aff8 / 0x2c3d7d0f. It is false on the retail GOTY disc (BCES01670), so mask = ~0 there. PS4 has no beta SKU.
- * The flags word is built by UnlockMgr::Notify (1.10 f_38c280, 1.19 equivalent; PS4 0x7bd0b0): PS4 keeps it at
- * mgr 0x17f3068 +0x118 +4*user (PS3 +0x110; PS4 0x7bd0cb clears [rdi+user*4+0x118] at entry, as PS3 does at +0x110).
- * PS4 menu fields (same mapping as PS4 0x7699e0 = PS3 NET_EMBLEM_LAYER f_3354d8): byte 0x17bde75 (= +1893/+1965),
- * user 0x17bf714 (= +5632/+5776).
- * Answer layout: PS3 writes type 47 at +8, 0 at +12/+16/+20/+24/+32, -1 at +28/+36, 1.0f at +40; the PS4 event has the
- * 64-bit texture field at [4..5], so this is PS4's own type-0x2f answer from 0x7699e0 (0x769b2e..0x769c80):
- * [2]=0x2f, [4..8]=0, [9]=-1, [10]=0, [11]=-1, [12]=1.0f.
- * Switch U3MP_PROFILE_NEW=0 (ea[0] bit0). Diagnostics: ea[4] answers, ea[5] last flags word, ea[6] last user, ea[7] asks. */
+/* ===== a001: the "!" on the Profile row =====
+ * The Profile row of the multiplayer menu (action 0xc4acc827) shows "!" while the profile holds something the player has not
+ * looked at yet. The unlock manager keeps that as one word of flags per user: 0x17f3068 + 0x118 + 4 * user. The user is 1
+ * when menu byte 0x17bde75 is set, else the number at 0x17bf714.
+ * The answer has to be PS4's own "picture of type 0x2f" form, because PS4's event holds a 64-bit texture field at [4..5]:
+ * [2] = 0x2f, [4..8] = 0, [9] = -1, [10] = 0, [11] = -1, [12] = 1.0f.
+ * Switch U3MP_PROFILE_NEW=0 (ea[0] bit 0). Diagnostics: ea[4] answers, ea[5] last flags word, ea[6] last user, ea[7] asks. */
 static int profile_new_marker(uintptr_t base,int32_t *event){
  if(X.ea[0]&1)return 0;
  X.ea[7]++;
@@ -2250,16 +2194,14 @@ typedef struct { uint16_t ids[256]; uint16_t count,pad; uint32_t selected,tab,bu
 static MedalList *medal_list(ProfileState *s){return (MedalList*)u3x_medal_list(s);}   /* v7.212 C++ */
 static uint8_t *medal_record(ProfileState *s,uint32_t i){
  return u3x_medal_record(s,i);}   /* v7.212 C++ */
-/* fixer W w004 (switch rw2+0x405f bit3, U3MP_MEDALS119=0 = off):
- * (a) The Medals panel opened collapsed (tabs + footer only) for a few frames: the list was rebuilt for the ACTIVE page's tab,
- *     and while PAGE_MULTIPLAYER_MEDALS fades in the active page is still the Profile page (its own TAB_NET_PROFILE entry in
- *     0xf1514340), so the tab id matched no medal mask and the list came out empty until the page switch finished. PS3 f_34e7ec
- *     reads the active page too, but builds only on op 9 (f_354768 case 9 -> f_334734), after the page is up; the helper also
- *     rebuilds on every tab change. The list lives on PAGE_MULTIPLAYER_MEDALS only, so its tab is now read from that page's entry.
- * (b) "1 / 67" (PS3 1 / 66; Objective 47 vs 46, Hunter 35 vs 34): the installed medals.bin keeps PS4's old Treasure Pickup record
- *     (name 0xa8e90238, flags 0x17) at PS3's position and has 1.19's record (name 0x9befafde, flags 0x1f; PS3 1.19 index 114, right
- *     after three-medal) appended at the end. The list shows 1.19's record in the old one's place and skips the appended copy, so
- *     the lists are PS3 1.19's (66 / 46 / 43 / 34, same order). */
+/* w004 (switch rw2+0x405f bit 3, U3MP_MEDALS119=0 = off):
+ * (a) The Medals panel was empty for a few frames when it opened. While PAGE_MULTIPLAYER_MEDALS fades in, the Profile page is
+ *     still the active one, and its tab says nothing about medals. The list is only on the Medals page, so its tab is now read
+ *     from that page's entry in 0xf1514340.
+ * (b) The numbers were one too high ("1 / 67" for 1 / 66; Objective 47 for 46, Hunter 35 for 34). The imported medals.bin has
+ *     PS4's old Treasure Pickup record (name 0xa8e90238, flags 0x17) and at its end the one of 1.19 (name 0x9befafde, flags
+ *     0x1f). The list shows the record of 1.19 in the place of the old one and skips it at the end, so the lists are those of
+ *     1.19 (66 / 46 / 43 / 34). */
 EXT static uint32_t w04_tab(uintptr_t base,ProfileState *s){
  return u3x_w04_tab(base,s);}   /* v7.212 C++ */
 EXT static void medal_build(uintptr_t base,ProfileState *s){
@@ -2287,64 +2229,37 @@ EXT static int time_limit_source(uintptr_t base,int32_t *event,ProfileState *s){
 typedef struct { uint8_t lists[4][0x210]; int32_t selected[4]; uint32_t built; } BoosterState;
 static BoosterState *booster_state(ProfileState *s){return (BoosterState*)((uint8_t*)s+0x3000);}
 static uint8_t *booster_list(uintptr_t base,ProfileState *s){return u3x_booster_list(base,s);}   /* v7.191 C++ */
-/* ===== agent A a006: LIST_BOOSTERS op 4 (booster row icons, check, "!") and op 12 on three lists =====
- * PS3 1.19 LIST_BOOSTERS f_3466a8 op 4, 0x347248..0x34774c (the helper's boosters_source had no op 4: "Icons ... are not
- * set yet"). row = [1]; d = list def (count +260, defs +4; PS4 l+0x208 / l+8, booster_def); no d -> nothing.
- *  slot 0xf5a294f3: lv = f_2a3d28(BoosterMgr 0x122d508, user, d) (PS4 0x6882b0 on 0x17c3b40); icon = d+32 (PS4 d+0x28);
- *    if f_9939ac gives an index: type 46 with [4] = max(lv,0) (PS4 [6]), [5..7] = icon / 1 / index (PS4 [7..9]);
- *    else type 46 with icon 0xd8b04236 and level 0.
- *  slot 0:
- *    d == f_207a8c(mgr, user, slot, loadout) = def of f_2a4004: mgr+8+slot*4 override, else slot <= 2: loadout item
- *      slot+4 (f_3635fc = PS4 0x7800d0), slot 3: mgr[user] (PS4 0x17c3b48+slot*4 / 0x17c3b40+user*4, the fields the
- *      helper's equip op 0x16 writes) -> icon 0x08208d0a (check)
- *    else f_39c188(UnlockMgr, user, id, 0) (PS4 0x7bd6f0) -> type 47
- *    else if money (f_5bccc = profile +0x74c on PS4) < cost (d+24, PS4 d+0x20) and f_315240(net mgr) -> icon 0x7bebc95f
- *    else status f_333e54 (PS4 0x7bca00 on 0x7bb470): 1 -> 0xc2bb8920, 2 -> 0x83817313, 3 -> 0x7bebc95f.
- *  Not ported: f_315240 is the 1.19 free-to-play / entitlement gate (f_7ac99c title NPUA80858/NPEA00422, DLC ids
- *  129..454, net mgr +0x5534, rank tests); PS4 has none of it, so it counts as 0 here and the status icon is used
- *  (status 3 gives the same 0x7bebc95f icon).
- * Op 12 (PS3 wrapper 0x3359a4 returns event +88..+112 = PS4 0x765140 returns [0x1a..0x20]; PS3 [k] = PS4 [k+4]):
- *  LIST_BOOSTERS f_3466a8 0x346a28 and LIST_MEDAL_STREAKS f_345d20 0x345ee0: +108 = +112 = 128.0 -> PS4 [0x1f] = [0x20] = 128.0;
- *  LIST_SUB_PRIMARY_WEAPON (co-op) f_341b2c 0x341bf0: +108 = 256.0, +112 = 128.0 -> PS4 [0x1f] = 256.0, [0x20] = 128.0.
- * Ids missing from the UI table are skipped (set_icon_safe), as in a005.
- * Switch U3MP_BOOSTER_ICONS=0 (ea[0] bit5). Diagnostics: ea[20] row icons, ea[21] checks, ea[22] "!", ea[23] status. */
+/* ===== a006: the pictures of the booster rows, and the row sizes of three lists =====
+ * A booster row shows its own picture with its level at slot 0xf5a294f3 (level at least 0; without a usable picture the
+ * "none" picture 0xd8b04236), and at slot 0 one sign, the first that fits:
+ *   the booster is the one in this loadout slot   check mark 0x08208d0a
+ *   new for the player                            "!" (type 47)
+ *   by its unlock status                          1: 0xc2bb8920, 2: 0x83817313, 3: 0x7bebc95f
+ * Fields on PS4: definition +0x28 = picture, +0x20 = price. PS3's extra test for its free-to-play edition is left out: that
+ * edition does not exist here, and the status gives the same picture.
+ * Row sizes (event words 0x1f and 0x20): boosters and medal kickbacks 128 x 128, co-op weapons 256 x 128.
+ * Ids that the UI table does not have are skipped (set_icon_safe).
+ * Switch U3MP_BOOSTER_ICONS=0 (ea[0] bit 5). Diagnostics: ea[20] row icons, ea[21] checks, ea[22] "!", ea[23] status. */
 static void set_icon_safe(uintptr_t base,int32_t *event,uint32_t id);
 __attribute__((visibility("hidden"))) void u3x_booster_icons(uintptr_t base,void *s,int32_t *ev,uint8_t *list,uint32_t slot,uint32_t user,int32_t loadout,uint8_t *profile);
 EXT static void booster_icons(uintptr_t base,ProfileState *s,int32_t *event,uint8_t *l,uint32_t slot,uint32_t user,int32_t loadout,uint8_t *pr){
  u3x_booster_icons(base,s,event,l,slot,user,loadout,pr);}   /* r2 G23 */
-/* ===== agent A a007: PAGE_NET_PROFILE LIST_PROFILE rows "Hat Stats" and "DLC" (UI-BUGS #17) =====
- * PS3 1.19 LIST_PROFILE f_34f4b4 (enum 0xcb) uses the 12-row table 0xdb9d04 (retail; 0xdb9c74 for the beta SKUs): rows 0..9
- * are PS4's own table 0x13a6550 (native 0x76d2d0, enum 0xc6), plus row 10 {0x2e153e84 "Hat Stats", action 0x7fd0a9df} and
- * row 11 {0x9811415d "DLC", action 0x47ab5a77}. PS4 kept 10 rows (op 6 = 9), so the two rows were gone.
- *  op 6 (0x34f514..0x34f610): Customisation tab (0xb102e089) -> [1] = count-1, count = 12 - ((f_2a3894(0x122d2e8) & 0x1f)
- *     == 0) (no DLC: no DLC row).
- *  op 2 sub 0: row text; sub 1 (0x34f79c..): Hat Stats = rec+7956, DLC = rec+2176 -> text 0xd1831446 "On" when 0, else
- *     0x32066ec9 "Off" (rec = f_3627bc(profile)).
- *  op 21 (0x34f6d4): [1] = row text (rows 10/11 have no extra test).
- *  op 22 (0x34fae0): 0x7fd0a9df -> rec+7956 = (rec+7956 == 0); 0x47ab5a77 -> rec+2176 = (rec+2176 == 0) (toggle), then
- *     nothing (row page 0). Saving is the page-exit publish already ported (mp_page_event, PAGE_NET_PROFILE).
- *  op 4: mask 0 for rows 10/11 -> no "!".
- * PS4: the record is the copy at profile+0x248 (FFA default rec+4544 = PS4 +0x1408 in 0x76d2d0; PS4's own DLC selector 0x75b060
- * (enum 0x8b, unreachable in the 1.19 menu) reads the DLC word at +0xac8 = 0x248+2176), so Hat Stats = +0x215c (no PS4 code
- * reads it: 1.19-only), DLC = +0xac8. Rows 0..9 and every other op stay on the native.
- * DLC test: PS3 f_2a3894 builds the owned-pack mask; PS4's port of that test in 0x75b060 op 1 is *(0x1afce30+0xa0) != 0,
- * used here (PS3 uses the low 5 bits of the mask).
- * Not ported (game side): Hat Stats is read by the 1.19 player-info builder (0x2fc57c -> info +98) and the hat-stat gameplay;
- * PS4 has neither (in-match, agent C). The DLC word is read by PS4's own map/playlist code (+0xac8 bit 0) as on PS3.
- * Switch U3MP_PROFILE_ROWS=0 (ea[0] bit6). Diagnostics: ea[24] retags, ea[25] rows 10/11 asks, ea[26] toggles.
- * a008 (user decision, deliberate deviation from PS3 1.19): no DLC row. The list is rows 0..9 + Hat Stats, always 11
- * (op 6 [1] = 10) whatever DLC is installed; row 11 is never asked. The DLC word is forced to "On" instead (force_dlc_on). */
+/* ===== a007: the "Hat Stats" row of the profile page =====
+ * PS4's Customisation tab (0xb102e089) kept ten rows. This adds "Hat Stats" (text 0x2e153e84, action 0x7fd0a9df) as row 10:
+ * it shows "On" (0xd1831446) when its word in the record is 0, else "Off" (0x32066ec9), and pressing it switches the word.
+ * The word is at profile +0x215c; only the helper reads it. Leaving the page saves it (mp_page_event).
+ * a008 (the owner's decision, not as on PS3): there is no "DLC" row (0x9811415d, action 0x47ab5a77). The list always has 11
+ * rows, and the DLC word (profile +0xac8, which PS4's map and playlist code reads) is kept "On" (force_dlc_on).
+ * Rows 0 to 9 and all other questions go to the game's own list.
+ * Switch U3MP_PROFILE_ROWS=0 (ea[0] bit 6). Diagnostics: ea[24] retags, ea[25] asks for the added row, ea[26] toggles. */
 static void retag_net_profile(uint8_t *page){
  u3x_retag_net_profile(page);}   /* v7.144 C++ */
-/* ===== t001 (test agent): PS4 datasource menu-ready gate for retagged forwarders =====
- * PS4's datasource dispatchers (0x763f80..0x7660a0, one per op: zero the event, set op, look the enum up in the callback
- * table 0x16fb8c0) call an enum's callback only while the menu-ready byte 0x17d5c58+9 is set; enums 0x63, 0xcf and 0xe1 are
- * exempt and always called (0x764017..0x764037). With the byte clear (front end, menu load at boot: 0x649660 builds every
- * widget and the list widget's SetActive 0x5d9950 asks its datasource) the dispatcher skips the callback and only sets the
- * text pointer event+0x40 = 0x13ac250 ("") (0x764058). A widget retagged to 0xcf loses that gate, so a helper source that
- * forwards to the original enum's native must apply it itself: 0x76d2d0 (0xc6) and 0x76e460 (0xc7) read the page stack
- * (menu 0x17bd080 +0x8b0[+0xdb0]) at entry and fault on the empty stack at boot (v5.70: 0x76d311, 0x76e48f).
- * t001_gate[0] calls answered with the dispatcher default, [1] last op. */
+/* ===== t001: lists of the helper stay quiet until the menu is ready =====
+ * The game asks a list only while its menu-ready byte (0x17d5c58 + 9) is set and answers with an empty text before that.
+ * Three kinds of list are always asked: 0x63, 0xcf and 0xe1. A list that the helper took over has kind 0xcf, so it is asked
+ * too early, and the game's own lists behind it (0xc6 and 0xc7) then read the menu's page stack while it is still empty and
+ * crash at boot (v5.70). So the helper makes the same test before it passes a question on.
+ * t001_gate: [0] questions answered with the empty text, [1] the last question's number. */
 EXT static int native_gate_closed(uintptr_t base,int32_t *event){return u3x_native_gate_closed(base,event);}   /* v7.213 C++ (S03) */
 EXT static int netprofile_source(uintptr_t base,int32_t *event,ProfileState *s){
  return u3x_net_profile_source(base,event,s);}   /* v7.144 C++ */
@@ -2356,18 +2271,15 @@ static void k49_coopmod(uintptr_t base,ProfileState *s,uint32_t user,uint32_t wi
 EXT static int boosters_source(uintptr_t base,int32_t *event,ProfileState *s){
  return u3x_boosters_source(base,event,s);}   /* a004 / a021, v7.191 C++ */
 
-/* ===== agent A a021: LIST_SUB_PRIMARY_WEAPON (PAGE_COMP_WEAPON) op 11 =====
- * PS3 1.19 f_34777c (enum 0xa3 in the 1.19 menu.bin, param 4; = PS4 enum 0xa2, native 0x766870) op 11, 0x348310..0x348394:
- *  e = list entry of row [1] (PS3 index table [-31492(r30)] -> entry list +4 + idx*44; PS4: the byte index table 0x1b6a630,
- *      count 0x1b6a6b0, list = DC 0xe77d8fba if byte 0x17d9994 else 0xa94f33c0, entries +8 stride 0x28, as 0x766870 op 4);
- *  [0xf] (+60 -> PS4 [0x13]) == 0xa1443de7 -> [0xb] (+44 -> PS4 [14]) = !f_2a3ccc(UnlockMgr, user, e->id, 0) (locked flag;
- *      PS4 find 0x7bb470 + is 0x7bba70 = booster_unlocked);
- *  [0x13] == 0x1720a1ed -> [14] = e->id (the weapon id the stats panel draws its Accuracy / Rate of Fire / ... bars from).
- *  user = byte +1965 ? 1 : +5776 (the menu user, player_user here).
- * PS4's 0x766870 has no op 11 (cases 1 2 4 5 6 9 10 12 17 22), so the stats bars never got a weapon and stayed empty.
- * The widget is retagged to 0xcf (tag 0x4c414ea2); every other op goes to the native, behind the t001 gate.
- * The co-op list (PS3 f_341b2c, helper coop_weapon_source) has no op 11 on PS3 either and is unchanged.
- * Switch U3MP_WEAPON_OP11=0 (ea[1] bit6). Diagnostics: ea[114] op-11 answers, ea[115] retags. */
+/* ===== a021: the weapon page's stats bars =====
+ * The panel next to the weapon list draws its bars (Accuracy, Rate of Fire ...) for the weapon the list names, and PS4's list
+ * never names one, so they stayed empty. The answer (question 11) for the row under the cursor: asked with 0x1720a1ed the id
+ * of its weapon, asked with 0xa1443de7 whether the weapon is still locked; asked at [0x13], answered at [14].
+ * The row's weapon: byte index table 0x1b6a630 (count at 0x1b6a6b0) into the list 0xe77d8fba (byte 0x17d9994 set) or
+ * 0xa94f33c0, entries from +8, 0x28 apart.
+ * The list gets kind 0xcf with tag 0x4c414ea2; all its other questions go to the game's own list (behind the t001 test).
+ * The co-op weapon list has no such panel. Switch U3MP_WEAPON_OP11=0 (ea[1] bit 6). Diagnostics: ea[114] answers, ea[115]
+ * retags. */
 static uint8_t *sym_table(ProfileState *s,uint32_t id);
 EXT static void retag_comp_weapon(uint8_t *page){
  if(X.ea[1]&0x40u)return;
@@ -2385,25 +2297,16 @@ static void text_num(uintptr_t base,ProfileState *s,char *buf,uint32_t size,uint
  * 0x1c bytes, PS4 0x28 (+0 id, +4 name, +8 medal cost, +0xc tier count, +0x18 tiers, +0x20 flags;
  * tiers 0x18 bytes, stride from PS4 0x74fc10: +0 icon id, +4 description, +8 duration float). Selection = 0x17d998c (PS3 0x1232a84),
  * set by the PS4 loadout screen. Equipped kickback = loadout item 7. */
-/* ===== agent A a005: LIST_MEDAL_STREAKS op 4 (Medal Kickback row icons, UI-BUGS #19) =====
- * PS3 1.19 f_345d20 (enum 0x45 1.19; PS4 0x44 is the stub 0x7667e0, so kickback_source answers it) had no op 4 port.
- * 0x346284..0x346674, e = f_33183c(row-1, coop) (= kickback_nth), user = menu user (byte +1965 ? 1 : +5776):
- *  slot 0xf5a294f3 (row icon):
- *   row 0                -> icon 0x19d9ea44 ("None")
- *   e                    -> icon = tier(e)->icon, tier = f_3323e4(state, e->id) = tiers(e) + level*stride (level f_3322b4);
- *                           if its UI index is -1 -> icon 0x91fb026b instead
- *   no e                 -> icon 0x19d9ea44
- *  slot 0 (right-hand icon):
- *   e == f_331934(f_331740(state, loadout)) (the entry of loadout item 7, the equipped kickback; both 0 = "None" row with
- *                           nothing equipped) -> icon 0x08208d0a (check mark)
- *   else no e            -> nothing
- *   else f_39c188(UnlockMgr, user, id, 0) -> type 47 ("!")      (PS4 0x7bd6f0, as 0x7699e0 uses it where 1.19 f_33ee48 does)
- *   else f_333e54 = status(find(id)) (PS4 0x7bca00 / 0x7bb470): 1 -> icon 0xc2bb8920, 2 -> 0x83817313, 3 -> 0x7bebc95f
- * Icons are the type-3 answer of f_9939ac(out, id, 1) = set_icon (PS3 [5] id, [6] 1, [7] index = PS4 [7]/[8]/[9]).
- * Helper safety (not PS3): set_icon_safe for ids missing from the UI table (a type-3 index -1 crashes the text draw, see
- * set_icon_safe), and the level is clamped at 0 (as kickback_source sub 3 already does).
- * PS4: tiers at e+0x18, stride 0x18, +0 icon id; level 0x74eba0(state{+0xc user}, id); loadout item 7 via 0x7800d0.
- * Switch U3MP_KICKBACK_ICONS=0 (ea[0] bit4). Diagnostics: ea[16] row icons, ea[17] checks, ea[18] "!", ea[19] status icons. */
+/* ===== a005: the pictures of the medal kickback rows =====
+ * A row shows the picture of its kickback at the player's level at slot 0xf5a294f3 (the first row and an empty one "None",
+ * 0x19d9ea44; a picture the UI does not have 0x91fb026b), and at slot 0 one sign, the first that fits:
+ *   the kickback the loadout uses (loadout item 7)   check mark 0x08208d0a
+ *   new for the player                               "!" (type 47)
+ *   by its unlock status                             1: 0xc2bb8920, 2: 0x83817313, 3: 0x7bebc95f
+ * Fields on PS4: the levels' pictures start at entry +0x18, 0x18 apart.
+ * Two things are safer than in the game: ids the UI table does not have are skipped (they crash the text drawing, see
+ * set_icon_safe), and a level below 0 counts as 0.
+ * Switch U3MP_KICKBACK_ICONS=0 (ea[0] bit 4). Diagnostics: ea[16] row icons, ea[17] checks, ea[18] "!", ea[19] status icons. */
 static void set_icon_safe(uintptr_t base,int32_t *event,uint32_t id);
 EXT static int kickback_source(uintptr_t base,int32_t *event,ProfileState *s){
  return u3x_kickback_source(base,event,s);}   /* a005, v7.205 C++ */
@@ -2434,9 +2337,8 @@ EXT static void money_text(uintptr_t base,ProfileState *s,int32_t *event){
  * (PS3 0x1232aa0), then refresh the 3D preview and open the co-op weapon mods page. */
 EXT static int coop_weapon_source(uintptr_t base,int32_t *event,ProfileState *s){
  return u3x_coop_weapon_source(base,event,s);}   /* v7.185 C++ */
-/* LIST_COOP_WEAPON_MODS (0xa7, PS4 stub; PS3 f_33a3b8): toggle mods of the current co-op weapon;
- * the per-weapon mod mask is profile byte +0x1534+weapon (PS3 data+0x12ec, f_355c54/f_355c04);
- * selection 0x1b6ae68 (PS3 0x1233204). The 3D preview update (f_253bdc) and buying are not ported. */
+/* LIST_COOP_WEAPON_MODS (0xa7): the mods of the picked co-op weapon, on and off. The mods of a weapon are bits in the profile
+ * byte +0x1534+weapon; the picked weapon is at 0x1b6ae68. Nothing is bought here. */
 EXT static int coop_mods_source(uintptr_t base,int32_t *event,ProfileState *s){
  return u3x_coop_mods(base,event,s);}   /* v7.153 C++ */
 
@@ -2454,14 +2356,12 @@ static uint8_t *mission_set(uintptr_t base,ProfileState *s,int32_t set){return u
 static int32_t mission_seconds_left(uint8_t *pr){return u3x_mission_seconds_left(pr);}
 static int mission_done(uint8_t *pr,uint32_t id){return u3x_mission_finished(pr,id);}
 EXT static int missions_source(uintptr_t base,int32_t *event,ProfileState *s){return u3x_missions_source(base,event,s);}   /* x039, v7.189 C++ */
-/* LIST_TREASURES (0xd4, PS4 stub; PS3 f_340bd0), used by PAGE_NET_TREASURE_SETS (0xda577fac) and
- * the treasure list page 0xecfa738a. Sets: symbol 0xf1f296cb {count, 0xc entries: +0 id, +4 name,
- * +8 group} (same on PS4, see 0x757130). Treasures: symbol 0xb114fe00, PS3 0x48 / PS4 0x68 entries;
- * PS3 pointers at +4/+0x34/+0x3c/+0x44 grow, so PS3 +8..+0x30 sit 8 bytes later on PS4 (id +0x10,
- * cf. 0x7b7180): +0 name, +0x14 description, +0x28 set id. Owned = profile byte +0xacc+index (PS3
- * f_356470, data+0x884; PS4 0x759ba0). The PS3 list buffers (0x1232ac8 sets, 0x1233644 treasures,
- * rows 0x1232a90, set id 0x1232a98) live at state+0x3a00. Not ported: the set reward line
- * (0xe353b9c3, PS3 f_38b284/f_41233c) and the map/mode line (sub 4). */
+/* The treasure sets and the treasures of one set (PAGE_NET_TREASURE_SETS 0xda577fac, treasure list page 0xecfa738a); PS4's
+ * own list (0xd4) is empty.
+ * Sets: symbol 0xf1f296cb, a count and 0xc-byte entries: +0 id, +4 name, +8 group. Treasures: symbol 0xb114fe00, 0x68-byte
+ * entries on PS4: +0 name, +0x10 id, +0x14 description, +0x28 set. The player owns treasure n when profile byte
+ * +0xacc + n is set. The lists' own buffers are at state+0x3a00.
+ * Not there: the line with a set's reward (0xe353b9c3) and the line with map and mode. */
 /* v7.202 C++: the treasure lists are u3x_treasures_source / u3x_treasure_items_source (state +0x3a00) */
 static uint8_t *sym_table(ProfileState *s,uint32_t id){return u3x_sym_table(s,id);}
 EXT static int treasures_source(uintptr_t base,int32_t *event,ProfileState *s){return u3x_treasures_source(base,event,s);}
@@ -2511,27 +2411,16 @@ EXT static void clan_tag_open(uintptr_t base,ProfileState *s){
  u3x_clan_tag_open(base,s);}   /* v7.142 C++ */
 EXT static void clan_tag_poll(uintptr_t base,ProfileState *s){
  u3x_clan_tag_poll(base,s);}   /* v7.142 C++ */
-/* ===== agent A a002: Delete Profile on PAGE_LAN_CHOOSE_PROFILE (UI-BUGS #8) =====
- * PS3 1.19 (1.10 equivalents in the catch-all f_28dbf8 and SELECT_LAN_PROFILE):
- *  - prompt: the page's prompt source is enum 0x66 (1.19 menu.bin, param 0x10) = PS4 enum 0x63 (param 16), both the
- *    prompt-list datasource (1.19 f_351518, PS4 native 0x7632b0). Mode 16 of the prompt table (1.19 0x10f7b10, PS4
- *    0x16d5db0, identical) is {"|T| ", button 9, text 0x1e73e4be "Delete Profile", action 0x6d6ad418}. The getter (1.19
- *    f_350c80 0x3513d0 -> 0x350f58, PS4 0x770680 0x770e39..0x770e56) shows it only while G != 0, G = 1.19 0x12420a4 =
- *    PS4 0x1b6a400 (same test on both: the selected row of SELECT_LAN_PROFILE).
- *  - G is written by SELECT_LAN_PROFILE (1.19 f_33faa8, enum 0xd4): op 10 G = row (0x33fb34), op 23 G = 0 when G > count
- *    (0x33fb04), op 5 answers G. The PS4 native that does the same (0x76f589..0x76f5fc) is replaced by the helper's
- *    profile list, so the helper source now mirrors its row into 0x1b6a400 (see the profile list ops 10/23).
- *  - action 0x6d6ad418 (catch-all 1.19 0x2904a0 -> 0x291a38): if G != 0, f_26e5e4(menu, 0x1e01f666 "Are you sure you want
- *    to delete the selected profile?", 0x0260a263 Yes, 0xda18d7d3, 0x075bc82d No, 0xf99fbf09, 0).
- *  - yes action 0xda18d7d3 (0x2907c0 -> 0x291a8c): if G != 0, f_364310(LAN profile list *(0x125c378), G-1), G = 0.
- *    f_364310 (0x364310): when idx < count, unlink "<dir>/<entry name>" (f_364248 dir, f_d94c74 unlink) and remove entry
- *    idx from the 24-byte entry list (shift down, count--).
- * PS4/PC storage (helper adaptation, not PS3): the LAN profile list is the helper's store /data/u3-lan-profiles.v1
- * (names[], count, selected) and each profile's MP data is /data/u3-lan-mp[-coop]-<slot>.v1 sealed with its name. So the
- * delete removes names[idx] (shift down, count--), saves the store, and moves the slot files after it down by one
- * (rename), truncating the freed ones (a truncated file reads as missing = fresh profile, as a new PS3 profile).
- * There is no unlink import outside the cinema build, so truncation stands in for the unlink.
- * Switch U3MP_LAN_DELETE=0 (ea[0] bit1). Diagnostics: ea[8] dialogs shown, ea[9] deletes, ea[10] last deleted index+1. */
+/* ===== a002: "Delete Profile" on the LAN profile page =====
+ * The page offers "Delete Profile" (action 0x6d6ad418) only while a profile is selected; the game reads that from the word
+ * at 0x1b6a400 (the row number; 0 = none). The helper's profile list replaced the list that wrote it, so it writes the word
+ * itself.
+ * Pressing the button asks "Are you sure you want to delete the selected profile?" (0x1e01f666, Yes = action 0xda18d7d3,
+ * No = action 0xf99fbf09). Yes deletes the profile and clears the word.
+ * The profiles are the helper's own files: the names in /data/u3-lan-profiles.v1, the progress of each in
+ * /data/u3-lan-mp[-coop]-<slot>.v1, sealed with its name. Deleting takes the name out, moves the files of the later slots
+ * down by one and empties the one left over (an empty file reads as a new profile; only the cinema build can remove a file).
+ * Switch U3MP_LAN_DELETE=0 (ea[0] bit 1). Diagnostics: ea[8] dialogs shown, ea[9] deletes, ea[10] last deleted index + 1. */
 static void ol_profile_deleted(ProfileState *s,uint32_t idx,uint32_t count);   /* agent B b006 */
 static void ol_tick(uintptr_t base,ProfileState *s);   /* agent B b006: community server transport, per-frame (kind 16) */
 __attribute__((visibility("hidden"))) void u3x_lan_delete_profile(uintptr_t base,void *s,uint32_t action);
@@ -2539,14 +2428,12 @@ EXT static void lan_delete_profile(uintptr_t base,ProfileState *s,uint32_t actio
 /* PS4 0x672450, the catch-all of the menu's click registrations (id 0, called by Menu::OnButton
  * 0x64ce90 for every action), is a RET stub; PS3 f_28dbf8 handles these actions there. Only the
  * in-menu, non-online cases are ported. event[0] = action id. */
-/* ===== agent A a010: the 1.19 quit count =====
- * PS3 1.19 PAGE_MULTIPLAYER handler f_298e5c (1.10 f_29366c; PS4 0x66e560 is a RET stub, helper kind 6), event 6 at
- * 0x2999d0..0x299aac, new in 1.19: record (profile 0) +0x558 nonzero (the in-match flag, set at match start and cleared at
- * a normal match end; PS4 0x68b758 / 0x788849, byte at profile+0x7a0) -> +0x558 = 0, +0x5b0 += 1, +0x1f24 += 1, publish
- * (f_3668a8 = mp_publish), player info update f_32b1f8 (= 1.10 f_321e04; PS4 does it per user: 0x6b7b30(0), 0x6b7b30(1),
- * as its own callers at 0x6a60ce / 0x6a65dc do). The rest of f_298e5c is not ported on PS4 (see NOTES-a010).
- * Switch U3MP_A010=0 (ea[1] bit1): no quit count. Diagnostics: ea[37] quits counted. (v7.256: the Message of the Day OK
- * answer is removed with the whole Message of the Day, owner 2026-11-24.) */
+/* ===== a010: the quit count =====
+ * A player who leaves through the multiplayer page while a match is on gets one more quit in the record: the in-match flag
+ * (profile byte +0x7a0; set at match start, cleared at a normal end) is cleared, the quit counts go up by one, the profile
+ * is saved and the other PCs get the new player info (both local users).
+ * Switch U3MP_A010=0 (ea[1] bit 1): no quit count. Diagnostics: ea[37] quits counted. (v7.256: the answer of the Message of
+ * the Day is gone with the whole Message of the Day, owner 2026-11-24.) */
 EXT static void mp_quit119(uintptr_t base,ProfileState *s){u3x_mp_quit(base,s);}   /* v7.213 C++ (G32) */
 __attribute__((section(".text.ext"),noinline)) static int rpm_catch(uintptr_t base,ProfileState *s,uint32_t id);
 __attribute__((visibility("hidden"))) void u3x_vc_action(uintptr_t base,const int32_t *ev);__attribute__((visibility("hidden"))) void u3x_vc_frame(uintptr_t base,void *s,void (*log)(uintptr_t,const char*));__attribute__((visibility("hidden"))) void u3x_vc_party_image(uintptr_t base,int32_t *ev);   /* v7.228 #81 voice chat (C++); v7.233 the speaker picture */
@@ -2678,12 +2565,9 @@ EXT static int mp_read(uintptr_t base,ProfileState *s,uint32_t slot,uint8_t *rec
 /* PS3 f_35847c (NetPlayerData publish), LAN branch, written synchronously. */
 EXT static int mp_publish(uintptr_t base,ProfileState *s,uint8_t *obj){
  return u3x_publish(base,s,obj);}   /* v7.143 C++ */
-/* LAN start, the PS3 sequence for the chosen LAN profile:
- *  NetInit f_2901e0: f_3587e4(profile 0, 0), f_3587e4(profile 1, 0)  (reset to defaults, states 0)
- *  worker f_290ca0 -> f_3589bc: f_355640(obj, slave, 0); connect thread f_3575c8 (LAN): f_35750c
- *    reads the file into the LAN copy; valid -> copied to the live record; load state = 3 either way
- *  Connecting f_28d358: f_356198 (loadout check/defaults), f_38c280(unlocks, 0, -1), f_35847c.
- * A fresh profile therefore gets the game's defaults plus the default weapons from 0x7bebb0. */
+/* LAN start: both profiles are reset to the game's defaults, then the chosen profile's file is read. A valid file becomes
+ * the live record; without one the defaults stay (with the default weapons, PS4 0x7bebb0). Either way the profile counts as
+ * loaded (load state 3), and at the end its loadouts and unlocks are checked. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 /* the online path's profile into the LAN copy: 1 = the record the server returned (cached in the slot file); anything else
  * (404, no answer, bad body, no sign-in) sets onp_fail and the startup stops (op03: PS3 f_2966f0 0x297a08, error 0x211932d3) */
@@ -2711,12 +2595,10 @@ EXT static int onp_load(uintptr_t base,ProfileState *s,uint32_t slot,uint8_t *re
 #pragma clang section text="" rodata=""
 /* ===== end op01 glue ===== */
 EXT static void mp_profile_start(uintptr_t base,ProfileState *s){u3x_mp_profile_start(base,s);}   /* r2 S05 C++ (private) */
-/* PS3 f_287770 (catch-all page event, PS4 0x672460) ends with a publish of the menu user's profile
- * (0x1218300 = PS4 0x17c23a0) that PS4 dropped: events 2..4 of PAGE_NET_PROFILE 0xe0c0028b,
- * PAGE_MULTIPLAYER_CUSTOMIZE_CHARACTER 0xe13ed766 and PAGE_MISSIONS 0xdfdb36fa; events 3..4 of
- * PAGE_COMP_WEAPON_MODS 0x35957e36 and PAGE_COOP_WEAPON_MODS 0xba7ae3b4 (PS3 also calls f_2548b4
- * there; PS4 kept no such branch, not restored). Same early outs as the handler: MP-active, and
- * 0x17d1868 (PS3 0x1229890) == 2 returns. ev = {event, page id}. */
+/* Saves the profile when the player leaves a page that can change it, which PS4 no longer does. ev = {event, page id}:
+ * events 2 to 4 of PAGE_NET_PROFILE 0xe0c0028b, PAGE_MULTIPLAYER_CUSTOMIZE_CHARACTER 0xe13ed766 and PAGE_MISSIONS
+ * 0xdfdb36fa; events 3 and 4 of PAGE_COMP_WEAPON_MODS 0x35957e36 and PAGE_COOP_WEAPON_MODS 0xba7ae3b4.
+ * Nothing is saved while multiplayer is off or while the word at 0x17d1868 is 2. */
 EXT static void mp_page_event(uintptr_t base,ProfileState *s,const int32_t *ev){u3x_mp_page_event(base,s,ev);}   /* r2 S05 C++ (private) */
 /* PS3 f_282fa4 ("Save Game Stats", enter of the post-match state; PS4 0x67cb40, vtable 0x167e570
  * slot 3): publish profile 0, then profile 1 when loaded (mp_publish refuses unloaded ones). */
@@ -2749,43 +2631,26 @@ static void finish(ProfileState *s){
  int saved=save(s,&next);   /* a store that cannot be written must not block the lobby */
  copy(&s->profiles,&next,sizeof(next));s->error=saved?0:4;s->phase=2;s->startup_phase=0;
 }
-/* v4.86 local-player respawn machine = PS3 f_363ed4 (net player per-frame update for a LOCAL player).
- * PS3 f_31ad5c (PS4 0x722e00) ran it for both local net players (f_2f95bc(mgr,i) = PS4 mgr+0x370+i*8,
- * skipped when leaving +0x51c = PS4 +0x5e4) before the 10-player loop f_361fc4 (PS4 0x789a60). PS4 lost
- * both the loop and the whole function; the builder hooks 0x722e7f (kind 17, event = NetGameManager).
- * Ported: the respawn path. No Player for the screen: wait for a spawn request newer than the death
- * (+0x350 >= +0x344), then state +0x6ec 0 (f_3050e8: want-load the levels around the spawn point and the
- * map's world level) -> 1 (wait until the spawner's levels are in, f_8a30a8) -> 2 (clear the request
- * +0x3c0, f_3609cc -> f_35fb10 spawns the Player, +0x348 = now). Player present but dead (f_3590b0 false):
- * after (respawn delay - 0.5) s kill the corpse process (f_93f3e4 on +0x10) so the next request spawns.
- * NOT ported (no PS4 counterpart found, see findings): spawn fade f_35920c (event 0xa1a13050 to the process
- * at PS3 0x13aef34), the out-of-bounds kill timer (+0x744), the spotted markers loop (f_2e6730), the
- * dead/intro/follow cameras (f_360c28, f_363074 = PS4 0x7868a0, f_3638c8), the play-time stat (+0x69c),
- * and the +0x48 "respawn at location" branch (+0x48 is never set to 1 by PS3 1.19 code).
- * PS3 -> PS4 net player offsets used: +0x10/+0x14 -> +0x10/+0x18 handle, +0x1b0 -> +0x1e8 screen,
- * +0x1e4 -> +0x21c team, +0x344/+0x348/+0x350 -> +0x39c/+0x3a0/+0x3a8, +0x35c -> +0x3b4 spawner,
- * +0x3c0 -> +0x420 request, +0x3c4 -> +0x424 spawn index, +0x48/+0x49 -> +0x60/+0x61, +0x531 -> +0x5f9,
- * +0x6a0 -> +0x770, +0x6ec -> +0x7c0 state, +0x6f0 -> +0x7c4. DAT_011cf708 (net now) -> 0x17b4ca4.
- * Debug/state at s+0x3d40: [0] u8 spawn-now flag read by the 0x787b73 stub, then u32 words.
- *
- * v4.90: callers. PS4 0x7230f0 (the match net task, called by the Playing update 0x67de9d and by the
- * pre-load state 0x66a5a0) is PS3 f_31b458 (same 99-at-+0x6aa8 test for netgame type 0x12, same 5 s
- * camera want-load, same +0x320 (PS3 +0x1a0) countdown and +0x9b1/+0x9b5/+0x9b7 (PS3 +0x8a5/+0x8a9/+0x8ab)
- * clears, same 10-player 0x789a60 loop; PS3 f_272350 = PS4 0x66a5a0 line for line). f_31b458 ran
- * f_363ed4 for both local players (no leaving check; its param_3 is 0 at every PS4 call site) right
- * before the +0x1a0 countdown, i.e. PS4 0x72628e: hooked there (kind 18, rx+0xea0). PS4 0x722e00 =
- * PS3 f_31ad5c (between-rounds/post-match states, callers 0x666abd/0x67c540/0x67c727), which ran it with
- * the leaving check before the +0x32f clear: kept at 0x722e7f (kind 17), now with a full register save.
- * Ported now: the whole respawn/alive part including the spawn fades f_35920c (PS4 receiver: net game
- * process slot 7 0x676ee0, event 0xa1a13050 {F32 fade, I32 screen} -> process+0x19c+screen*4, drawn by
- * 0x676ce0; process handle 0x1b3ee38 = PS3 0x13aef34; send = 0x1197380 = PS3 f_9343b8).
- * Second-stage block at s+0x3d78 (RS2): [0] mode bits (f003: bit0 preset by default = PS3-only spawn trigger, U3MP_PS3_SPAWN=0 clears it: the
- * host answer 0x787a00 only stores the request, bit1 = no spawn fades), [1] host-answer spawns (0x787b73
- * stub), [2] kind-18 runs, [3] fades sent, [4] last fade (screen<<31 | value bits>>1), [5] pending levels
- * (raw), [6] pending levels ignored (missing on PS4, level state 0xc), [7] spawn locator refusals (no
- * spawner and no default spawner: PS3 f_35f844 returns 0, PS4 0x72f9a0 would assert), [8] state-2 spawn
- * result, [9] state-2 spawns; v4.92: [10] out-of-bounds kills, [11] fixed cameras spawned (f_360c28),
- * [12] follow cameras (f_363074 = 0x7868a0). Mode bit2 = debug: force the out-of-bounds condition. */
+/* v4.86 the return of a dead local player. PS4 has no code left for it, so nobody came back after dying.
+ * It runs once a frame for both local players, from two hooks: kind 18 during the match (PS4 0x72628e; also while the match
+ * loads) and kind 17 between rounds and after the match (0x722e7f; there a player who is leaving, +0x5e4, is skipped).
+ * What the player sees: after dying the picture fades out, the levels around the next place are loaded, the player stands
+ * there and the picture fades in again. A dead body goes 0.5 s before the respawn time is over.
+ * A new player needs a request to appear that is newer than the death. The steps are in +0x7c0: 0 ask for the levels around
+ * the place, 1 wait for them, 2 put the player there.
+ * Fields of the net player: +0x10 / +0x18 handle of the character, +0x1e8 screen, +0x21c team, +0x39c time of death, +0x3a0
+ * time of the last appearance, +0x3a8 time of the request, +0x3b4 the place, +0x420 request open, +0x424 the place's number,
+ * +0x60 / +0x61, +0x5f9, +0x770, +0x7c0 step, +0x7c4. Net time: 0x17b4ca4.
+ * Fade: event 0xa1a13050 {F32 fade, I32 screen} to the net game process (handle 0x1b3ee38); it keeps the value at
+ * +0x19c + screen * 4.
+ * Not there: the time-played statistic and "respawn at a place" (+0x60), which nothing in the game asks for.
+ * State at s+0x3d40: [0] u8 "appear now", read by the stub at 0x787b73, then u32 words.
+ * Second block at s+0x3d78 (RS2): [0] mode bits (bit 0, on by default: only this code makes players appear, the host's
+ * answer 0x787a00 just stores the request, U3MP_PS3_SPAWN=0 clears it; bit 1: no fades; bit 2, debug: the player always
+ * counts as out of bounds), [1] players put there by the host's answer, [2] runs of kind 18, [3] fades sent, [4] last fade
+ * (screen << 31 | value bits >> 1), [5] levels still loading, [6] missing levels not waited for (level state 0xc), [7] no
+ * place found (the game's own code would stop there), [8] result of the last step 2, [9] players put there by step 2,
+ * [10] out-of-bounds kills, [11] fixed cameras, [12] follow cameras. */
 #define RS(s) ((uint32_t*)((uint8_t*)(s)+0x3d40))
 #define RS2(s) ((uint32_t*)((uint8_t*)(s)+0x3d78))
 static int handle_obj_valid(uint8_t *h){return u3x_handle_obj_valid(h);}   /* v7.212 C++ */
@@ -2808,47 +2673,37 @@ static int spawn_locator(uintptr_t base,ProfileState *s,uint8_t *p,void *loc,uin
 static void spawn_fade(uintptr_t base,ProfileState *s,uint8_t *p,int on){u3x_spawn_fade(base,(void*)s,p,on);}   /* v7.212 C++ */
 static void spawn_region_request(uintptr_t base,ProfileState *s,uint8_t *p,uint32_t spawner){u3x_spawn_region_request(base,(void*)s,p,spawner);}   /* v7.212 C++ */
 static int spawn_levels_ready(uintptr_t base,ProfileState *s,uint32_t spawner){return u3x_spawn_levels_ready(base,(void*)s,spawner);}   /* v7.212 C++ */
-/* ---- v5.07 out-of-bounds grid: PS3 f_74615c / f_745b64 on VIS_CHEAT ----
- * PS3 killvis levels hold one VIS_CHEAT item (type sid 0x4d3bdd98): a voxel grid whose non-zero cells are out of bounds.
- * PS3 login f_898c90 stores it in 0x12d5864; PS4 kept that login/logout (0x10e43c9 / 0x10e4d9e, global 0x1b3ae78 = item
- * data) but dropped the reader and ships every killvis pak as an empty stub. vischeat.py converts the PS3 item to the PS4
- * layout read here: {u32 type; i32 min/max x,y,z; u8 axis[3]; f32 scale[3]; [type 2: f32 origin[3]]; at H (0x40 type 2,
- * 0x30 type 1) ptr runs {u32 n; ptr rows[n] at +8}; u32 slice count; ptr slices[] at H+0x10 {u16 n; u16 entry[n]}}.
- * f_745b64: cell = trunc((p - origin) * scale) per axis (fctidz), outside [min, max) -> 2; else decode the slice of axis2,
- * entries {rep << 14 | row}: rep+1 copies of RLE row `row` (first byte = value, then run lengths; the value flips after
- * each run unless the length is 255); result 1 when the byte at (axis0, axis1) is 0, else 0. f_74615c tests the 8 corners
- * floor/ceil((p - o) * s) / s + o. Decoded in place here (PS3 decompressed the whole slice into a scratch buffer). */
+/* ---- v5.07: leaving the map ----
+ * A map's killvis level holds one item (type 0x4d3bdd98) with a grid of small boxes; a player in a marked box is outside the
+ * map. PS4 still registers the item (0x1b3ae78 = its data) but never looks at it, and its own maps have it empty. The import
+ * writes it in this form: {u32 type; i32 min/max x,y,z; u8 axis[3]; f32 scale[3]; type 2 also f32 origin[3]}, then from H
+ * (0x40 for type 2, 0x30 for type 1) {u32 n; ptr rows[n] at +8}, u32 number of slices, ptr slices[] at H+0x10 {u16 n; u16
+ * entry[n]}. A box is found with (place - origin) * scale; a place outside min and max is not judged. An entry is {repeat <<
+ * 14 | row}; a row is packed: its first byte is the value, then come run lengths, and the value changes after each run unless
+ * its length is 255. A box whose value is not 0 is outside the map. The eight boxes around a place are looked at. */
 static uint8_t *map_entry_cur(uintptr_t base,ProfileState *s){return u3x_map_entry_cur(base,s);}   /* v7.193 C++: the grid reader is u3x_vis_* */
 EXT static int vis_oob_tick(uintptr_t base,ProfileState *s,uint8_t *p,uint8_t *pl,int32_t now,int test){return u3x_vis_oob_tick(base,s,p,pl,now,test);}
-/* c002 (agent C): PS3 1.19 f_363ed4 = 1.19 0x372aac (1.10 f_363ed4). Its late-join branch (no Player for the screen, late
- * joining, never spawned, not a co-op hunter) changed in 1.19 (decompiled 1.19 lines at 0x3733b4..0x373454): instead of always
- * fading to black (f_367850(1.0) = 1.10 f_35920c), in game type 10 (Elimination: no respawns, the Advanced Settings rows
- * 0xe7/0xe8 hide for it) a player whose np+0x472 (1.10 +0x532 = PS4 +0x5fa, next to +0x5f9, see PS4 0x786443/0x786450) is set
- * gets fade 0 once (now - round start) / 300 >= 5.0, with now = *(DAT 0x122c1ac)+0xc (1.10 DAT_0121a5bc+0xc = PS4
- * *(0x17c3580)+0xc) and the round start mgr+0x5338 (1.10 mgr+0x5a0c, stored by 1.10 f_315108 0x3151d4 / 1.19 0x3220a4 =
- * PS4 0x73ad00 at 0x73b826 into mgr+0x66e8; the -1 at 1.10 +0x5a24 = PS4 +0x6700 confirms the pair). (float)dt * (1/300)
- * >= 5.0f holds exactly for integer dt >= 1500. Returns the fade value (1 = black). U3MP_ELIM119=0 (ec[0] bit1): 1.10. */
+/* c002: what a player sees who joins a match late and has not appeared yet: black, as value 1. In Elimination (net game type
+ * 10) nobody comes back during a round, so there the picture opens (0) for such a player (+0x5fa set) once the round is 5 s
+ * old: 1500 ticks of 300 a second, from the time at *(0x17c3580)+0xc and the round's start at mgr+0x66e8.
+ * Returns the fade value. U3MP_ELIM119=0 (ec[0] bit 1): always black. */
 EXT static int late_join_fade119(uintptr_t base,ProfileState *s,uint8_t *p){
  return u3x_late_join_fade(base,s,p);}   /* v7.181 C++ */
 /* f_363ed4 from its start to LAB_003649e0 (the camera half follows in camera_tick). Control flow as PS3:
  * every exit of the respawn/alive part except the two early returns reaches the camera half. */
 static void camera_tick(uintptr_t base,ProfileState *s,uint8_t *p,int idx);
-/* ---- f_363ed4 camera half (from LAB_003649e0), non-coop path ----
- * PS4 pieces: f_310014 = 0x73a4e0 (camera locator list: count mgr+0x6a20 = PS3 +0x5c04, entities at
- * mgr+0x6820 = PS3 +0x5b04; same tags 0xeb095a1c / 0xf3619c90, filter 0x72fbc0, shuffle), entity locator
- * 0x10e6f30 = f_89d0d4, per-screen camera manager handle 0x1d52b80+screen*0x10 = f_80829c, spawn
- * 0x101b530(mgr, &type, &{0,2}, params) = f_80d704, camera type 0x1ae95e0 = PS3 0x13296a0 (same params
- * layout in 0x7868a0), follow camera f_363074 = 0x7868a0. Net player: +0x378/+0x37c/+0x380/+0x381/+0x384/
- * +0x388/+0x390 = PS3 +0x328/+0x32c/+0x330/+0x331/+0x334/+0x338/+0x33c (0x7878e7..0x78790e), +0x7a0 = +0x6d0. */
+/* The cameras of a dead local player outside co-op: a fixed camera at one of the map's camera places, or one that follows
+ * another player.
+ * PS4: the camera places are at mgr+0x6820 (count mgr+0x6a20), found with 0x73a4e0; the camera manager of a screen is at
+ * 0x1d52b80 + screen * 0x10; 0x101b530 makes a camera of type 0x1ae95e0. Fields of the net player: +0x378, +0x37c, +0x380,
+ * +0x381, +0x384, +0x388, +0x390 and +0x7a0. */
 static uint8_t *cam_mgr(uintptr_t base,int32_t screen){return handle_obj((uint8_t*)(base+0x1d52b80)+(int64_t)screen*0x10);}
 /* PS3 f_360c28(p, idx): fixed camera at camera locator idx (coop team-1 spawner branch not ported) */
 EXT static int cam_fixed(uintptr_t base,ProfileState *s,uint8_t *p,int32_t idx){return u3x_cam_fixed(base,(void*)s,p,idx);}   /* r2 G42 */
 static uint8_t *np_at(uintptr_t base,int i){return *(uint8_t*)(base+0x17d5c61)?(uint8_t*)(base+0x17cb060+0x390+i*0x9c0):0;}
-/* ---- v4.93 co-op: menus, hunter spectate, spoiler class (PS3 f_363ed4 team-1 branch, f_360c28, f_2f0584,
- * f_338f2c, f_27fdf0) ----
- * PS4 menu objects per screen (HUD 0xc4a01f): screen 0 = *(0x16e3188) (= 0x17bd080), screen 1 = 0x17bfa10.
- * PS3 menu +4/+8 state -> PS4 +8/+0xc, depth +0x720 -> +0xdb0, stack +0x510 -> +0x8b0 (u64), current popup
- * +0x504 -> +0x898, +0x724/+0x728 -> +0xdb4/+0xdb8, +0x1600 (user) -> +0x2694 (0x17bf714 = 0x17bd080+0x2694). */
+/* ---- v4.93 co-op: menus, watching the others after a death, picking a class ----
+ * One menu object per screen: screen 0 = *(0x16e3188) (= 0x17bd080), screen 1 = 0x17bfa10. State +8 / +0xc, open popup +0x898,
+ * pages on the stack +0xdb0 (the stack itself +0x8b0, u64), +0xdb4 / +0xdb8, user +0x2694. */
 #define PAGE_SPOILER_SELECT 0xd3a938b7u
 static uint8_t *screen_menu(uintptr_t base,int32_t screen){return u3x_screen_menu(base,screen);}   /* v7.145 C++ */
 static int menu_open(uint8_t *m){return u3x_menu_open(m);}   /* v7.145 C++ */
@@ -2860,8 +2715,7 @@ static int menu_natives_ok(uintptr_t base){
  * state, +0xdb4 = 0, +0xdb8 = 1.0, notify 0x6534e0(m,&ev,0). */
 EXT static void menu_set_state(uintptr_t base,uint8_t *m,uint32_t state){
  u3x_menu_set_state(base,m,state);}   /* v7.145 C++ */
-/* PS3 f_26a7c0(menu, page): activate an inactive menu (f_265350(m,1,1) = PS4 0x64c0a0, constants 0xc29291e5/0x4a910ba1
- * at 0x64c0e3/0x64c108), ShowPage (f_269bfc = 0x651940), state 0xc. */
+/* opens a page, also when the menu is off: the menu is started first (0x64c0a0), then the page is shown (0x651940), state 0xc */
 EXT static void menu_show(uintptr_t base,uint8_t *m,uint32_t page){
  u3x_menu_show(base,m,page);}   /* v7.145 C++ */
 /* PS3 f_26ad98(menu, silent): back to the previous page, or close a root menu (state 5). */
@@ -2870,13 +2724,11 @@ EXT static int menu_back(uintptr_t base,uint8_t *m,int silent){
 /* PS3 f_26a844(menu): close (state 5) unless idle/closing. */
 EXT static void menu_close(uintptr_t base,uint8_t *m){
  u3x_menu_close(base,m);}   /* v7.145 C++ */
-/* PS3 f_27fdf0: LAN choice callback, registered (PS4 0x673a5a/0x673ae0) for 0x73273bc7 (PAGE_MULTIPLAYER_CHOICE "LAN",
- * context 0) and 0xb7314286 (PAGE_COOP_CHOICE "Splitscreen", context 1) -> PS4 0x66e510, a RET stub that the frozen
- * menu shell routed for context 0 only. ev = {u32 action, u32, u64 context}. PS3: context 1 without a second user
- * (DAT_011d0788 & 2) shows dialog 0x7c31f4d0; then the HDD space check f_987c1c; then net-game+0x3fd (PS4 0x17d6065) =
- * context != 0, music push f_7132bc(0xd8f3a0), LAN profile directory scan f_356958, ShowPage(PAGE_LAN_CHOOSE_PROFILE).
- * Deviations: PS4/PC has no second-user selection (single-user co-op LAN), no HDD check, music push not mapped; the
- * helper's own profile list replaces the directory scan. */
+/* "LAN" on the multiplayer choice page (action 0x73273bc7, context 0) and "Splitscreen" on the co-op choice page (action
+ * 0xb7314286, context 1) open the page with the LAN profiles; PS4's own handler is empty. ev = {u32 action, u32, u64
+ * context}. The byte 0x17d6065 remembers whether co-op was picked.
+ * PC has no second user to choose, so nothing asks for one; there is no check for free space and no music change. The
+ * page's names come from the helper's own profile list. */
 EXT static void lan_choice(uintptr_t base,int32_t *ev,ProfileState *s){
  u3x_lan_choice(base,ev,s);}   /* v7.140 C++ */
 /* hunter AI list (PS3 netgame mgr +0x20 {i32 id, handle} x +0x198; PS4 mgr+0x18 entries 0x18 {handle ptr, handle id,
@@ -2886,10 +2738,9 @@ static int32_t hunter_id(uintptr_t base,uint32_t i){return u3x_hunter_id(base,i)
 static uint32_t hunter_index(uintptr_t base,int32_t id){return u3x_hunter_index(base,id);}
 /* PS3 f_358c3c player code: id&0xfff (+0x800 for a bot with an id) + screen*0x1000 (PS4 0x733dbb..0x733ddf) */
 static uint32_t np_code(uint8_t *q){uint32_t id=*(uint32_t*)(q+0x1e4)&0xfffu;if(q[0x1ec]&&id)id+=0x800;return id+(uint32_t)*(int32_t*)(q+0x1e8)*0x1000u;}
-/* PS3 f_2f0584(code): net event 0x5e {code, class (+0x540 = PS4 +0x608), AI id (+0x538 = +0x600), chosen (+0x535 =
- * +0x5fd)} to the host (f_302e14 = PS4 0x733d90), then handled locally (vtable slot 4: PS3 f_2bd2d0 = PS4 0x6d2e80).
- * PS4 kept the receiving side (factory 0x6c5065: size 0x28, vtable 0x16d3770; handler 0x6d2e80 reads +0x14/+0x18/
- * +0x1c/+0x20) but not the sender (only caller was f_363ed4). Allocation as the PS4 0x5f sender 0x6bd2f0. */
+/* Tells the host the picked class: event 0x5e {code, class (+0x608), AI id (+0x600), chosen (+0x5fd)}, and this machine takes
+ * it over too. PS4 still receives it (0x6d2e80 reads +0x14 / +0x18 / +0x1c / +0x20; 0x28 bytes, vtable 0x16d3770) but never
+ * sends it. The event's memory is taken as for event 0x5f (0x6bd2f0), and 0x733d90 sends it to the host. */
 EXT static void net_send_spoiler(uintptr_t base,uint32_t code){
  u3x_send_spoiler(base,code);}   /* v7.170 C++ */
 /* PS3 f_302084(mgr, spawner): 1 when a living character stands within 1.0 of the spawner. The character registry it
@@ -2926,40 +2777,23 @@ static int spoiler_can_pick(uintptr_t base,ProfileState *s,uint8_t *p){
  return u3x_spoiler_can_pick(base,s,p);}   /* v7.162 C++ */
 EXT static int spoiler_source(uintptr_t base,int32_t *event,ProfileState *s){
  return u3x_spoiler_list(base,event,s);}   /* v7.162 C++ */
-/* PS3 f_3638c8 (follow-camera update, called after the camera block): while following a player (+0x381) with a valid
- * camera, keep following only an in-game, alive player (index +0x37c = PS3 +0x32c) of the own team, any team in game type
- * 10 or with mgr+0x34e (PS3 f_2f8e34 = mgr+0x1ce; PS4 0x7862e6 reads +0x34e the same way), or any for a co-op hunter.
- * Otherwise follow the next player (f_363074(p,1,0) = 0x7868a0), or fall back to the fixed camera +0x378.
- * v5.09 ports the rest of f_3638c8:
- *  - first, the per-screen damage screen effect (PS3 DAT_011c1330[screen] = PS4 table 0x16fd020, class vtable PS3 0x10fefc8 =
- *    PS4 0x16dae30 with the same slot layout) gets its update, slot 5 (PS3 f_642c08 / PS4 vt+0x28 = 0xc1ccc0, args this,
- *    float, bool), with 1.0 (full health) so a dead player's blood overlay fades while spectating. The bool is PS3's
- *    (net player +0x894 timer still running) || has effect 0x116b3043 || byte 0x1229..+181; PS4's Player update builds it
- *    the same way (0x9f94fc: net player +0x9a0, 0x793280, byte 0x17d7a50+0xb5).
- *  - while the target is valid, the follow camera is re-aimed every frame at the target's camera bound frame: a NetCharacter
- *    gives it through f_29a710 = PS4 0x685b80(character+0x400, &frame, &fov) (as in 0x7868a0), a Player through the screen
- *    camera locator f_80874c (camera manager +0x4c0 / +0x4d0, as in 0x7868a0); fov starts at 75. With PS3 DAT_012307c4 =
- *    PS4 byte 0x17d7b10 clear, f_803ed4(fov, -1, -1, camera, world frame) stores the frame in the camera's bound frame
- *    (CameraControlFixed +0x230, PS3 +0x1e0; PS4 0x5b4e60 inlines f_803ed4 on the same class: +0x270/+0x280 local, +0x294 fov).
- *    PS3 resolves the frame to world space (f_932c30) and stores it detached (f_9328ac + f_932438(.., 0)); this stores the
- *    frame itself (same parent handle and local offset), which is the same world locator this frame and is re-done every
- *    frame. The DAT_012307c4 branch (camera vt+0x114, a debug camera type) is not ported.
- *  - not ported: the 0x116b3043 query result is only that bool (no other effect), and the per-screen post settings reset
- *    f_9c3724(0xf368a27a, 0x13960c0 + screen*0xc10, 4 floats) has no PS4 counterpart (setting hash absent from the PS4 build). */
+/* The camera of a dead player who watches somebody else (+0x381 set).
+ * Who can be watched: living players of the own team; everybody in Elimination (net game type 10), with mgr+0x34e set and for
+ * a co-op hunter. When that player dies or leaves, the camera goes on to the next one, or back to the fixed camera (+0x378)
+ * when there is none. +0x37c is the watched player's number.
+ * v5.09 also does two things each frame:
+ *  - the blood picture of the dead player's screen (table 0x16fd020) keeps running with full health, so it fades away;
+ *  - the camera is aimed again at the place and view angle that the watched character gives (0x685b80 for a net character,
+ *    the screen's camera place at camera manager +0x4c0 / +0x4d0 for a local one; 75 degrees when it gives none). It is
+ *    stored in the camera itself (+0x270 / +0x280 place, +0x294 angle, parent at +0x230). Not done while the debug camera is
+ *    on (byte 0x17d7b10).
+ * Not there: a reset of the screen's picture settings that PS4 does not have. */
 #define CAM_FIXED_TYPE 0x1ae95e0u
 static int bf_handle_valid(uintptr_t base,const uint8_t *bf){return u3x_bf_handle_valid(base,bf);}   /* v7.195 C++ */
 EXT static void camera_tick(uintptr_t base,ProfileState *s,uint8_t *p,int idx){u3x_camera_tick(base,s,p,idx);}   /* v7.195 C++: u3x_camera_tick, u3x_follow_* */
-/* c001 (agent C, item 2): the v4.93 U3MP_HUD_CTX experiment (kind 19) is removed. PS3 1.19 HudNet::Draw (1.19 0x66e4c4,
- * = 1.10 f_6634c0; PS4 0xc32ba0) flushes its texts with Text::Draw(ctx), ctx = *(sceneWindow+0x28) handed down by the HUD
- * manager draw (1.10 f_972828 = 1.19 0x9941a8, called by f_63eaf8 = 1.19 0x64ea0c). PS4 has no such per-element flush in
- * the shipped renderer: every HUD Text::Draw call (HudNet 0xc32ecf.. 0xc36752, the other elements 0xc1aff8, 0xc233d7, ...)
- * is wrapped by Bluepoint in "if (*(u32*)0x18c6280 - 2 <= 2)" (or "& ~1 == 2"), and 0x18c6280 is the render-option block
- * whose static ctor 0xe382a0 (called from 0xe39592) stores +0 = 1; no code stores another value there (all 158 dev-menu
- * bindings through GOT 0x16e3078 use offsets >= 0x110). So in retail the in-pass flush never runs, the texts that
- * HudNet queues with the glyph calls (0x63d6f0 / 0x640ac0) stay in the 7 font glyph buffers, and PS4's own HUD render job
- * DrawHud 0xc1a680 flushes them with its type-2 window context (0xf23970(&c,2,0), 0xf00de0(0x1a5fdd0,...), Text::Draw at
- * 0xc1a862). Passing a context at 0x570db5 adds nothing that is not drawn already and asserted when tried (v4.86 glyph.cpp
- * :149), so the PS3 context path is not reproducible on PS4 and is not needed: the MP HUD texts are drawn by DrawHud. */
+/* c001: why the helper does not draw the multiplayer HUD's texts itself. PS4's HUD code skips its text drawing (it depends
+ * on a render option at 0x18c6280 that is always 1), but the letters stay in the seven font buffers and PS4's own HUD job
+ * (0xc1a680) draws them at its end. An own draw call adds nothing and stopped the game when it was tried (v4.93, kind 19). */
 /* libSceNet imports (builder NET_IMPORTS -> ExtState.net). The LAN room discovery, room protocol and Find a Party list that
  * used them since v4.93 / v4.98 are the PS3 1.19 LAN backend port now (agent B b010 block, lnb_*). */
 #define NETF_SOCKET 0
@@ -2973,22 +2807,19 @@ typedef struct { uint8_t len,family; uint16_t port; uint32_t addr; uint16_t vpor
 static uint16_t be16(uint16_t v){return (uint16_t)((v>>8)|(v<<8));}
 static uint32_t parse_ipv4(const char *t){uint32_t ip=0;for(int k=0;k<4;k++){uint32_t v=0;int d=0;while(*t>='0'&&*t<='9'){v=v*10+(uint32_t)(*t++-'0');d++;}if(!d||v>255)return 0;ip|=v<<(k*8);if(k<3){if(*t!='.')return 0;t++;}}return ip;}
 /* ---- v4.95 lobby stage guard ----
- * The lobby stage is the map entry's +0x80 level (0xdec97a4, stride 0x98, sid at +0x88), switched by the native loader
- * 0x743420 (mode 1/2: unwant the old stage from the level manager's second want list 0x1afcf38/0x1afcf40, copy the new
- * name to NetGameManager+0x74b8, LevelWantLoad {hash, sid, flags 3}, show) and read by the lobby camera 0x5b4e60 (which
- * only aims at menu-spawner-1 once that level is in state 8). The converted PS3 stages are 6-32 MB against 9 MB retail.
- * Level states (level +0x30, Level::Update 0x10f3500): 8 loaded, 0xc error (a package failed: missing file, wrong format,
- * no loading-heap page). Packages (level +0x80, count +0x78): status +0x20 (0xc logged in), header copy +0x238 (version
- * 0xa79), page count +0x248. Package pages come from g_loadingHeap 0x16e7bb8 (LoadingHeap::Init 0xdcf030 from the memory
- * config 0x16f8d50: ALLOCATION_LOADING_HEAP 0x10800000 = 132 pages of 2 MB, LOADING_HEAP_HIDDEN 0x600000 = 3 pages; +0x28
- * pages total, +0x38 pages used, +0xf4 peak; page size 0x18bed90, normal limit 0x18bed94). The package manager 0xdd30d0
- * waits in state 7 until (free pages) >= pages + 10, but starts anyway when nothing is waiting to unload, and an empty
- * heap then ends in LoadingHeap::Alloc 0xdcf3b0's "Out of memory" assert (int 0x41). Resident VRAM (textures) is staged
- * through the same pages (max 32 at a time) and copied into kAllocIoTexture (ALLOCATION_TEXTURE 1260 MB).
- * Safety net (no PS3 counterpart: PS3 shipped only stages that fit): while the current stage is wanted, if its level
- * reports 0xc, or its package header says it cannot get its pages, or it is not loaded after 20 s, hide and unwant it,
- * remember it, point every map entry that names it at the retail san-upper-multi-stage (so 0x743420 does not request it
- * again) and switch the lobby to that stage the way 0x743420 mode 1 does. */
+ * Keeps the lobby alive when its stage cannot be loaded: a file is missing or wrong, it needs more memory pages than are
+ * free, or it is not there after 20 s. Then the stage is hidden and no longer wanted, every map entry that names it gets the
+ * stage of the shipped game (san-upper-multi-stage), and the lobby changes to that one. The converted PS3 stages are 6 to
+ * 32 MB, the shipped one is 9 MB. PS3 needs no guard: all its stages fit.
+ * What the guard reads:
+ *  - the stage's name in the map entry: +0x80 of the entries of 0xdec97a4 (0x98 apart, sid at +0x88), the current one at
+ *    NetGameManager+0x74b8;
+ *  - the level's state at level+0x30: 8 loaded, 0xc failed; its packages at +0x80 (count +0x78), each with a status at +0x20
+ *    (0xc = in use), its header at +0x238 (version 0xa79) and its page count at +0x248;
+ *  - the pages for loading (heap object 0x16e7bb8: +0x28 all, +0x38 used, +0xf4 most ever used): 132 pages of 2 MB. The game
+ *    normally waits until ten more than needed are free, but not when nothing is about to be unloaded, and an empty heap then
+ *    stops the game ("Out of memory", int 0x41).
+ * The lobby's camera looks at the stage only once it is loaded. */
 #define STAGE_FALLBACK_SID 0x703ab0f4u
 /* plausible heap/data pointer: canonical user address, 8-byte aligned (the guard never follows anything else) */
 static int stage_ptr_ok(const void *p){uintptr_t v=(uintptr_t)p;return v>=0x10000u&&v<(1ull<<47)&&!(v&7);}
@@ -3005,13 +2836,12 @@ EXT static int pause_info_source(uintptr_t base,int32_t *event,ProfileState *s){
 /* variant 17: PS3 f_31ad5c (PS4 0x722e00), skips a leaving player (+0x51c = PS4 +0x5e4);
  * variant 18: PS3 f_31b458 (PS4 net task 0x7230f0), no leaving check. */
 EXT static void net_local_players_tick(uintptr_t base,uint8_t *mgr,ProfileState *s,int variant){u3x_net_local_players_tick(base,mgr,(void*)s,variant);}   /* r2 S06 */
-/* v5.13 two script natives PS4 dropped (PS3 1.19 registers them; ss-grave-events / ss-old-quater-events call them).
- * is-camera-underwater? (PS3 0x51847c): screen arg -> f_9bab80 (camera handle table, byte +0xca0) = PS4 0x1221430
- *   (table 0x1da6c60, id check +0x7c, flag +0xd20), kept intact on PS4 but unregistered.
- * player-disable-zipline (PS3 0x517a9c): player arg -> settings slot 0x17fad00 + idx*0x20 + 0xf (PS3 stride 28, +15;
- *   PS4 readers 0x9fc176 / 0xb69e58 test that byte via Player+0x1c68), cancel the pending event (PS3 f_9c28dc = PS4
- *   0x12284e0 event 0x309861e2, then +0x28 = 0, +0x49 |= 8) and queue value 1 (PS3 f_9c3904 event 0x4d95edb1,
- *   priority 100+1, int param 0 + clock + 9, flags +0x49 = &0xdb|4), same as PS4 force-camera-below-water 0xb30190. */
+/* v5.13 two script functions that maps call and PS4 does not offer any more (used by ss-grave-events and
+ * ss-old-quater-events):
+ *  - is-camera-underwater? (screen): PS4 still has the code at 0x1221430, only its registration is gone;
+ *  - player-disable-zipline (player): the player cannot take a zipline for a moment. It uses the setting byte at
+ *    0x17fad00 + player * 0x20 + 0xf that the player code reads, and sends the setting's event 0x4d95edb1 (priority 101) after
+ *    taking back a waiting one (0x309861e2). */
 /* PS4 0x12284e0(edi ev, rsi target, rdx &value, ecx 1, r8 compare fn, r9 set fn, [rsp] 0, xmm0 blend 1.0f). The helper is
  * built -mno-sse, so the float goes through inline asm (movd from a GPR) together with the 16-aligned stack argument. */
 __attribute__((used,noinline)) EXT static int64_t nat_cam_underwater(int32_t argc,uint64_t *argv,void *ctx){
@@ -3020,20 +2850,17 @@ __attribute__((used,noinline)) EXT static int64_t nat_disable_zipline(int32_t ar
  (void)ctx;return u3x_native_disable_zipline(argc,argv);}   /* v7.143 C++ */
 static const char nat_n0[]="DcIsCameraUnderwaterP",nat_s0[]="is-camera-underwater?",
  nat_n1[]="DcPlayerDisableZipline",nat_s1[]="player-disable-zipline";
-/* v5.14 Shade melee knock-back (PS3 static init 0x478300..0x4783f0). PS3 builds melee moves as globals: f_54174c fills a
- * parameter block {sid A, sid B, enter anim, anim, 1} that the NEXT f_476c6c(obj, params, list) consumes, and f_4677a0
- * registers the object in list <list> of the move registry (f_485630). The sequence is armor-attack (0x1271a00 list 1,
- * 0x1271bb0 list 6), Shade knock-back (0x1271d60 list 1, 0x1271f10 list 6: sids 0x4b5f37f8 / 0xfc353425, anims
- * "sha-melee-shade-attack-knock-back-a-hero-enter" / "...-hero"), then the brute kick. PS4 inlines the same objects
- * (0x220 bytes, registry 0x1b92780 + list*0x800, u32 counts at 0x1b99780 + list*4) and dropped the Shade pair: armor
- * 0x1b90690 (list 1) and 0x1b908b0 (list 6) are followed directly by the brute 0x1b90ad0. The Shade pair is the armor
- * pair with only the sids and anim names changed (same timing parameters on PS3), so clone them, patch both parameter
- * copies (+0xf8/+0x100 names, +0x108/+0x10c sids and +0x1d8/+0x1e0, +0x1e8/+0x1ec) and append them to lists 1 and 6. */
+/* v5.14 the Shade's melee hit that throws the hero back. PS4 left these two moves out of its melee tables, so the Shade
+ * could not use them. A move is a 0x220-byte object; the tables are at 0x1b92780 + list * 0x800 with their counts at
+ * 0x1b99780 + list * 4. The Shade's pair has the same timing as the armoured enemy's (0x1b90690 in list 1, 0x1b908b0 in
+ * list 6), so the helper copies those two, changes the ids (0x4b5f37f8, 0xfc353425) and the names of the animations
+ * ("sha-melee-shade-attack-knock-back-a-hero-enter" and "...-hero") in both places of the object (names +0xf8 / +0x100 and
+ * +0x1d8 / +0x1e0, ids +0x108 / +0x10c and +0x1e8 / +0x1ec), and adds them to the lists 1 and 6. */
 EXT static void melee_restore(uintptr_t base){u3x_melee_restore(base);}   /* r2 S08 C++ */
 /* kind 44: ScriptManager::Init 0x11f9d70 at 0x11faa96, right before it counts/copies the native list at 0x1b3b4b0
  * (it keeps only +0 fn and +0x20 sid, sorted by sid). Push both records once. */
-/* x047: DcNetApplyNpcFightDamage (PS4 0x799a20 empty), PS3 1.19 0x37e394. f_2f6274 = 0x6ae7a0, f_367f8 = 0x55cb20, f_952e28 inlined (0x6e1de9),
- * f_3018dc inlined (0x3606cd), NPC vt+744 = vt+0x5e0, obj+588 vt+60 = [npc+0x310] vt+0x78, dead test vt+0x3a8, npc+1400 bit = +0x70a bit0. */
+/* x047: the damage of a hand-to-hand fight with an enemy, which PS4's script function 0x799a20 leaves out. Used: 0x6ae7a0,
+ * 0x55cb20, 0x6e1de9; the enemy's vtable +0x5e0, [npc+0x310] vtable +0x78, dead: vtable +0x3a8, +0x70a bit 0. */
 __attribute__((used,noinline)) EXT static int64_t nat_apply_npc_fight(int32_t argc,uint64_t *argv,void *ctx){
  return u3x_native_npc_fight(argc,argv,ctx);}   /* v7.153 C++ */
 EXT static void sr_log(uintptr_t b,const char *n,uint32_t i,int32_t c,uint64_t *v,int64_t r,int find);
@@ -3068,55 +2895,40 @@ __attribute__((section(".text.ext"),noinline)) static void emb_wall119(uintptr_t
 #pragma clang section text=".text.ext"
 #include "kr_port.inc"
 #include "agc_port.inc"   /* agent C (kinds 100..109) */
-/* ===== TEST t009: HUD marker progress ring, PS3 1.19 f_667368 (1.10 f_65bd74), at PS4's two trap sites in the marker draw =====
- * PS3 1.19's world-marker draw (1.10 f_652090; PS4 0xc28ce0, list = HUD+0x1a90, 0x60-byte entries at +0x10, same entry layout:
- * alpha +0x3c, progress +0x44, team byte +0x54) draws, after a marker's icon quads, "if (progress +0x44 >= 0) ring" with
- * f_667368(scale * 1.75, progress, 24, 33, depth, &screen pos, ring sprite p[0x161..0x163], colour +0x34): sites 0x670dd4
- * (own-team branch, depth f30 = 0.0) and 0x671518 (other branch, depth f28 = 1.0). PS4 replaced both calls with a bare trap
- * (vucomiss progress,0.0; jb skip; int 0x41 at 0xc2a21a / 0xc2a2ed), so any marker with a progress >= 0 (Plunder idol, from
- * spawn) stops the game: v5.78 and v5.85 Plunder Oasis fault at 0xc2a2ed.
- * f_667368, 1:1: Rin = s*24, Rout = s*33, pc = clamp(p,0,1), n = (int)(max(1,s) * ((1-pc)*10 + pc*30)); per segment i the quad
- * {inner a0, outer a0, outer a1, inner a1}, a = i/n * p*2pi + pi/2 (raw p), uv = 0.5 + (cos,sin) * {0.45 * Rin/Rout, 0.45},
- * colour (r,g,b,a * screen alpha), z 0, drawn with material f_971f64(sprite) and f_96ce04.
- * PS4 counterparts: sprite = HUD+0x5d0 {hash 0x68951e57, type 1, index} (PS4 init 0xc281f8 stores the same hash PS3 1.19 stores
- * at p[0x161]; PS4 descriptors sit 0x4c higher: 0x5dc/0x5e8/0x5f4 = PS3 p[0x164]/[0x167]/[0x16a]); f_971f64 = 0x11b89b0
- * (desc qword, index); f_96ce04 = 0xe42310({0..}, {material,0,0,0}, verts): 4 vertices of 0x40 {x,y,z,u,v,-,rgba,1111} and the
- * depth float at +0x100, as PS4's own f_972c20 (0x11b96d0) builds them; screen alpha = 0x16eafe0 (0x11b96d0's alpha factor;
- * PS3 indexes 0x11c4e70 by screen). sin/cos = sincos119 (PS3 1.19 f_d574b4, agc_port.inc). PS4's entry colours are R-high
- * (0xc29305 unpacks +0x30 as bytes 3,2,1,0); PS3's +0x34 ARGB gives the same (r,g,b,a).
- * Frame values at the sites (rbp of 0xc28ce0): list [rbp-0x180], k*0x60 [rbp-0x1c0], screen pos [rbp-0x1a0], scale
- * [rbp-0x254] (= PS3 fVar9). The stubs pass {r12, r15, rbp}; site 1 list = r12, site 2 list = r15 (k*0x60 = r12).
- * Switch U3MP_HUD_RING119=0: stubs left out (PS4 trap as before). Diagnostics t009d (EXT_BSS): [0] site-1 calls, [1] site-2
- * calls, [2] rings drawn, [3] no material, [4] last colour, [5] last progress bits, [6] last segment count, [7] refused (bad
- * pointer / count), [8] last scale bits. */
+/* ===== t009: the progress ring around a marker in the world =====
+ * A marker with a progress (entry +0x44, 0 to 1; the Plunder idol has one from the start) gets a ring that fills up. PS4 has a
+ * stop instruction in both places that should draw it (0xc2a21a, 0xc2a2ed), so such a marker stopped the game (v5.78, v5.85).
+ * What the ring looks like: radius 24 to 33 times the scale (1.75 times the marker's), from a quarter turn on as far round as
+ * the progress says, in the marker's colour (entry +0x30, red in the highest byte), faded with the screen (0x16eafe0). Its
+ * texture is read in a circle of radius 0.45 around the middle. It has 10 to 30 pieces per unit of scale, more with more
+ * progress. The own team's markers are drawn at depth 0.0, the others at 1.0.
+ * PS4: marker entries of 0x60 bytes in the list at HUD+0x1a90, the ring's picture at HUD+0x5d0 (0x68951e57), its material from
+ * 0x11b89b0, drawing with 0xe42310 (4 points of 0x40 bytes, depth at +0x100).
+ * At the hooks rbp is the frame of 0xc28ce0: list [rbp-0x180], entry offset [rbp-0x1c0], place on the screen [rbp-0x1a0],
+ * scale [rbp-0x254]. The stubs hand over {r12, r15, rbp}: the list is r12 at the first and r15 at the second place.
+ * U3MP_HUD_RING119=0 builds without the stubs. Diagnostics t009d: [0] calls at the first place, [1] at the second, [2] rings
+ * drawn, [3] no material, [4] last colour, [5] last progress bits, [6] last piece count, [7] refused (bad pointer or count),
+ * [8] last scale bits. */
 static uint32_t t009d[16] EXT_BSS;
 EXT static void t9_ring(uintptr_t b,uint32_t s,uint32_t p,uint32_t depth,uint32_t x,uint32_t y,const uint8_t *desc,const uint32_t col[4]){
  u3x_marker_ring(b,s,p,depth,x,y,desc,col);}   /* v7.154 C++ */
 EXT static int t009_ring_site(uintptr_t b,uint64_t *r,int site){   /* r = {r12, r15, rbp} from the x-stub (kinds 200 / 201) */
  return u3x_marker_ring_site(b,r,site);}   /* v7.154 C++ */
 /* ===== end TEST t009 ===== */
-/* v5.28 HUD-net "David" slot 3 (PS4 0xc3b770 = PS3 0x6603f4). PS3 draws the hud-settings element (DC 0x9353ed16 +0x4c ->
- * object +0xb4; PS4 +0x78 -> +0x158) while the local net player's tracker has the "spotted" flag (PS3 +0x8a5 = PS4 +0x9b1,
- * still set by PS4 at 0x78ee2d): texture element +4 (icon f_97202c flag 0 = PS4 table *(0x1b24bc8)+0x20), position +0x1c,
- * size +0x14, direction +0x28, rotate flag +0x24, colour +0x30, drawn by f_971d60 = PS4 0x11b8dd0. PS4 kept only the checks
- * and an int 0x41. The PS3 tint override (0x137744c + HUD colour 0x6e) has no PS4 counterpart: Bluepoint removed it from the
- * other element that used it too (PS3 f_66ad60 = PS4 0xc48da0 draws with the element colour), so the element colour is used. */
+/* v5.28: the "spotted" sign in the HUD. A player who is marked by an enemy (net player +0x9b1, set at 0x78ee2d) sees a picture
+ * that says so; PS4 (0xc3b770) only checks for it and draws nothing. The element comes from the HUD settings (0x9353ed16 +0x78
+ * -> +0x158): picture +4 (table *(0x1b24bc8)+0x20), place +0x1c, size +0x14, direction +0x28, turning +0x24, colour +0x30;
+ * drawn with 0x11b8dd0. PS3 can also tint it; PS4 has nothing for that, so it has the element's colour. */
 static void hud_spotted_draw(uintptr_t base,ProfileState *s){
  (void)s;u3x_hud_spotted(base);}   /* v7.145 C++ */
-/* v5.26 script-instance teardown watch (PS4 0x1257010 = ScriptManager stop-instance; rdi = instance). It allocates
- * count*8 bytes, count = u32 instance+0x644 (entries of the wait lists at +0x658/+0x668), unless instance+0x640 bit0.
- * Co-op Hunter post-match stopped an instance whose count was garbage (0xffff8a24) -> allocation assert.
- * v5.31: v5.33d showed the first teardown at solo co-op Arena start (0.9 s into Playing) on such an instance: the script
- * process (vtable 0x16bfbc0, 0x738 bytes, ctor 0x1258710, instance at +0xb0, dtor 0x12583f0 -> 0x1257010) was at 0xb3fff50
- * and the page from 0xb400000 on was no longer writable and held foreign data. The ctor writes +0xb0, so the process
- * memory was released or remapped while the process was still in the process tree (process-manager delete pass
- * 0x11a6910 -> 0x11a6560 -> vt+0x10). The v5.26 guard then faulted writing +0x644.
- * Now a value stub: the helper gets the saved registers (rdi = instance, [10] = return address) and only READS.
- * Bad = count > 0x10000, or wait-list pointers +0x658/+0x668 not sane while count != 0. Bad instances are recorded:
- * sg[1] count, sgd[0..46] dump of the first one (as v5.26), sgd[48..55] ring of the last 4 {instance, return address},
- * sgo[0..23] the owning process (instance - 0xb0 when called from the process dtors 0x125840f/0x125843f) +0x00..+0xb8 of
- * the first one. U3MP_SCRIPT_GUARD=1 (RS2 bit 0x40000) makes the stub return without running the teardown (no writes),
- * counted in sgd[47]. */
+/* v5.26 watches the end of script instances (PS4 0x1257010, rdi = instance). Co-op modes stopped there because the count of
+ * wait-list entries (instance+0x644, lists at +0x658 and +0x668) was garbage. v5.31 found the reason: the memory of the
+ * script process (0x738 bytes, instance at +0xb0) already belonged to something else when the process ended.
+ * This is a value stub (rdi = instance, [10] = return address). It only reads: an instance is bad when the count is above
+ * 0x10000, or when the count is not 0 and a list pointer is not sane. Of bad ones it keeps sg[1] their number, sgd[0..46] the
+ * first one's bytes, sgd[48..55] the last four {instance, return address} and sgo[0..23] the first one's process (+0x00 to
+ * +0xb8).
+ * U3MP_SCRIPT_GUARD=1 (RS2 bit 0x40000) skips the end of a bad instance (counted in sgd[47]). */
 static int sg_ptr(uint64_t p){return p>0x100000&&p<0x7fffffffffffull&&!(p&7);}
 /* v5.32: v5.34 showed the bad instance is the stack instance of the state-script "on" runner 0x1240590 (= PS3 f_9d9xxx
  * caller; ctor 0x1255e20 at rbp-0x6b0, run 0x12564b0, teardown 0x12407f1). 0x12564b0 stores the track group's int16 track
@@ -3171,17 +2983,12 @@ static void oasis_tick(uintptr_t base,ProfileState *s){
  if(!*(uint8_t*)(base+0x17d5c61)){*f=0;return;}
  uint8_t *me=map_entry_cur(base,s);uint32_t id=me?*(uint32_t*)me:0;
  *f=(uint8_t)u3x_is_oasis(id);}   /* v7.113 C++ */
-/* v5.30 solo-start port of the user's RPCS3 patches, run every frame (kind 16).
- * U3MP_SOLO_COOP (RS2 bit 0x80000):
- *  - debug-options struct (PS3 1.10 0x1230704 = PS4 0x17d7a50,
- *    static ctor PS4 0x7501d8) keeps +0x7d = 1. Its only reader (1.10 f_31af40 0x31b084 -> PS4 net task 0x724956) prints net
- *    object counts as debug text; PS4 stripped the prints, so this has no visible effect. Kept for 1:1.
- *  - static init (PS3 1.10 f_32aac0): the 11 custom-game list entries (table 1.10 0x1230810 / PS4 0x17d7b30, stride 776, 0x488 in the helper's table from v7.286, built by PS4 0x7503c0 = f_32ada0 when byte +0 is 0) start with a mode
- *    count of 1 instead of 0. PS4 has no static init (bss): set the count byte (PS4 entry +8 = T+0xc+i*0x488) while the table
- *    is still unbuilt (once, at the first tick). U3MP_SOLO_COOP_NOMAP=1 (RS2 bit 0x200000) leaves this and the map-index stubs out.
- * U3MP_UNLOCK_STORE (RS2 bit 0x100000): PS3 bss byte (1.10 0x11ce9e4, PS4 0x17b2a94) is the store "all items
- *  unlocked" flag read by the store/loadout datasources (1.10 f_33090c / f_3338f8 / f_38b390 / f_29cde8 / f_14989c ... ->
- *  PS4 0x7546d0 / 0x759ba0 / 0x7bb5b0 / 0x6882b0 / 0x7511f0 ...). Nothing sets it in retail; the patch sets it to 1. */
+/* v5.30 the options for playing co-op alone, every frame (kind 16).
+ * U3MP_SOLO_COOP (RS2 bit 0x80000): the custom game's lists count one entry from the start, so a player who is alone can
+ * start one: the count byte of the 11 entries (table 0x17d7b30, 0x488 apart in the helper's table since v7.286, count at +8)
+ * is set to 1 once, before the game builds the table. It also keeps the game's debug option 0x17d7a50+0x7d on, which shows
+ * nothing on PS4. U3MP_SOLO_COOP_NOMAP=1 (RS2 bit 0x200000) leaves the lists and the stubs for the map number alone.
+ * U3MP_UNLOCK_STORE (RS2 bit 0x100000): every item of the store and the loadouts counts as unlocked (byte 0x17b2a94). */
 EXT static void ol01_print(uintptr_t base,const char *line);
 static void solo_patch_tick(uintptr_t base,ProfileState *s){u3x_solo_patch_tick(base,(const uint8_t*)s,ol01_print);}   /* r2 S08 C++ */
 /* v5.33 diagnostic U3MP_SS_WATCH=1 (RS2 bit 0x800000): v5.35 found the "on (update)" track group of state script
@@ -3215,12 +3022,12 @@ static void ss_watch_tick(uintptr_t base,ProfileState *s){
  * match net task 0x7230f0 calls when the last round is over (0x7256c3); it builds net message type 6 (vtable 0x16d4ce0),
  * sends it to every member and runs it locally (0x6fcd80: mgr+0x680c reason, +0x6814 clock, event 0xbcc3b05b to the
  * net game process -> process +0x1ae -> Playing update GoTo +0x1e8 round results -> post-match). Fires once per match. */
-/* s004 diagnostic (SHORTCUTS, state+0x2040..+0x20bf, unused space after the old net-clock struct): net state 0x1b68810
- * transition ring and a snapshot of WaitReady's leave conditions (0x67ee80 -> LAB_0067f182) at every change to 0x26.
- * sd[0] transitions, sd[1] last ns, sd[2..9] ring {new | old<<8 | (clock7 time & 0xffff)<<16},
- * sd[10..21] snapshot at the last change to 0x26: abort 0x16e7170 | 0x17c3868<<8 | net error 0x17d5c80<<16 | MP-active<<24,
- * local np (mgr+0x380) low32, np+0x5e4 | np+0xe1<<8, *(0x17c3580)+0xc, clock3 0x17b4ba4, clock7 0x17b4ca4, ns before,
- * session 0x17d6438 low32, 0x17d7704, 0x17d7708, 0x17dd848, mgr+0x31e. */
+/* s004 diagnostic (state+0x2040..+0x20bf): how the net state 0x1b68810 changes, and what the game's "ready to leave" test
+ * sees at each change to 0x26 (the match is being left).
+ * sd[0] changes, sd[1] last state, sd[2..9] ring {new | old << 8 | (net time & 0xffff) << 16}, sd[10..21] at the last change
+ * to 0x26: abort 0x16e7170 | 0x17c3868 << 8 | net error 0x17d5c80 << 16 | multiplayer on << 24, own net player (mgr+0x380)
+ * low 32 bits, its +0x5e4 | +0xe1 << 8, *(0x17c3580)+0xc, clock 0x17b4ba4, net time 0x17b4ca4, the state before, session
+ * 0x17d6438 low 32 bits, 0x17d7704, 0x17d7708, 0x17dd848, mgr+0x31e. */
 static void sd_tick(uintptr_t base,ProfileState *s){
  uint32_t *sd=(uint32_t*)((uint8_t*)s+0x2040);uint32_t ns=*(uint32_t*)(base+0x1b68810);
  if(ns==sd[1])return;
@@ -3233,15 +3040,14 @@ static void sd_tick(uintptr_t base,ProfileState *s){
   sd[17]=*(uint32_t*)(base+0x17d6438);sd[18]=*(uint32_t*)(base+0x17d7704);sd[19]=*(uint32_t*)(base+0x17d7708);
   sd[20]=*(uint32_t*)(base+0x17dd848);sd[21]=*(uint8_t*)(base+0x17cb060+0x31e);}
  sd[1]=ns;}
-/* f001 diagnostic (FUNCTIONS, read-only), ExtState.nd at rw2+0x3a80 (32 u32). The net game process (handle 0x1b3ee38 =
- * {handle ptr, id}; process = *handle when process+0x7c == id, as the start message 0x71c120 resolves it) runs the state
- * machine Active / EstablishConnection / LoadLevels / WaitReady / Playing / ... / Leave (descriptors 0x1b688d8 + k*0x20,
- * built by 0x676600; name at desc+8). *(process+0x80)+8 = current descriptor (0x66dbb0 / 0x125c9b0). Leave's Enter
- * 0x678b00 is what writes net state 0x26 (0x678f8f) and, when session+0x1339 is set, the abort flag 0x16e7170 (0x678cdd).
- * nd[0] changes of (descriptor, net state), nd[1] last key, nd[2..17] ring of 8 x {desc-0x1b68800 << 16 | ns, clock3},
- * nd[18..30] snapshot at the latest frame the abort flag reads 1 after being 0 (the boot value 1 is skipped): [18] clock3, [19] key, [20] process+0x1ad |
- * session+0x1338 << 8 | +0x1339 << 16 | 0x17c3868 << 24, [21] process+0x1b0 (start time), [22] net now, [23] mgr+0x680c,
- * [24] mgr+0x6808, [25..28] local np +0x39c/+0x3a0/+0x3a8/+0x21c, [29] 0x17d6060, [30] previous key; nd[31] abort edges (bit31 latched, bit30 armed). */
+/* f001 diagnostic (reads only), ExtState.nd at rw2+0x3a80 (32 u32): which step the net game process is in (Active,
+ * EstablishConnection, LoadLevels, WaitReady, Playing ... Leave). The process is behind the handle 0x1b3ee38 (valid when
+ * process+0x7c is the handle's id); *(process+0x80)+8 is its step, one of the 0x20-byte entries from 0x1b688d8 (name at +8).
+ * nd[0] changes of (step, net state), nd[1] last key, nd[2..17] ring of 8 x {step-0x1b68800 << 16 | net state, clock},
+ * nd[18..30] taken when the abort flag 0x16e7170 goes from 0 to 1 (its value at boot does not count): [18] clock, [19] key,
+ * [20] process+0x1ad | session+0x1338 << 8 | +0x1339 << 16 | 0x17c3868 << 24, [21] process+0x1b0 (start time), [22] net time,
+ * [23] mgr+0x680c, [24] mgr+0x6808, [25..28] own net player +0x39c/+0x3a0/+0x3a8/+0x21c, [29] 0x17d6060, [30] previous key;
+ * nd[31] times the flag was raised (bit 31 seen, bit 30 armed). */
 static void nd_tick(uintptr_t base){
  uint32_t *nd=X.nd;uint8_t *P=0;
  {uint8_t **hp=*(uint8_t***)(base+0x1b3ee38);uint32_t id=*(uint32_t*)(base+0x1b3ee40);
@@ -3260,30 +3066,19 @@ static void nd_tick(uintptr_t base){
   nd[29]=*(uint32_t*)(base+0x17d6060);nd[30]=prev;nd[31]=(nd[31]+1)|0x80000000u;}
  else if(!ab)nd[31]=(nd[31]&0x3fffffffu)|0x40000000u;   /* armed once the flag has been seen clear (it boots as 1) */
 }
-/* ===== f002 EstablishConnection Enter = PS3 1.19 f_288e58 (1.10 f_286248), work item 1 (net clock 1:1) =====
- * The net game process state EstablishConnection (descriptor 0x1b688f8, factory 0x66db40, vtable 0x167e7f0: [3] Enter, [4]
- * Exit 0x125c9b0, [5] Update 0x67fad0) has an empty Enter on PS4 (0x67fe20 is a bare ret). PS3's Enter stamps the state's
- * start time (+16 = PS4 +0x1c) from the net clock, and Update 0x67fad0 (PS3 f_284178) leaves for Leave when
- * net now - start >= 9001 (30 s) after setting the abort flag 0x16e7170. On PS4 +0x1c stayed 0 (ctor 0x66db40), so with the
- * PS3 net clock (engine clock 7, time since boot) the very first Update timed out: f001 runs showed EstablishConnection ->
- * Leave 3 ticks after it was entered (abort 1, net state 0x30 -> 0x26 -> 0x13). The helper-owned clock (zeroed at every Start
- * Game) only hid it. This restores the Enter, in PS3 order:
- *   +16 = (*DAT_net clock)->time             -> state+0x1c = *(*(0x17c3580)+0xc)
- *   f_3276d8()                                -> 0x74b290 (PS4 kept it: pending player-state slots 0x1b69530 + 0x103 sends)
- *   +12 = 0                                   -> state+0x18 = 0 (byte; Update's "settings sent" flag before 0x6aadc0)
- *   for each member of g_matchSession <PS3 match session> (f_380fc8(S, list, 0) = PS4 0x17d6420: valid members +0x25 of the 10 at
- *     +0x680 (0x120 each), the self member (id +0x2c == S+0x12e4) first):
- *       f_304160(mgr, member, 0) +1126 = 0    -> net player whose key (+0x5b8) equals the member key, +0x1e8 == 0: +0x5ee = 0
- *       if f_380eb0(S, member) (PS4 0x7a3400) and its byte +25: the same for the player with +0x1e8 == 1
- *   if custom-game mode (net struct +980 = PS4 0x17d603c) == 2: for each member of the party session <PS3 party session> (PS4 0x17dc298)
- *       without a net player: kick it, f_37f4f4(S2, member +232, 0) = backend slot 9 (PS4 member +0x2c)
- *   for each net player i (f_301a58: none while MP is inactive) with an id (f_367278) and +240 (PS4 +0x1e8) == 0 that matches no
- *       member of the last list built: kick it from g_matchSession, f_37f4f4(S, player +1064 = PS4 +0x5b0, 1).
- * PS4 offsets: 1.19 net player +240/+1064/+1072/+1126 = 1.10 +432/+1256/+1264/+1318 = PS4 +0x1e8/+0x5b0/+0x5b8/+0x5ee (the
- * member copy in 0x72eca0 = PS3 f_304948 puts member+0x28 at +0x5b0 and the key member+0 at +0x5b8; EstablishConnection's own
- * readiness test 0x67fbd9 reads +0x5ee and +0x365 = 1.10 +1318/+789). x86 guards where PS3 would read address 0: no net player
- * for a member (PS3 stores to 0+1126), no backend on the session. Not reproduced: PS3 f_380fc8's offline case (session handle 0:
- * a pseudo member built from the backend's own id) - PS4 has no such record; the solo LAN host always has its session. */
+/* ===== f002 the start of "connecting to the match" =====
+ * PS4 has nothing in the start of this step (descriptor 0x1b688f8, 0x67fe20), so its start time stayed 0 and its own 30 s
+ * limit was over at once: the match was left three ticks after it began (abort 1, net state 0x30, 0x26, 0x13). The helper
+ * fills it in. What it does for the players:
+ *  - the 30 s count from now: start time at state+0x1c from the net time *(0x17c3580)+0xc; the settings count as not sent
+ *    (state+0x18 = 0), and player states that still wait to be sent are dropped (0x74b290);
+ *  - everybody in the match session (0x17d6420: ten members of 0x120 bytes from +0x680, valid at +0x25) counts as not ready
+ *    yet: their net players' byte +0x5ee is 0. A net player belongs to a member when +0x5b8 is the member's key; its second
+ *    local player has +0x1e8 = 1;
+ *  - in a custom game (0x17d603c is 2) a party member without a net player leaves the party (0x17dc298), and a net player whom
+ *    no session member stands for leaves the session (by the id at +0x5b0).
+ * A member without a net player and a session without a connection are skipped. There is no case for a session that does not
+ * exist: a host who is alone on LAN always has one. */
 static uint8_t *ec_find_np(uintptr_t base,const uint8_t *member,int32_t idx){return u3x_ec_find_np(base,member,idx);}   /* r2 G12 */
 static uint32_t ec_members(uint8_t *S,uint8_t **out){   /* f_380fc8(S, out, 0) */
  return u3x_session_members(S,out);}   /* v7.124 C++ */
@@ -3298,19 +3093,16 @@ EXT static void ec_enter(uintptr_t base,uint8_t *st){u3x_ec_enter(base,st);}   /
  * until the anim is supplied) skips only the send that would trap. Returns 1 = skip the ctor. */
 EXT static int death_anim_check(uintptr_t base,ProfileState *s,uint64_t *blk){
  return u3x_death_anim_check(base,s,blk);}   /* v7.144 C++ */
-/* f004: PS3 f_88668c (1.19 f_89a45c): find the art group named 'name' in any loaded package, as PS4 inlines it (0x12774f0
- * 0x127752b..0x12775ec): level manager *(0x1b24b80+0x38) (PS3 0x13434b8), 0x15e slots of 0x2c0 at mgr+0x38 (PS3 0xfa x 0x2f8
- * at +0x18), slot +0x20 loaded (PS3 +0x18), package slot+0x18 (PS3 +0x14), the package's name hash at +0x2c count / +0x30
- * entries {u32 sid, u64 item} with linear probing from sid % count (PS3 f_88c4a0 / f_88c314), sid = (*0x1702720)(0, name, 1)
- * (PS3 DAT_011c1b98). A zero item continues with the next slot, as both do. */
+/* f004: finds the art group with this name in the loaded packages: level manager *(0x1b24b80+0x38), 0x15e places of 0x2c0
+ * bytes from +0x38, loaded at +0x20, package at +0x18; in a package a hash table (count +0x2c, entries +0x30 {u32 sid, u64
+ * item}) that starts at sid % count. sid = (*0x1702720)(0, name, 1). An entry without an item counts as not found, and the
+ * search goes on in the next place. */
 static uint8_t *find_art_group(uintptr_t base,const char *name){return u3x_art_group_name(base,name);}   /* r2 G61 */
-/* f004: PS3 Player init f_580bc0 (1.19 f_421c94): +0x137c = 0; when MP is active (g+5) it allocates 8 pointers and fills them
- * with f_377adc(0, i) (1.19 f_3868f0) = f_88668c(levels, names[0][i], 0); names row 0 (1.10 0x10e8080, 1.19 0x10f8100, the same
- * in both): "proto", "anim-proto-multiplayer", "anim-soldier-mp", "anim-proto-shield", "", "", "", "". PS4 Player init keeps
- * the allocation (0xbd7684..0xbd775c, 0x40 bytes at Player+0x1c20, gated on 0x17d5c61 = g+5) but stores 0 in all 8 entries.
- * NetEventPlayerDeath (0x6ba9d0) and the player snapshot look anims up in these tables, so with them empty every death anim
- * lookup failed (the desert co-op crash: death-stand-explosion-back 0x74803757 lives in 'proto'). Fills the entries as PS3
- * does, right after PS4's zeroing (hook 0xbd7764). U3MP_PLAYER_NET_ANIMS=0 (fsw bit3) keeps PS4's zeros. */
+/* f004: the animations of dying players. The game looks them up in eight tables per player (Player+0x1c20, 0x40 bytes), and
+ * PS4 leaves all eight empty, so no death animation was found; that was the crash in the co-op desert map (0x74803757 is in
+ * "proto"). The hook (0xbd7764) runs right after PS4 clears the tables, while multiplayer is on, and fills them for "proto",
+ * "anim-proto-multiplayer", "anim-soldier-mp" and "anim-proto-shield"; the other four stay empty.
+ * U3MP_PLAYER_NET_ANIMS=0 (fsw bit 3) keeps them empty. */
 EXT static void player_net_anims(uintptr_t base,uint8_t *pl){u3x_player_net_fill(base,pl);}   /* r2 G61 */
 static void force_end_tick(uintptr_t base,ProfileState *s){
  uint32_t sec=RS2(s)[15];X.fe[3]=sec;if(!sec)return;
@@ -3327,22 +3119,20 @@ static void force_end_tick(uintptr_t base,ProfileState *s){
  ((void(*)(int32_t,int32_t*))(base+0x6ab5d0u))(4,&t);
 }
 #pragma clang section text=""
-/* ===== v5.45 Advanced Settings, stage 1: the 9 datasources of PS3 1.19 (absent from PS3 1.10 and PS4) =====
- * 1.19 adds BUTTON_CUSTOMRULES2 to PAGE_LOBBY (datasource 0x38 = 1.19 f_354ae4) and PAGE_CUSTOMRULES2 with 8 rows:
- * 0xe7 Respawn Time f_337ab0, 0xe8 Buddy Spawning f_337ca4, 0xe9 Health Multiplier f_337e78, 0xea Sprinting f_338064,
- * 0xec Weapon Mode f_33820c, 0xed Medal Kickbacks f_3383e4, 0xef Boosters f_3385b0, 0xee Grenade Rethrowing f_33877c.
- * PS4 has no datasource ids for them. The menu.bin patch (ASSETS) gives the widgets datasource 0xcf with the helper tag
- * 0x4c414f00|enum (0x4c414f38 for the button, 0x4c414fe7..0x4c414fef for the rows), so no runtime retag is needed.
- * The settings live in 1.19's custom-game block at NetGameManager +0x5544 (28 bytes, copied to clients). The new fields:
- * +0x5550 f32 respawn time, +0x5554 f32 health multiplier, +0x5558 u32 weapon mode, +0x555e bit1 buddy / bit0 sprint,
- * +0x555f bit7 kickbacks / bit6 rethrow / bit5 boosters. PS4's manager has no room for them, so they are kept in X.adv
- * with the same meaning. Defaults are set as in 1.19's net game select (f_31103c 0x311170 / 0x31128c): respawn = record
- * +0x20 (PS3 +32), health 1.0, weapon mode 0, all five toggles on. They are re-applied when the custom game selection
- * (0x17d167c) changes, which is where 1.19 runs that init. Stage 2 ports the game-side readers, stage 3 the client sync.
- * PS3 checks reproduced: *(0x17d5c58+0x3e4) != 2 (PS3 g+980) -> empty, value 0 (button, rows 0xe7/0xe9); title hidden for
- * game type 10 (respawn), 10/14 (buddy), 19 (kickbacks, boosters); op 8 "editable" = party leader (f_37f1f8: a LAN host
- * is its own leader); the button only for the leader and not in co-op (f_310c68 = type in {4,8,9,11,13,16,17,18}).
- * U3MP_ADV=0 (FUNCTIONS switch word bit0, rw2+0x3a70) answers none of them. Counters X.adv[7]: calls (low 16), sets (high 16). */
+/* ===== v5.45 Advanced Settings of a custom game: the button and its page =====
+ * PS4 has no lists for them. The import's menu file gives the widgets kind 0xcf and the helper's tag 0x4c414f00 | row:
+ * 0x4c414f38 the button on the lobby page, 0x4c414fe7..0x4c414fef the rows of PAGE_CUSTOMRULES2:
+ *   0xe7 Respawn Time, 0xe8 Buddy Spawning, 0xe9 Health Multiplier, 0xea Sprinting, 0xec Weapon Mode,
+ *   0xed Medal Kickbacks, 0xee Grenade Rethrowing, 0xef Boosters.
+ * PS4's game manager has no room for the values, so X.adv holds them. PS3 programs keep and send them in the custom game's
+ * block at +0x5544: +0x5550 f32 respawn time, +0x5554 f32 health, +0x5558 u32 weapon mode, +0x555e bit 1 buddy, bit 0 sprint,
+ * +0x555f bit 7 kickbacks, bit 6 rethrow, bit 5 boosters.
+ * Defaults, set again whenever another custom game is picked (0x17d167c changes): the respawn time of the game's record
+ * (+0x20), health 1.0, weapon mode 0, all five switches on.
+ * Who sees what: only the party's leader can change them (a LAN host is his own leader), and the button is only there for the
+ * leader and outside co-op. Outside custom games the button and the first and third row are empty. Rows without a meaning are
+ * hidden: respawn time in type 10, buddy spawning in 10 and 14, kickbacks and boosters in 19.
+ * U3MP_ADV=0 (rw2+0x3a70 bit 0) answers none of them. Counters X.adv[7]: calls (low 16 bits), changes (high 16). */
 typedef struct { uint32_t sel1; uint32_t respawn,health,weapon; uint8_t f1,f2,pad[2]; uint32_t gt,count,stats; } AdvRules;   /* stats = X.adv[7] */
 _Static_assert(sizeof(AdvRules)==32,"adv");
 static AdvRules *adv(void){return (AdvRules*)X.adv;}
@@ -3350,23 +3140,20 @@ static void adv_defaults(uintptr_t base,ProfileState *s,int32_t gt){u3x_adv_defa
 /* v5.47 stage 2: 1.19 runs the custom-block init (f_31103c) whenever a net game is selected, not only when the Advanced
  * Settings page asks; re-apply the defaults on a selection change every frame in custom-game mode, so the game-side readers
  * (builder sites 0x742550 respawn time, 0x69220b health multiplier) never see another selection's values. */
-/* ===== v7.102 agent 3: co-op adventure start stage (debug) and co-op stage / state log =====
- * PS4 keeps the co-op adventure's stage in NetGameManager +0x66f8. The match start path 0x73ad00 starts that stage
- * (0x73c2fc: 0x739070(mgr, +0x66f8, &start, 1)); a finished stage (net-end-wave) makes the host send round start 0x4e with
- * +0x66f8 + 1 (0x725604 -> 0x6bbd10). The host's match settings event (ctor 0x6c69e0) takes the start stage from the
- * netgame record +0xb0 or, when 0 <= debug word 0x17d7a50+0xcc < stage count, from that word (Naughty Dog's start-stage
- * option; the countdown event Execute 0x71c120 sets it back to -1); its Execute 0x71c780 copies it to +0x66f8 everywhere.
- * U3MP_COOP_START_STAGE=<n> (X.coop[24] = n+1, set by the builder; 0 = off): while a co-op adventure (netgame type 11) is
- * selected and no match runs (0x17d1868 != 2, net state not Playing 0x1d / 0x1e) the helper keeps 0x17d7a50+0xcc = n and
- * +0x66f8 = n (the second covers a start without the settings event). n >= the netgame's stage count is ignored.
- * Log (default on; U3MP_COOP_STAGE_LOG=0 = X.coop[25] bit0 off): in a co-op adventure, one boot.log line per change of the
- * stage, the net state 0x1b68810 or the match state 0x17d1868; X.coop[25] bit1 (U3MP_COOP_HEARTBEAT=1, also on with a start
- * stage) adds an "alive" line every 10 s while Playing, so the last line before a hang shows where the main loop stopped.
- * U3MP_COOP_NETGAME=<i> (X.coop[25] bits 16..31 = i+1; 0 = off): in the co-op Custom Game lobby (0x17d603c == 2, co-op
- * byte 0x17d6065, no match) the lobby selection 0x17d167c is kept on net game i, which v7.99 cg_commit_selection makes the
- * match's net game at Start (Syria = 168 in the recipe 1.14 net.bin).
- * At most 300 lines per run. Diagnostics: X.coop[26] start-stage writes (+0x10000 per lobby selection write), [27] last stage, [28] stage changes,
- * [29] net state | match state << 16, [30] lines printed, [31] engine clock (300/s) of the last line. */
+/* ===== v7.102 co-op adventure: start at a later stage (debug), and a log of the stages =====
+ * The stage of a co-op adventure is at NetGameManager +0x66f8. The match starts with that stage, and after a finished one the
+ * host starts the next.
+ * U3MP_COOP_START_STAGE=<n> (X.coop[24] = n + 1, set by the builder; 0 = off): start with stage n. While a co-op adventure
+ * (net game type 11) is picked and no match runs, the helper keeps n in +0x66f8 and in the game's own start-stage option
+ * (0x17d7a50+0xcc, -1 = off), which the host's match settings carry to the others. An n that the adventure does not have is
+ * ignored.
+ * Log (on; U3MP_COOP_STAGE_LOG=0 clears X.coop[25] bit 0): one boot.log line per change of the stage, the net state 0x1b68810
+ * or the match state 0x17d1868. X.coop[25] bit 1 (U3MP_COOP_HEARTBEAT=1, also on with a start stage) adds an "alive" line
+ * every 10 s of a match, so the last line before a hang shows when the game stopped. At most 300 lines per run.
+ * U3MP_COOP_NETGAME=<i> (X.coop[25] bits 16..31 = i + 1; 0 = off): in the co-op custom game lobby the selection 0x17d167c
+ * stays on net game i (Syria = 168 in the net.bin of recipe 1.14).
+ * Diagnostics: X.coop[26] start stages written (+0x10000 per selection written), [27] last stage, [28] stage changes, [29] net
+ * state | match state << 16, [30] lines printed, [31] engine clock (300 a second) of the last line. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static void ol01_cat(char *b,int *n,const char *t);static void ol01_dec(char *b,int *n,uint32_t v);static void ol01_print(uintptr_t base,const char *line);
 EXT static void cs_hex(char *b,int *n,uint32_t v){
@@ -3414,30 +3201,20 @@ EXT static void adv_tick(uintptr_t base,ProfileState *s){
  u3x_adv_tick(base,s);}   /* v7.198 C++ */
 EXT static int adv_source(uintptr_t base,int32_t *event,ProfileState *s){
  return u3x_adv_source(base,event,s);}   /* v7.198 C++ */
-/* ===== agent A a012: PAGE_MULTIPLAYER page handler, PS3 1.19 f_298e5c (1.10 f_29366c), 1:1 =====
- * PS4 registers 0x66e560 (a RET stub) for PAGE_MULTIPLAYER 0x53cbb5f2 (0x67483a); the helper hooks it as kind 6. The handler
- * is ported here event by event. PS4 counterparts (verified against PS4's own page handlers 0x66e570 / 0x672350, which carry
- * the same Leave/disconnect code):
- *  menu 0x17bd080; dialog struct *(menu+0x1438) (show_dialog); page event handled byte = event +0x10 (PS3 +12);
- *  popup page *(menu+0x898) +0x10 (PS3 f_2649e0 = 1.10 f_26056c reads menu+0x504 -> +0xc); popup show f_269760 = PS4 0x65a000;
- *  net state 0x17d5c58: +8 LAN (PS3 +4), +9 MP active (+5), +0x28 net error (+0x24), mode 0x17d603c (+0x3d4), +0x3e8 / +0x3e9
- *    (+0x3d8 / +0x3d9; PS4 datasources 0x763168 / 0x766422 read +0x3e9 as 1.19's 0x33bc6c / 0x34f99c read +0x3d9);
- *  splitscreen active f_393134 = PS4 (0x17d7b06 || 0x17f2fc0 == 3) exactly as 0x66e570/0x672350 test it, state +0x28 = 0x17f2fc0;
- *  busy byte 1.19 *(-0x7fb0) (1.10 0x121ac9c) = PS4 0x1b68a48 (0x66e570 disconnect test);
- *  party f_37f1f8 / f_37f3a8 = session 0x17dc298: leader when no room or self == host, lock = backend vt+0x40 (as start_game);
- *  player info f_32b1f8 = 0x6b7b30(0), 0x6b7b30(1); cash f_5b694 = 0x660fb0 (agent C's f_5af2c); HUD message f_2678ac
- *    (= 1.10 f_262d48) = ms_hud (kr_port.inc, PS4 inline 0x774d89); content flags 0x17c3a40[pack] (PS3 f_2a2adc(ent, pack)).
- * Online parts go through the backend interface (ona_*, offline stub = PS3's no-service state):
- *  party_send (f_35feb0 = 1.10 f_353334, party message 0x110), server_notice (PS3 net +0x400, PS4 +0x410: 1.19 live-data
- *  notice / ban, table 0xffac56f2 -> PAGE_MULTIPLAYER_BAN popup), chat_restricted (PS3 net +0x3d9, PS4 +0x3e9, set by the NP
- *  layer; the offline stub returns that byte, 0 here).
- * Not ported (reasons in NOTES-a012): event 0 second-user start f_393254 (PS4 has no MP second-user sign-in), the debug-only
- * auto start (settings +0x2c94, f_2986c0 timer), the Facebook friends reward (net +0x58: Facebook not supported, always 0),
- * notice type 1 (missions refresh f_27dec8 / f_27d21c / f_27d790: no PS4 mapping yet; the offline backend never sends it), the
- * 1.19 challenge-stat calls in f_3666d0 (f_363000 1887/1909/1899, challenge table DC 0xb630d01c not in the PS4 data), and the developer
- * command-line launch at the end of event 6 (settings +0x2cbc / +0x2cc0 / +0x2c64 / +0x2c94 / +0x2cc8 are written only by the
- * boot-argument parser f_40dc0.. options "netgame" / "nettask": 0x41a0c / 0x41ad0; PS4 has no such arguments).
- * Switch U3MP_PAGEMP=0 (ea[1] bit3): handler off (a010's quit count still runs). Diagnostics ea[40..45]. */
+/* ===== a012: the multiplayer lobby page (PAGE_MULTIPLAYER 0x53cbb5f2) =====
+ * PS4's handler for this page is empty (0x66e560), so the helper answers its events (kind 6): what the lobby shows when it
+ * opens, what Back does (the question "Leave Multiplayer?"), messages about a lost connection or a full or closed party, the
+ * player info sent to the others, and new content.
+ * Where PS4 keeps things: menu 0x17bd080, its dialog at +0x1438, its popup page at +0x898; event +0x10 = "handled"; net state
+ * 0x17d5c58: +8 LAN, +9 multiplayer on, +0x28 error, +0x3e8 / +0x3e9, mode 0x17d603c; split screen is on when 0x17d7b06 is set
+ * or 0x17f2fc0 is 3; busy byte 0x1b68a48; party session 0x17dc298 (its leader: no room, or the own id is the host's);
+ * content flags 0x17c3a40[pack].
+ * What needs the online services goes through the table ona_*; without them its stand-ins answer "no service": party messages
+ * (0x110), notices of the server (net +0x410: texts of table 0xffac56f2, PAGE_MULTIPLAYER_BAN), and whether chat is allowed
+ * (+0x3e9).
+ * Not there: a second user signing in, the Facebook reward, the missions notice, the challenge statistics, and the automatic
+ * start for developers.
+ * Switch U3MP_PAGEMP=0 (ea[1] bit 3): off (the quit count a010 still runs). Diagnostics ea[40..45]. */
 typedef struct { uint32_t init;
  int (*party_send)(uintptr_t base,uint32_t msg,const void *data,uint32_t len);
  int32_t (*server_notice)(uintptr_t base,int32_t *arg);       /* -1: none */
@@ -3522,29 +3299,20 @@ EXT static void pm_notice(uintptr_t base,ProfileState *s,uint32_t pack,uint32_t 
  u3x_content_notice(base,s,pack,dc,bit,txt,items);}   /* v7.176 C++ */
 EXT static void pagemp119(uintptr_t base,ProfileState *s,int32_t *ev){
  u3x_multiplayer_page(base,s,ev);}   /* v7.176 C++ */
-/* ===== agent A a013: leaderboards, PS3 1.19 module 0x32848c..0x32a7ac (1.10 0x31f1xx..0x3213xx) =====
- * PS3 1.19 talks to Naughty Dog's "leaderboard-server" in text lines on worker threads ("Page": f_328a28 -> f_329058,
- * "Score": f_328614 -> f_32a5e8). PS4 kept the manager object (PS3 0x123f690 = PS4 0x17d6230, PS3 layout with 8-byte
- * pointers), the list widget (type 30, LIST_LEADERBOARD 0xaba45001: 0x63a2e0 / 0x63a310 / 0x63a440 / 0x63a610 / 0x63b2a0 /
- * 0x63b320) and the board callbacks (0x74c110 / 0x74c140 / 0x74c170 / 0x74c180 registered by 0x74c190 = f_32856c), but removed
- * the init f_328870, the query, the submit and the network code: the widget update 0x63a310 is f_2551c0 without its query
- * call, so the list stayed empty. Ported here; the network exchange goes through ONLINE-IFACE-A v2 (lb_get / lb_range /
- * lb_update / lb_poll, non-blocking tickets polled from the per-frame tick instead of the PS3 worker threads; the offline
- * stub is PS3's "cannot connect").
- * Manager fields, PS3 -> PS4 (mgr = 0x17d6230): own NpId +0 (0x24), friends-row count +0x24, rows +0x28 -> +0x28,
- * blobs +0x2c -> +0x30, names +0x30 -> +0x38, temp rows +0x34 -> +0x40, temp blobs +0x38 -> +0x48, flag +0x3c -> +0x50,
- * thread +0x48 -> +0x58, board +0x50 -> +0x60, requested page +0x54 -> +0x64, +0x58 -> +0x68, row count +0x60 -> +0x70,
- * page +0x64 -> +0x74, reset +0x68 -> +0x78, board index +0x6c -> +0x7c, friends +0x70 -> +0x80, refresh +0x71 -> +0x81
- * (all as PS4's own widget/callback/static-init code 0x74c440 uses them). The submit slots (PS3 5 x 0x58 at +0x78) are
- * helper statics: PS4 shrank that area to 0x160 bytes.
- * Boards: the 1.19 table 0xdb5d80 without its two tournament boards (a015, user decision: no tournaments), i.e. 4 x
- * {board, column set, title} = 0x514 Competitive Kills, 0x515 Money, 0x516 Competitive Wins, 0x517 Co-op in ea[200..211];
- * column sets and titles are the same as PS4's own table 0x13a5f30, so PS4's 4-board cycle (0x74c110 / 0x74c140) and its
- * title getter 0x63a440 stay native. Boards above 0x513 are offset by 4 x the week number, DC 0x8466d21a (f_328614 /
- * f_328a28); that entry is not in the PS4 net.bin yet (asset queue), so week 0 is used until it is.
- * Storage: PS3 allocates rows 0x580, blobs 0x2c0, names 0xe34, temp rows 0x3280, temp blobs 0x1940 from heap 0x1b
- * (f_328870); here they are helper statics sized for the 102 names f_329058 can send (PS3's buffers hold 101).
- * Switch U3MP_LB119=0 (ea[1] bit4): no init / query / submit / post-match port (PS4 as before). Diagnostics ea[48..56]. */
+/* ===== a013: the leaderboards =====
+ * The leaderboard list of PS4 stays empty: its page, its list and its four boards are there, but nothing asks a server for
+ * rows or sends the player's own results. This part does both through the online services' table (lb_get, lb_range, lb_update,
+ * lb_poll): a question is sent, and the per-frame tick picks up the answer. Without the services the page says that it cannot
+ * connect.
+ * PS4's manager is at 0x17d6230: +0 own name (0x24), +0x24 friends rows, +0x28 rows, +0x30 extra data, +0x38 names, +0x40 and
+ * +0x48 the rows and data being filled, +0x50 flag, +0x58 busy, +0x60 board, +0x64 page asked for, +0x68, +0x70 row count,
+ * +0x74 page, +0x78 reset, +0x7c board number, +0x80 friends only, +0x81 refresh. The results waiting to be sent are the
+ * helper's own, because PS4 made that area smaller; so are the buffers (102 names).
+ * Boards, in ea[200..211] as {board, columns, title}: 0x514 Competitive Kills, 0x515 Money, 0x516 Competitive Wins, 0x517
+ * Co-op. PS4's own page turns through them and names them. a015 (the owner's decision): no tournament boards.
+ * Boards above 0x513 change every week, by 4 times the week number of entry 0x8466d21a; while the net.bin has no such entry
+ * the week is 0.
+ * Switch U3MP_LB119=0 (ea[1] bit 4): no leaderboards, and PS4's own code after a match. Diagnostics ea[48..56]. */
 typedef struct { char name[0x5c]; uint32_t rank; uint8_t pad0[0x10]; int64_t score; uint8_t pad1[8]; } LbRowA;   /* 0x80 */
 #define LB_TAB 200
 #define LBM(b) ((uint8_t*)((b)+0x17d6230u))
@@ -3557,35 +3325,20 @@ EXT static int lb_submit(uintptr_t base,ProfileState *s,uint32_t board,int64_t s
 EXT static void lb_tick119(uintptr_t base,ProfileState *s){u3x_lb_tick(base,s);}
 static void pm119(uintptr_t base,ProfileState *s,uint8_t *param);
 EXT static int lb_kind(uintptr_t base,ProfileState *s,uint64_t *ev,int kind){return u3x_lb_kind(base,s,ev,kind);}
-/* ===== agent A a013: post-match handler, PS3 1.19 f_29a068 (0x29a068..0x29c23c; 1.10 f_294798 = PS4 0x678b00) =====
- * PS4 0x678b00 is the 1.10 function (inlined). 1.19 restructured it: it clears the in-match flag first (rec+0x558, publish),
- * dropped the "left early" counter / dialog 0x1ebdeaa2 (net +0x404 on PS4), runs the per-user stats also on the party-abort
- * path, added the weekly fields (rec+0x1f24 / +0x1f28 / +0x1f2c / +0x1f30 / +0x1f34), the map-0x5242014b exclusions, the
- * challenge stats (f_362dec / f_365c5c / f_365da8), the tournament per-user block, the leaderboard submits, and made
- * competitive results skip the publish. The whole function is replaced (kind 67) and follows the 1.19 code path for path;
- * each 1.19 call is the PS4 function or the PS4 inline of its 1.10 counterpart:
- *  NGM 0x1235da0 = 0x17cb060: tracker f_3025a0 = +0x370+8u, host f_301a94 = +0x380, player f_301a58 = +0x390+0x9c0i (MP
- *  active), +0xa9 -> +0xe1, team +0x124 -> +0x21c, mode +0x5420 -> +0x680c, +0x541c -> +0x6808, +0x555c (f_301bb8) ->
- *  +0x6a48, netgame index +0x5278 -> +0x661c (DC 0x3b9a067d, 0xe4 -> 0xd0 entries, type +0xc, +0xb4 -> +0xb8);
- *  f_310c68 coop (types 4 8 9 11 13 16 17 18), f_30e004 type, f_315240 = 0x7270f0 minus its 1.10 abort-flag test (pm_ranked),
- *  f_313e7c = 0x7210a0, f_31089c = 0x729b10, f_30d8f4 = type 14, f_301d90 / f_301d98 = NGM+0x34e / +0x34d,
- *  f_304f68 = leader test of party 0x17d6420, f_304214 map = DAT 0x17bb670 ? 0xb70ed28 : rec0+0x52c, f_304080 = 0x73f7d0;
- *  stats f_3885c8 / f_388684 = PS4 inline lookup in 0x17dd778 (+8 count, keys +0x50ec (0xa4), blocks +0x60d4 (0x130));
- *  teams 0x125cff0+0x5994 = 0x17e338c (0x130 each); f_2a488c = 0x688160(0x17c3b40); f_331f0c = 0x74e6d0(0x17d79f0+0xc u);
- *  weapon stats f_324f9c / f_325154 / f_325094 on 0x123c950 = PS4 0x17d3630 (inline, 0x748ef0); party <PS3 match session> =
- *  0x17d6420 (+0x1749 -> +0x1339), session <PS3 party session> = 0x17dc298; f_35fce4 = session+0x1334 = 1; f_37eff8 / f_37f4a4 /
- *  f_37f59c / f_37f3a8 = party backend vt+0x38 / +0x58 / +0x68 / +0x40; f_32c884 = 0x74d1f0; net 0x123ef88 = 0x17d5c58
- *  (+0x70 -> +0x78, f_325584 / f_3255a0 = +0x40); page stack f_264814 / f_264820 = menu+0xef8 / +0xefc (PS4 inline);
- *  f_34e6ec = 0x751aa0; state 0x122c23c / clock 0x122c240 = 0x1b68810 / 0x1b68814; abort flag 0x11cfc44 = 0x16e7170;
- *  0x11cfc50 = 0x16e7171; recorded 0x122c8a0 = 0x1b68a18 (+4u); f_365500 = 0x781ea0; publish f_3668a8 = mp_publish.
- * Not on PS4 and therefore kept as PS4 has it: f_79a93c(0x12f2ee0, 1) (absent from 0x678b00) and the byte 0x122c23a (only
- * ever written with 0 in 1.19; PS4 dropped it). The 1.19 party message 0x117 (f_35feb0) goes through party_send.
- * DC-dependent parts (asset queue): the challenge stats need DC 0xb630d01c (1.19 medals.bin) and f_362424 / f_362904 /
- * f_9e0b0; without the table PS3 traps, here they return (ea[57] counts the calls).
- * a015 (user decision: no tournaments): the tournament per-user block (1.19 0x29b598..0x29b938: tickets rec+0x1e9c / 0x1f08,
- * points f_363bc4 / f_9d3114, rec+0x1ea4 / 0x1ebc / 0x1ec0 / 0x1f10) and the two tournament submits (0x29bcb4..0x29be48,
- * f_362330 / f_36611c) are removed: every user takes PS3's "not in a tournament" route straight to the blob / submits; the
- * blob keeps the fields PS3 writes on that route. Diagnostics ea[59..61]. */
+/* ===== a013: what a match leaves in the players' records =====
+ * Replaces PS4's own step after a match (0x678b00, kind 67), which follows older rules. For each local player: the in-match
+ * flag goes, results, streaks, statistics and the weekly counts go into the record (weekly: rec+0x1f24, +0x1f28, +0x1f2c,
+ * +0x1f30, +0x1f34), money and level are worked out, the profile is saved and the leaderboards get the results. A match that
+ * a party gave up counts too. The map 0x5242014b is left out of some counts.
+ * Where PS4 keeps what this reads: game manager 0x17cb060: +0x370 + 8 * user the local players, +0x380 the host, +0x390 +
+ * 0x9c0 * i player i, +0x34d / +0x34e, +0x6808 / +0x680c mode, +0x6a48, +0x661c net game (record in 0x3b9a067d, 0xd0 apart,
+ * type +0xc, +0xb8); a player's +0xe1 and +0x21c team. Statistics 0x17dd778 (count +8, keys +0x50ec, 0xa4 apart, blocks
+ * +0x60d4, 0x130 apart), teams 0x17e338c (0x130 apart), weapon statistics 0x17d3630, sessions 0x17d6420 (match) and
+ * 0x17dc298 (party, +0x1334 = leave), net state 0x1b68810 and its clock 0x1b68814, abort flag 0x16e7170, recorded flag
+ * 0x1b68a18 + 4 * user.
+ * Co-op is net game type 4, 8, 9, 11, 13, 16, 17 or 18.
+ * Not there: the challenge statistics (their table 0xb630d01c is not in the PS4 data; ea[57] counts the asks) and, a015, the
+ * tournaments (the owner's decision): every player counts as "not in a tournament". Diagnostics ea[59..61]. */
 #define PMR(u) lg_rec(base,s,lg_profile(base,(u)))
 /* v7.210 C++: the post-match handler and its helpers are u3x_pm_* in u3x_fixes.cpp */
 EXT static void pm_add(uintptr_t base,ProfileState *s,uint32_t u,uint32_t off,int32_t v){uint8_t *r=PMR(u);*(int32_t*)(r+off)+=v;}
@@ -3595,32 +3348,20 @@ EXT static int pm_coop(uintptr_t base,ProfileState *s){return u3x_pm_coop(base,s
 EXT static int pm_ranked(uintptr_t base,ProfileState *s){return u3x_pm_ranked(base,s);}   /* f_315240 */
 #define n13_mm X.ea[94]   /* the flag lives in ExtState (no BSS symbol moves) */
 EXT static void pm119(uintptr_t base,ProfileState *s,uint8_t *param){u3x_pm119(base,s,param);u3x_mm_after_match(base);}   /* v7.254 open O7: matchmaking stays in the room */
-/* ===== agent A a018: friends (PS3 1.19 NetFriends module 0x2ff08c..0x3017c0, friends datasources, quick actions) =====
- * PS4 kept the NetFriends object (PS3 0x1235900 = PS4 0x17caeb0, static init 0x71f8e8) and the UI that reads it (row click
- * 0x671f60 = f_29331c, players-met click 0x671580 = f_287e00, PLAYERSMET source 0x75e2e0 = f_351954), but dropped the module
- * that fills it (NP Basic friend list, presence, players history), the LIST_PSN_FRIENDS source (0xae, RET 0x76c4d0 =
- * f_350724), the PAGE_FRIENDACTIONS header (0x13, RET 0x75e150 = f_3491e4) and the own-presence publisher f_300538.
- * Ported here 1:1; every sceNp call goes through OnlineIfaceA v3 (ONLINE-IFACE-A.md section 4; offline stubs = not signed in).
- *
- * Object, PS3 -> PS4 (pointer growth; PS4 readers: count +0, entries +8, players met +0x10/+0x18, lock +0xc8; the static
- * init 0x71f8e8 clears exactly the qwords +0xc8 +0xd0 +0xe0 +0xf0 and the dword +0xc0 that this layout names):
- *  count +0, max +4, entries +8 (u32 -> u64); players met count +0xc -> +0x10, max +0x10 -> +0x14, entries +0x14 -> +0x18
- *  (0x28 each: NpId 0x24 + 4); "history changed" byte +0x18 -> +0x20; NpId +0x19 -> +0x21 (0x24); two 0x1b4 blocks +0x40/+0x44
- *  -> +0x48/+0x50; +0x48/+0x4c -> +0x58/+0x5c; last published presence data +0x50 -> +0x60 (0x60); next publish clock +0xb0
- *  -> +0xc0; list thread +0xb8 -> +0xc8 (the lock every reader tests); history thread +0xc0 -> +0xd0; add-history thread
- *  +0xd0 -> +0xe0; new-players max +0xd8 -> +0xe8, count +0xdc -> +0xec, names +0xe0 -> +0xf0 (0x10 x 0x24); Facebook
- *  thread +0xe8 -> +0xf8, id +0xf0 -> +0x100, NpId +0xf8 -> +0x108, name +0x11c -> +0x12c (the object ends at NGM 0x17cb060).
- * Entry 0x2f0 -> 0x240 (PS4 0x672075..0x6720a0 read size +0x1a8 (u64), data +0x128, state +0x1b0, NpId +1): flag +0; NpId
- *  +1 (PS4 keeps only the NpId of SceNpUserInfo: no online name, no avatar URL); presence details +0xdc -> +0x28: title
- *  +0, status +0x80, data +0x100, size +0x180 (u32 -> u64), state +0x184; Facebook id +0x268 -> +0x1b8, name +0x270 -> +0x1c0.
- * Presence state: PS4's in-context value is 1 (0x67208d tests state == 1 where 1.19 tests 2): FR_IN = 1 (PS3 2), FR_OUT = 2
- *  (PS3 1, out of context = another title; the community server never reports it), FR_OFF = 0. The sort keeps PS3's order
- *  (in > out > offline) through fr_rank.
- * Threads: PS3 runs the list / history / add-history fetches on PPU threads over the local NP Basic cache; here each runs to
- *  completion in the helper tick that starts it, its thread field set meanwhile, so readers see the same lock transitions.
- * Facebook (f_300300, f_300e74's FB part, the header avatar from graph.facebook.com, f_375bb0 "presence %s" on the social
- *  connection 0x136e6d0+0x130): not supported (user decision); f_93a5e0 (FB signed in) counts as 0, the FB fields stay 0.
- * Switch U3MP_FRIENDS119=0 (ea[1] bit5). Diagnostics ea[64..95] (see NOTES-a018). */
+/* ===== a018: friends =====
+ * The friends page of PS4 is there, but nothing fills it. This part keeps the friends list, what each friend is playing, the
+ * players met in matches, the header of the friend's page, and tells the friends what this player is doing. Everything comes
+ * from the online services' table; without them the player counts as not signed in.
+ * The list is PS4's own object 0x17caeb0, which PS4's pages read: +0 count, +4 room for, +8 entries, +0x10 players met
+ * (count), +0x14 room for, +0x18 their entries (0x28 bytes, the name first), +0x20 "players met changed", +0x21 own name
+ * (0x24), +0x48 / +0x50 two blocks of 0x1b4, +0x60 what was told last (0x60), +0xc0 when to tell again, +0xc8 busy (every
+ * reader tests it), +0xd0 / +0xe0 the same for the players met, +0xe8 / +0xec / +0xf0 new players (room, count, 16 names).
+ * A friend's entry has 0x240 bytes: +0 flag, +1 name, +0x28 details: title +0, status +0x80, data +0x100, its length +0x180
+ * (u64), state (entry +0x1b0). PS4's pages take state 1 as "in this game", so FR_IN = 1, FR_OUT = 2 (another game; the
+ * servers do not report it) and FR_OFF = 0; the list shows them in this order (fr_rank).
+ * A list is fetched within one helper tick; the busy word is set meanwhile, as the readers expect.
+ * Not there: online names and pictures, and Facebook (the owner's decision); its fields stay 0.
+ * Switch U3MP_FRIENDS119=0 (ea[1] bit 5). Diagnostics ea[64..95]. */
 #define NFB(b) ((uint8_t*)((b)+0x17caeb0u))
 #define FE_SZ 0x240u
 #define FR_OFF 0
@@ -3681,9 +3422,9 @@ EXT static void fr_list_thread(uintptr_t base){
 EXT static void fr_presence_clear(uintptr_t base,ProfileState *s){
  u3x_presence_clear(base,s);}   /* v7.157 C++ */
 /* time left in the match in clock units */
-/* f_300538 (called every frame by the menu updates f_277ed4 / f_28d694 and the page handler f_28e090 event 6; PS4 removed
- * those calls with the module, so the helper tick calls it): online only (net+4 -> +8 == 0), every 1500 clock units, the
- * 0x60-byte presence data; published (SetPresenceDetails(details, 3)) only when it changed; on failure retry after 3000. */
+/* Tells the online service what this player is doing (0x60 bytes): online only (net +8 == 0), looked at every 1500 of the
+ * clock, sent (SetPresenceDetails(details, 3)) only when something changed; after a failure again after 3000. PS4 removed the
+ * calls, so the helper's tick makes them. */
 JPX static void fr_presence_tick(uintptr_t base,ProfileState *s){
  u3x_presence_tick(base,s);}   /* v7.157 C++ (the match end time stays in C: x87 float) */
 /* f_3011a8(nf, names, n, flag): flag 0 = players-met list (skip friends and NpIds already listed); flag 1 = new players
@@ -3693,14 +3434,12 @@ EXT static void fr_pm_hist_thread(uintptr_t base,ProfileState *s){   /* f_300c5c
  u3x_history_thread(base,s);}   /* v7.163 C++ */
 EXT static void fr_pm_add(uintptr_t base,ProfileState *s,const uint8_t *names,uint32_t n,int flag){
  u3x_players_met_add(base,s,names,n,flag);}   /* v7.163 C++ */
-/* f_28e950 (match start, 1.19 0x28eb84..0x28ec44): the remote players' NpIds (players 0..9 = f_301a58, skipping the local
- * ones f_367cd8 = trackers NGM+0x370+8u; NpId np+0x430 -> PS4 np+0x5b8, the member key), online only -> f_2864dc =
- * f_2fff84 (wait for the list thread) + f_3011a8(nf, names, n, 1). Called from the helper's match setup hook (kind 10). */
+/* At the start of an online match the names of the other players (0 to 9, net player +0x5b8; not the local ones) go into the
+ * "players met" list. Called from the helper's match setup (kind 10). */
 EXT static void fr_match_players(uintptr_t base,ProfileState *s){
  u3x_recent_match(base,s);   /* v7.254 recent: the remote players to u3-recent-players.txt (launcher "Recently played") */
  u3x_match_players(base,s);}   /* v7.163 C++ */
-/* f_295480's friend events (1.19 0x295578..0x295598): offline (0) / presence (1): f_2fff84 (wait for the list thread),
- * f_2ff548(nf, npid, 0) */
+/* friends who go offline (0) or change what they do (1) */
 EXT static void fr_events(uintptr_t base){
  u3x_friend_events(base);}   /* v7.163 C++ */
 EXT static void fr_fb_tab(ProfileState *s);
@@ -3808,27 +3547,19 @@ EXT static int fr_sources(uintptr_t base,int32_t *event,ProfileState *s){
 /* f_329058 0x3290e4..0x329264: the NetFriends entries' NpIds (+1) while the list thread is idle, at most 101 */
 __attribute__((visibility("hidden"))) uint32_t u3x_lb_friend_ids(uintptr_t base,char *out,uint32_t max);
 EXT static uint32_t fr_lb_names(uintptr_t base,char *out,uint32_t max){return u3x_lb_friend_ids(base,out,max);}   /* r2 G29 */
-/* ===== agent A a020: party invites and joins (PS3 1.19), the NP message queue, the invites manager =====
- * PS3 1.19 pieces (PS4 counterparts / replacements):
- *  - message queue (net-np-message.cpp, kept on PS4: count 0x1b6d3c0, 64 entries of 0x40 at 0x1b6d3d0 = PS3 0x34 entries:
- *    NpId +0, sender +0x24, type +0x28, data +0x2c -> +0x30 (u64), length +0x30 -> +0x38): f_35a308 (receive with NpId; PS4
- *    has only NpPostMessage 0x7767c0 = f_35a544), f_35a044 (find by type, inlined on PS4), f_35a734 = 0x776530 (get + remove,
- *    NpId), f_35a16c (sceNpBasicSendMessage of {u32 type, data}) -> OnlineIfaceA v4 msg_send; GetEvent type 2 -> msg_event.
- *  - invites (Naughty Dog's "invite-server", not NP): manager PS3 net+0x420 = PS4 net+0x430 (0x17d6088: count +0, unseen +4,
- *    rows +8, busy +0x1e8 -> +0x198; PS4 rows are 0x28 (key +0, party id +8, NpId +0x10 (0x14)) where 1.19's are 0x30 with
- *    the send time at +0x28, so the times and the raw 0x30 blobs live in fi_time / fi_blob). f_325c1c "invite-list %s"
- *    (refresh), f_32632c "invite-delete %s %s", f_326204 (seen), f_294888 "invite-send %s %s" + message 0x11d -> v4 inv_*.
- *  - UI: LIST_INVITES 0xb2 (PS4 RET 0x76c660) = f_34fec0; invite click 0x6ca335e2 = f_288c58 (PS4 0x6716d0 is the 1.10 copy
- *    without the selection); accept 0xd79bd5ed = f_297e44 (PS4 0x6716b0); delete 0x39764828 = f_281bb0 (PS4 0x6716c0);
- *    Join Party 0x0ace8463 = f_288414 (PS4 RET 0x671960) with the "Joining Party..." handler f_28c71c; Invite to Party
- *    0x45a9c65b = f_288514 (= PS4 0x671840) whose "Creating Party..." handler f_294a34 sends the invite (f_294888; PS4's
- *    0x671810 only closes the popup).
- *  - NetUpdate f_292b98 0x292f68..0x292fe0: message 0x11d (invite poke) -> invites refresh.
- * Party session PS3 <PS3 party session> = PS4 0x17dc298 (agent B's map, b010): room id +0x10 -> +0x18, join done/result/joined +0xac /
- *  +0xb0 / +0xb4 -> +0xb8 / +0xbc / +0xc0, in party +0xb8 -> +0xc8, members +0x670 + i*0x180 -> +0x680 + i*0x120 (name +0,
- *  active +0xe0 -> +0x25, index +0xe4 -> +0x28, id +0xe8 -> +0x2c, connection +0xf0 -> +0x34), self / host id +0x16f4 / +0x16f8 ->
- *  +0x12e4 / +0x12e8, party extras +0x1744.. -> -0x410 (+0x1748 -> +0x1338, +0x1750 -> +0x1340, +0x1784 -> +0x1374).
- * Switch: U3MP_FRIENDS119=0 (ea[1] bit5) also turns these off. Diagnostics ea[97..127] (NOTES-a020). */
+/* ===== a020: party invitations and joining a party =====
+ * Fills in what PS4's pages no longer do: receive and send the short messages between players, show, accept and delete
+ * invitations (LIST_INVITES 0xb2 and the actions 0x6ca335e2 pick, 0xd79bd5ed accept, 0x39764828 delete), "Join Party"
+ * (0x0ace8463) with its "Joining Party..." popup, and "Invite to Party" (0x45a9c65b), which first makes a party
+ * ("Creating Party...") and then sends the invitation. A message of type 0x11d tells a player to look for new invitations.
+ * Messages go through msg_send and msg_event, invitations through inv_*.
+ * PS4's message queue: count 0x1b6d3c0, 64 entries of 0x40 bytes at 0x1b6d3d0: name +0, sender +0x24, type +0x28, data
+ * +0x30, length +0x38. PS4's list of invitations at 0x17d6088: count +0, not seen +4, rows from +8 (0x28 bytes: key +0, party
+ * +8, name +0x10), busy +0x198. Its rows have no room for the time an invitation was sent; fi_time and fi_blob hold that.
+ * The party session is 0x17dc298: room +0x18, join done / result / joined +0xb8 / +0xbc / +0xc0, in a party +0xc8, members of
+ * 0x120 bytes from +0x680 (name +0, valid +0x25, number +0x28, id +0x2c, connection +0x34), own and host's id +0x12e4 /
+ * +0x12e8, +0x1338, +0x1340, +0x1374.
+ * U3MP_FRIENDS119=0 (ea[1] bit 5) turns these off too. Diagnostics ea[97..127]. */
 #define PS_(b) ((uint8_t*)((b)+0x17dc298u))
 #define MQN(b) (*(uint32_t*)((b)+0x1b6d3c0u))
 #define MQE(b,i) ((uint8_t*)((b)+0x1b6d3d0u)+(size_t)(i)*0x40)
@@ -3879,13 +3610,12 @@ static const char js_j[]="join: asked ",js_jy[]=" (0x10b), party id known",js_jn
  js_h[]="join: host link state ",
  js_l[]="join: in the party lobby",
  js_fr[]="join: failed (refused)",js_fp[]="join: failed (room join / host link)";
-/* v7.104 jip: the host answers every join request (0x10b {u64 party, u8 flag}) with 0x10c {party id or 0, flag}.
- * PS3 1.19 f_360d70: state 0 refuses in mode 1 or with the party attribute +0x16fc (0x360ea4), else makes a party for the
- * request and answers once it is up (0x3611d4); state 6 answers at once with the party id (0x361414..0x3614a4); in states
- * 1/2/5/7/8 the request waits in the queue (f_35a044 without remove). PS3 checks the lock only on the joiner (presence +7,
- * f_288414); the host refuses a locked party here too, so a stale presence still gets PS3's "Unable to join party" at once.
- * A request is never held through a match: in a party (room id set) it is accepted in any state but 1/2/5/7, held ones are
- * refused after 5 s. */
+/* v7.104: the host answers every request to join (0x10b {u64 party, u8 flag}) with 0x10c {party id or 0, flag}.
+ * In a party (a room is there) the answer comes at once with its id, in any state but 1, 2, 5 and 7; in those the request
+ * waits, for 5 s at most, and is then refused. Without a party one is made for the request, and the answer comes when it is
+ * up; in matchmaking it is refused. PS3 looks at "party locked" only on the side of the player who joins; the host looks here
+ * too, so an outdated state of the friend still gives "Unable to join party" at once. A request is never held for the length
+ * of a match. */
 JPX static int fj_locked(uintptr_t base){return u3x_join_locked(base);}   /* r2 S05 C++ (private) */
 JPX static void fj_answer(uintptr_t base,const uint8_t *id,uint64_t party,uint8_t flag){u3x_join_answer(base,id,party,flag);}   /* r2 S05 C++ (private) */
 JPX static uint64_t fj_party_reply(uintptr_t base){return u3x_join_party_reply(base);}   /* r2 S05 C++ (private) */
@@ -3982,19 +3712,18 @@ EXT static void fj_send_join(uintptr_t base,const uint8_t *npid,uint64_t party,u
 /* Join Party 0x0ace8463: PS3 1.19 f_288414 */
 EXT static void fj_join(uintptr_t base,ProfileState *s,uintptr_t cb){
  u3x_join_party(base,s,cb);}   /* v7.141 C++ */
-/* the "Joining Party..." handler, PS3 1.19 f_28c71c: on enter a 20 s timeout; then wait for the reply 0x10c {party id, flag}:
- * as leader tell the members (0x116 {id}), join (f_35fcc8 + flag -> +0x1784, f_360d70); once joined (f_37f2a0 == 3) and the
- * host's connection is up (f_39f0c4 == 2) show PAGE_MULTIPLAYER then PAGE_LOBBY; otherwise "Unable to join party"; on the
- * timeout go back (f_26eecc) */
+/* "Joining Party...": waits up to 20 s for the answer 0x10c {party id, flag}. A party leader tells his members (0x116 {id}),
+ * then the party is joined. Once the room is joined and the connection to its host is up, the lobby opens (PAGE_MULTIPLAYER,
+ * then PAGE_LOBBY); if not: "Unable to join party". After the 20 s it goes back. */
 static int32_t gt_conn_state(uintptr_t base,int32_t id);   /* agent B: f_39f0c4 */
 static uint8_t *gt_entry_by_id(uintptr_t base,int32_t id);   /* agent B: f_39ebb8 */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
-/* v7.109 join. PS3 1.19 f_28c71c after the 0x10c: f_35fcc8 + f_360d70 (leave the own party, Join the room), then wait until
- * the room is joined (f_37f2a0 == 3), its leader is found (f_37f0a4) and the connection to it is ACTIVE (f_39f0c4 == 2):
- * PAGE_MULTIPLAYER + PAGE_LOBBY; "Unable to join party" when the join fails / no leader / the connection failed; back after
- * 20 s. Here the connection state is the peer link (gt_conn_state: 2 while the link is active, else -1 = keep waiting), which
- * only comes up when BOTH sides start it, i.e. when the host also got us as a member (306). So the room is checked by name:
- * the friend who answered must be in it; if not, the id did not lead to its party (one retry with a fresh party). */
+/* v7.109, after the 0x10c: leave the own party, join the room, then wait until the room is joined, its leader is found and the
+ * connection to him is up; then the lobby opens. "Unable to join party" when joining or the connection fails or there is no
+ * leader; back after 20 s. The connection is the peer link (gt_conn_state: 2 while it is up, else -1 = keep waiting), which
+ * only comes up when both sides start it, so when the host also got this player as a member (306). So the room is checked by
+ * name: the friend who answered must be in it; if not, the id did not lead to his party, and there is one more try with a new
+ * one. */
 JPX static uint8_t *fj_member(uint8_t *ps,const uint8_t *name){
  return u3x_fj_member(ps,name);}   /* v7.212 C++ */
 JPX static void fj_fail(uintptr_t base,ProfileState *s,const char *why){
@@ -4018,8 +3747,8 @@ EXT static void fj_create_cb(uintptr_t base,int32_t *ev){
 /* invite click 0x6ca335e2, PS3 1.19 f_288c58 */
 EXT static void fi_click(uintptr_t base,ProfileState *s,int32_t *ev){
  u3x_invite_click(base,s,ev);}   /* v7.141 C++ */
-/* accept 0xd79bd5ed, PS3 1.19 f_297e44: in mode != 0 show PAGE_LOBBY; if the row is ours (key), find the inviter among the
- * friends (f_300b7c by name hash; Facebook f_939b40: none), send 0x10b {party id} and the join popup; then delete the row */
+/* accepts an invite (0xd79bd5ed): while the menu mode is not 0 the lobby is shown; else the friend who sent it gets the
+ * request to join (0x10b {party id}), the join popup opens, and the invite is deleted */
 EXT static void fi_accept(uintptr_t base,ProfileState *s,uintptr_t cb){
  u3x_invite_accept(base,s,cb);}   /* v7.141 C++ */
 /* LIST_INVITES (0xb2, PS4 RET 0x76c660): PS3 1.19 f_34fec0 */
@@ -4085,35 +3814,24 @@ EXT static int dead_button_source(int32_t *event){   /* v7.104 jip: region B */
  if((tg>>8)!=0x4c414du||(tg&255)<1||(tg&255)>5)return 0;
  if(event[0]==8){event[1]=0;X.ea[39]++;}else if(event[0]==1)*(const char**)((uint8_t*)event+0x40)="";
  return 1;}
-/* ===== agent A a009: Legacy 4 and 5 (PS3 1.19) =====
- * 1.19 raised the Legacy cap from 3 to 5 and made the XP curve depend on the profile's legacy (record +0x1618 = PS4
- * profile +0x1860): XP thresholds are multiplied by 2.5 at Legacy 4 and by 5.0 at Legacy 5 (constants 1.19 0x11369a8-0x8000
- * / -0x7ff8). PS3 1.10 / PS4 have no such scaling. Pairs (PS3 1.10 -> 1.19 -> PS4):
- *  threshold        f_5b8d0(mgr,lvl)        -> f_5c11c(mgr,lvl,legacy)  -> inlined everywhere on PS4      lg_thresh
- *  level from XP    f_5b950(mgr,xp)         -> f_5c210(mgr,xp,legacy)   -> 0x6625a0 (call sites patched) lg_from_xp
- *  current level    f_5ba34(mgr,user)       -> f_5c37c(mgr,user)        -> 0x662760 (+ inlined copies)   lg_cur_level
- *  tier             f_5baf8                 -> f_5c4a0 (uses f_5c37c)   -> 0x662950                      kind 62
- *  XP gate          f_5c0e4                 -> f_5ca8c (level f_5c37c,  -> 0x662ba0                      kind 63
- *                                              threshold unscaled)
- *  rank value       f_357b30                -> f_365500                 -> 0x781ea0                      kind 64
- *  can-legacy       f_357974 (<= 2)         -> f_365674 (<= 4)          -> 0x781da0 (cmp at 0x781e7e)    byte patch
- *  legacy reset     f_3585fc (<= 2)         -> f_366b60 (< 5)           -> 0x781510 (cmp at 0x781512)    byte patch
- *  Legacy button    OnButton 0xa0bacf62 <3  -> f_269c70 0xa0bacf62 <5   -> 0x64e5f7                      byte patch
- *  HUD rank art     f_64dfbc legacy-1<=2    -> 0x660880 legacy-1<=4     -> 0xc230fb (cmp eax,4)          byte patch
- *  menu rank badge  f_259384 legacy-1<=2    -> 0x2635f4 legacy-1<=4     -> helper rank_icon_as_texture   bound 4->6
- *  XP award         f_37b4f4 2x f_5b950     -> f_38904c 2x f_5c210(.., np+272 byte)  -> 0x7abe1e/0x7abe36 (np+0x598)
- *  post-match bar   f_219c08/f_219590/f_229df0 -> f_20abf4/f_20a660/f_2180b4 (legacy = menu user's, cached at
- *                   obj+0xa0 by f_20abf4)   -> 0x618d13 / 0x6188df (calls), 0x617ff7 (2 inlined thresholds)
- *  profile box      f_333d4c                -> f_33b614                 -> 0x761ea0 (enum 0x89)          lg_profile_box
- *  LIST_RECORDS     1.10: legacy row type 3 from the 3-hash table -> 1.19 f_34f074 0x34f3b4: type 2 texture
- *                   "ranks/prestige-back-%i" (legacy 1..5)          -> 0x76e460 (enum 0xc7)          records_source
- * Not here: the 1.19 legacy-account paw (rank value bit 30 from record +0x1f1c, drawn as ranks/ndpaw-icon): +0x1f1c is set only
- * by the online connect state f_28f800 (first connect with XP > 0), which belongs to the online matchmaking port; the six 1.19
- * encoders and three decoders of that bit come with it. Bit 30 stays 0 (as for every PS4 profile today).
- * Unreferenced in both menus, so not touched: the rank datasource f_33c534 (PS4 0x761520, enum 0x6d) and the post-match XP
- * datasource f_340370 (PS4 0x760df0, enum 0x4c); their level calls still go through 0x662760 / the patched helpers.
- * Diagnostics: ea[28] current-level calls, ea[29] level-from-XP calls, ea[30] scaled answers (legacy 4/5), ea[31] last legacy
- * seen, ea[32] profile box answers, ea[33] LIST_RECORDS legacy icons, ea[34] post-match threshold calls, ea[35] rank values. */
+/* ===== a009: Legacy 4 and 5 =====
+ * PS4 knows three Legacies, PS3 1.19 has five, and in the last two the player needs more XP for every level: 2.5 times as much
+ * in Legacy 4, 5 times in Legacy 5. The profile's Legacy is at +0x1860. What the helper changes on PS4:
+ *   XP needed for a level                 lg_thresh (PS4 has it in many places)
+ *   level for an amount of XP             lg_from_xp (the calls of 0x6625a0)
+ *   the player's level                    lg_cur_level (0x662760)
+ *   tier, XP gate, rank value             kinds 62, 63 and 64 (0x662950, 0x662ba0, 0x781ea0)
+ *   may take a Legacy, taking it          byte patches 0x781e7e, 0x781512, 0x64e5f7
+ *   rank pictures in the HUD and menus    byte patch 0xc230fb, rank_icon_as_texture (up to 5)
+ *   XP given in a match                   0x7abe1e, 0x7abe36
+ *   the bar after a match                 0x618d13, 0x6188df, 0x617ff7
+ *   the profile box                       lg_profile_box (0x761ea0)
+ *   the Legacy row of the records page    records_source
+ * The XP gate takes the unscaled number. Bit 30 of the rank value (the developers' paw picture) is always 0.
+ * Two lists that no menu uses stay as they are (0x6d and 0x4c).
+ * Diagnostics: ea[28] asks for the player's level, ea[29] level from XP, ea[30] answers in Legacy 4 or 5, ea[31] last Legacy
+ * seen, ea[32] profile box, ea[33] Legacy pictures of the records page, ea[34] asks of the bar after a match, ea[35] rank
+ * values. */
 static uint8_t *lg_profile(uintptr_t base,uint32_t user){uint8_t *a=*(uint8_t**)(base+0x17dd610);return a?a+(size_t)user*0x7b00u:0;}
 /* r2 G22 (u3x_fixes.cpp r2 groups): the record getter, the XP levels (legacy scaled), the kinds 60..65, the profile box and
  * LIST_RECORDS are C++; these C names forward to them. */
@@ -4129,36 +3847,29 @@ static int32_t lg_scale(int32_t v,int32_t legacy){   /* (int)((float)v * f), f =
 static int32_t lg_thresh(ProfileState *s,int32_t lvl,int32_t legacy){return u3x_lg_thresh(s,lvl,legacy);}   /* r2 G22 */
 EXT static int legacy_kind(uintptr_t base,ProfileState *s,uint64_t *ev,int kind){return u3x_legacy_kind(base,s,ev,kind);}   /* r2 G22 */
 EXT static int lg_profile_box(uintptr_t base,ProfileState *s,int32_t *event){return u3x_lg_profile_box(base,s,event);}   /* r2 G22 */
-/* LIST_RECORDS (PAGE_NET_PROFILE widget 0x2027d9a3, PS4 enum 0xc7 = native 0x76e460, 1.19 f_34f074 enum 0xcc): retagged to
- * 0xcf / 0x4c414ec7. Only op 4 slot 0 of the Legacy row (row action 0xa0bacf62) differs: 1.19 0x34f318..0x34f42c.
- *  new (unlock "new" flags & row mask): legacy != 0 -> type 48 with the legacy, else "!" (type 47)  = PS4 native (0x76e7c3);
- *  else: name "ranks/prestige-back-%i" % legacy, texture = f_940fec(name); if found and legacy-1 <= 4 -> type 2 with it,
- *  else no icon. PS4 (1.10) drew type 3 from the hash table 0x13a6670 for legacy 1..3 only.
- * Rows: PS4 0x76e51c: LAN (0x17d5c60) -> table 0x13a65f0 (3 rows), else 0x13a6620 (5 rows); {.., .., action +8, mask +12}.
- * User = menu user (1.19 0x34f0f4); new flags = unlock mgr 0x17f3068 + 0x118 + 4*user (1.19 mgr+0x110). */
+/* The Legacy row of the records page (PAGE_NET_PROFILE widget 0x2027d9a3, action 0xa0bacf62): PS4 has pictures for the
+ * Legacies 1 to 3 only. This shows "ranks/prestige-back-<n>" for 1 to 5, and nothing when there is no such picture. While
+ * the row is new for the player it shows the game's own sign instead (type 48 with the Legacy, "!" without one).
+ * The list gets kind 0xcf with tag 0x4c414ec7; everything else goes to the game's own list. Rows on PS4: three on LAN
+ * (0x13a65f0), five online (0x13a6620), with the action at +8 and the mask for "new" at +12; the flags of what is new are at
+ * 0x17f3068 + 0x118 + 4 * user. */
 static void retag_records(uint8_t *page){
  if(X.ea[1]&1u)return;
  if(*(uint32_t*)(page+8)!=0xe0c0028bu)return;
  u3x_retag_widget(page,0x2027d9a3u,0xc7,0x4c414ec7u,64);}   /* v7.124 C++ */
 EXT static int records_source(uintptr_t base,int32_t *event,ProfileState *s){return u3x_records_source(base,event,s);}   /* r2 G22 */
-/* ===== agent B: Cinema (film manager, film list, LIST_CINEMA, select/delete, progress page, record header) =====
- * Map: PS3 BCES01670 1.19 (ps3_119.s). 1.10 names in brackets are the old NOTES names (ps3.s).
- * Objects: film stream (writer) PS3 1.19 0x122d848 [1.10 0x121bc78] = PS4 0x17c3ba8 (vtable 0x167f710);
- *          reader PS3 1.19 0x122f980 area [1.10 0x121ddb0] = PS4 0x17c5cf8 (vtable 0x16d2e60).
- * Field map (PS3 -> PS4; PS4 has 8-byte vtable/pointers): +4..+0x14 file state -> +8..+0x18, +0x9c version -> +0xa0,
- * +0xb1 film directory -> +0xb9, +0x138 header (0x1c78) -> +0x140, +0x1db8..+0x1dbf PAGE_CINEMA button flags -> +0x1dc0..
- * +0x1dc7 (read by PS4 datasource 0x755c60 = PS3 f_32ba90 param 0..3), +0x1dc0 "cinema%d/%s/" -> +0x1dc8, +0x1e40 selected
- * film -> +0x1e48, +0x1e44 film count -> +0x1e4c, +0x1e48 film list -> +0x1e50, +0x1e4c count B -> +0x1e58, +0x1e50 list B
- * -> +0x1e60, +0x1e78 -> +0x1e8c, +0x1fb4/+0x1fb5 -> +0x1fc8/+0x1fc9 (all confirmed against PS4 readers: 0x664a30, 0x6699c0,
- * 0x755860, 0x755950, 0x755c60, 0x6a2760, 0x665097, 0x666c17).
- * Film list entry (0x1e90, same on PS3 and PS4: no pointers): +0 date text, +0x100 file name, +0x200 u8, +0x208 s64 mtime,
- * +0x210 u32 size, +0x214 u32 mode, +0x218 film header (0x1c78).
- * Film header layout: PS4's recorder (0x6a2110 = 1.19 f_2b7ee4 [1.10 f_2b0d20]) and player (0x6699c0) use the 1.10 layout
- * (stream version 14, net game index at +8, user +0x40, title +0x60, map/title text +0x160; 1.19 inserted a word at +4 and
- * grew the custom-rules block to 28 bytes, its stream version is 23). Data offsets below are therefore the 1.10/PS4 ones;
- * the logic is 1.19's. Directory/version use PS4's format number 14 (1.19 uses 23 = 0x1c780017 / "cinema23").
- * Kernel/libc calls: only NIDs the retail image already imports (ExtState.kimp: Mkdir, Getdirentries, Unlink, Stat;
- * eb[4..9]: time (libc), localtime (libSceLibcInternal), gmtime (libc)). */
+/* ===== Cinema: the films, their list, watching and deleting them, the progress page and the start of a recording =====
+ * PS4 objects: the film being recorded 0x17c3ba8, the film being played 0x17c5cf8. Fields: +8..+0x18 file state, +0xa0
+ * version, +0xb9 the films' folder, +0x140 the film's header (0x1c78 bytes), +0x1dc0..+0x1dc7 which buttons the cinema page
+ * offers, +0x1dc8 "cinema%d/%s/", +0x1e48 the picked film, +0x1e4c and +0x1e50 count and list of films, +0x1e58 and +0x1e60 a
+ * second count and list, +0x1e8c, +0x1fc8, +0x1fc9.
+ * An entry of the list (0x1e90 bytes): +0 date as text, +0x100 file name, +0x200 u8, +0x208 s64 time, +0x210 u32 size, +0x214
+ * u32 mode, +0x218 the film's header.
+ * The header has PS4's form, format 14 (net game at +8, user +0x40, title +0x60, map and title text +0x160), because PS4's own
+ * recorder and player read and write it. PS3 1.19 films have format 23, with one word more at +4 and a longer block of
+ * rules, so the two do not mix; folder names and versions use 14.
+ * System calls: only what the game imports anyway (ExtState.kimp: Mkdir, Getdirentries, Unlink, Stat; eb[4..9]: time,
+ * localtime, gmtime). */
 #define CIN_W 0x17c3ba8u
 #define CIN_R 0x17c5cf8u
 #define CIN_E 0x1e90u
@@ -4202,16 +3913,14 @@ static char *cin_num(char *o,char *end,int64_t v,int width){   /* %0*d */
 static char *cin_path(char *o,int n,const char *dir,const char *name){   /* "%s/%s" (1.19 0xda1c98) */
  char *e=o+n-1;char *p=cin_cat(o,e,dir);p=cin_cat(p,e,"/");cin_cat(p,e,name);return o;}
 EXT static void cin_netinit(uintptr_t base,ProfileState *s){u3x_cin_netinit(base,s,PLAT_DATA_DIR);}   /* r2 G05 */
-/* 1.19 f_2b90bc "Refresh Cinema files" [1.10 f_2b1cdc]. Opendir, then per regular file: stat, date text, name, mtime/size/mode,
- * read the 0x1c78-byte header; keep it if the read is complete, the header version matches and (unless debug byte
- * 0x1244404+0xb9 = PS4 0x17d7a50+0xb9 is set) its net flag word matches f_3255c4; otherwise unlink it. The 1.19-only check of
- * its DC content version (symbol 0xaa22cca9) has no field in the PS4/1.10 header and is left out. Stops at 20 kept films,
- * bubble-sorts newest first, count -> +0x1e4c. */
+/* "Refresh Cinema files": reads the folder and the header (0x1c78 bytes) of every film. A film whose header cannot be read,
+ * has another version or belongs to other net settings (unless the debug byte 0x17d7a50+0xb9 is set) is deleted. At most 20
+ * films, newest first, their number at +0x1e4c. 1.19 also compares a version of its data, which PS4's header has no place for. */
 static void cin_scan(uintptr_t base,ProfileState *s,uint8_t *st){u3x_cin_scan(base,s,st);}   /* r2 G05 */
 static void cin_flags(uint8_t *st){u3x_cin_flags(st);}   /* r2 G05 */
-/* 1.19 f_2b7654 [1.10 f_2b04a0] (LIST_CINEMA op 10 in local mode, and the Cinema menu entry): select film idx, load its header
- * into the stream (+0x140) and the first 0x100 stream bytes; the stream starts with u32 format and the u32 net game index,
- * which is selected (1.19 f_31103c = PS4 0x720610(mgr, idx, 0, 0xc)); then the button flags. Returns 0 or -1. */
+/* Picks a film: its header goes into the stream (+0x140), then the first 0x100 bytes, which begin with the u32 format and the
+ * u32 number of the net game. That net game is picked (0x720610(mgr, number, 0, 0xc)), and the buttons are set. Returns 0 or
+ * -1. */
 static int cin_select(uintptr_t base,ProfileState *s,int idx){
  return u3x_film_select(base,s,idx);}   /* v7.144 C++ */
 /* x038: 1.19 f_2b7570(stream, on), the Protect (1) / Unprotect (0) buttons: file mode, list entry +0x214, button flags. */
@@ -4220,17 +3929,14 @@ static int cin_protect(uintptr_t base,ProfileState *s,int on){
 /* 1.19 f_2b959c [1.10 f_2b2174]: delete the selected film, step the selection back, rescan, flags. */
 static void cin_delete(uintptr_t base,ProfileState *s){
  u3x_film_delete(base,s);}   /* v7.144 C++ */
-/* Record-mode header (1.19 f_2b8ebc record branch [1.10 f_2afef0], which PS4's Open 0x6a2760 lost), in the PS4/1.10 layout:
- * +0 format version (+0xa0), +4 net flag f_3255c4, +8 net game index (u16 of PS4 0x17cb060+0x661c; PS3 lhz netmgr+0x5948),
- * +0x20 time_t now (cellRtc current tick -> time_t; here libc time()), +0x28..+0x3f the custom-rules block (1.10 netmgr+0x5c18,
- * 24 bytes = PS4 0x17cb060+0x6a38, which the player 0x6699c0 copies back), +0x1dc = 2 when f_31c2e8 (PS4 0x17d5c58+0x40 != 0).
- * 1.19's extra +4 word (DC content version) and its 28-byte block have no place in the PS4 header. 0x17c3834 = 1 (PS3 0x122b1d4
- * [0x121a900]) is set by PS4's Open itself. */
+/* The header of a new film, in PS4's form; PS4's own recorder leaves it empty: +0 format (from +0xa0), +4 online or LAN, +8
+ * the net game (u16 of 0x17cb060+0x661c), +0x20 the time now, +0x28..+0x3f the custom game's rules (24 bytes of
+ * 0x17cb060+0x6a38; playing the film puts them back), +0x1dc = 2 while 0x17d5c58+0x40 is not 0. */
 static void cin_record_header(uintptr_t base,uint8_t *st){
  u3x_film_record_header(base,st);}   /* v7.144 C++ */
-/* kind 70: value stub at the writer Open 0x6a2760 (= 1.19 f_2b98f0 + f_2b8ebc; rdi stream, esi mode, rdx param). Record mode:
- * 1.19 first runs f_2b9650 (scan + free slot), then, unless 20 films remain, the header part of f_2b8ebc. PS4's Open then checks
- * the count (returns -1 at 20), builds "%s/%s" with the record name and opens the file. Returns 0 = run the original. */
+/* kind 70: value stub at 0x6a2760, which opens a film's file (rdi stream, esi mode, rdx param). Before a recording the films
+ * are counted and a free place is found; with fewer than 20 the header is made. With 20 PS4 gives up (-1), else it opens the
+ * file. Returns 0 = run the original. */
 EXT static int cin_open_hook(uintptr_t base,ProfileState *s,uint64_t *r){
  return u3x_film_open(base,s,r);}   /* v7.149 C++ */
 /* kind 54: value stub at 0x67f240 (WaitReady recording start; builds the film title, then 0x6a2110 = 1.19 f_2b7ee4).
@@ -4239,21 +3945,19 @@ EXT static int cin_open_hook(uintptr_t base,ProfileState *s,uint64_t *r){
  * (the reason for the original RET at 0x67f240). */
 EXT static int cinema_prepare(uintptr_t base,ProfileState *s){
  return u3x_film_prepare(base,s);}   /* v7.149 C++ */
-/* kind 71: value stub at the delete confirmation 0x664ba0 (button 0x7bb3c875 = 1.19 f_274ebc [1.10 f_2704ec]). PS4 kept only the
- * tail (count 0 -> dialog 0x2760b1fd); 1.19 first deletes the selected film (f_2b959c). Returns 0 = run the PS4 tail. */
+/* kind 71: value stub at the question whether to delete a film (0x664ba0, button 0x7bb3c875). PS4 only kept the dialog for "no
+ * films left" (0x2760b1fd); the film is deleted here first. Returns 0 = run PS4's part. */
 EXT static int cin_delete_hook(uintptr_t base,ProfileState *s){return u3x_film_delete_hook(base,s);}   /* v7.149 C++ */
-/* kind 72: value stub at PS4 0x6648a0 (RET), the page handler of PAGE_PROGRESS 0x1d84d11e / PAGE_PROGRESS_CANCEL 0x354224e7
- * = 1.19 f_27501c [1.10 f_27064c]. Event 6: once the worker is done (1.19 0x122b0f9), go to its target page (0x122b0fc; 0 =
- * back), then the "no films" dialogs: local list (flag 0x11cfc20 set) with 0 films -> 0x2760b1fd; online list with 0 files ->
- * 0x5d425a5b and the flag set back to local. Events 2..4: button flags (f_2b722c). eb[22] done, eb[23] target page. */
+/* kind 72: value stub at 0x6648a0, the pages PAGE_PROGRESS 0x1d84d11e and PAGE_PROGRESS_CANCEL 0x354224e7. Event 6: once the
+ * work is done, the target page opens (0 = back); without films the dialog 0x2760b1fd (own films) or 0x5d425a5b (online list,
+ * which then goes back to the own films). Events 2 to 4: buttons. eb[22] done, eb[23] target page. */
 EXT static int cin_progress_page(uintptr_t base,ProfileState *s,uint64_t *r){
  return u3x_film_progress_page(base,s,r);}   /* v7.149 C++ */
-/* "Refresh Cinema files" worker 1.19 f_277e28(param) [1.10 f_27345c], started as a thread by f_274318 / f_274204: done = 0; param 0:
- * local scan f_2b90bc; param 1: online file list f_2b8be8 only when not on LAN (0x123ef8c = PS4 0x17d5c60), so never in LAN play;
- * done = 1. Its progress text global (1.19 0x1242098 = 0xed499eb0) has no PS4 reader (PS4 datasource 0x755ca0 asks text 0).
- * The thread starts after the caller has shown PAGE_PROGRESS; here it runs synchronously at that point. */
-/* 1.19 f_274318 [1.10 f_26f924] (target PAGE_MULTIPLAYER_CINEMA_LIST, worker param 1) and 1.19 f_274204 [1.10 f_26f810]
- * (button 0xfb637366: toggle local/online list, worker param = old flag, target 0 = back): done = 0, target, PAGE_PROGRESS. */
+/* the work behind "Refresh Cinema files": 0 = read this PC's films, 1 = the online list, which is asked for only outside LAN
+ * play (0x17d5c60), so never in LAN play. PS3 does it in a thread after PAGE_PROGRESS is shown; here it is done at once at
+ * that point. */
+/* starts that work for the film list (PAGE_MULTIPLAYER_CINEMA_LIST) and for the button 0xfb637366 (own films / online list,
+ * then back) */
 /* kind 73: value stub at PS4 0x665400 (RET), button 0xfb637366 = 1.19 f_274204: flag ^= 1, worker(old flag), target 0. */
 EXT static int cin_toggle_list(uintptr_t base,ProfileState *s){
  return u3x_film_toggle_list(base,s);}   /* v7.149 C++ */
@@ -4268,15 +3972,11 @@ static uint8_t *cin_netgame(ProfileState *s,int idx){return u3x_cin_netgame(s,id
 /* LIST_CINEMA, PS3 1.19 f_33955c [1.10 f_32f1a8] (PS4 enum 0x39 stub 0x755850, retagged 0x4c414e39). */
 static int cinema_rows(uintptr_t base,int32_t *event,ProfileState *s){
  return u3x_cinema_rows(base,event,s);}   /* v7.177 C++ (the MB text stays in C: x87 float) */
-/* ===== agent B b003: cinema playback, RePlaying::Update =====
- * PS3 1.19 f_279d6c [1.10 f_27536c] -> PS4 RePlaying state vtable 0x167e180 slot 5 (0x667410: jmp 0x125c770, the stripped
- * update; builder value stub kind 74). 1.10 and 1.19 are the same function (upd_diff: screenshot stub addresses, the 1.19
- * header format 23, the tracker death-time field 836 -> 644 and the 1.19 speed gate f_8b9c74 differ). PS4's sibling states
- * (Enter 0x667710 = 1.10 f_27440c, Event 0x667d50 = f_2747e0, Exit 0x667420 = f_273e4c, Resetting 0x666da0 = f_273a08,
- * Rewind 0x66a6c0 / 0x66a9f0) are 1.10-derived and give the PS4 layouts used below. Every field/global is cited PS3 -> PS4.
- * All of it is ext code (.text.ext / .rodata.ext); the helper is built -mno-sse, so float math runs on the x87 and is rounded
- * to float at every store (ULP-level differences from PS3 fused multiply-adds, the same class as PS4's own SSE code). Float
- * helpers taking or returning floats are always_inline (no SSE argument registers). */
+/* ===== b003: playing a film =====
+ * PS4 has no code left that moves a film forward (0x667410 is empty), so this value stub (kind 74) does it: the controls, the
+ * speed, pause, the bookmarks and the HUD of a film. The game's own code still starts, rewinds and ends films.
+ * The helper is built without SSE: the numbers are worked out on the x87 and rounded to float when stored, so the last
+ * digit can differ. Functions with float parameters or results must be inlined, as there are no registers to pass them. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 #define RPI static inline __attribute__((always_inline))
 /* PS4 calls with float arguments (the helper is -mno-sse): r[0] fn, r[1..6] rdi..r9, r[7..10] xmm0..3 (float bits),
@@ -4299,21 +3999,15 @@ static uint32_t rp_trk_id(const uint8_t *tr){return u3x_rp_trk_id(tr);}
 /* ---- bound frames: PS3 {7fcccccc x2, u32 rb, u32 id, parent loc (pos,quat), local loc} 0x50 -> PS4 {7fcccccc x2, u64 rb,
  * u32 id, pad, parent pos +0x20, quat +0x30, local pos +0x40, quat +0x50} 0x60 (controller ctor 0x7a37c0) ---- */
 typedef struct{float v[8];}RpLoc;   /* pos xyzw, quat xyzw */
-/* CameraControl / Cinema camera classes, PS3 -> PS4 fields (base class C10 setter 0x8026fc = PS4 0x1010a00, kill C7 0x8026d8 =
- * 0x1010680, Follow init f_1b96cc = 0x4c4810, Fixed init f_1bab98 = 0x4c9100, Cinema update f_1bb774 = 0x4c6ce0):
- * target handle +0x70/+0x74 -> +0xb0/+0xb8; flags u64 +0x80 -> byte +0xc8 (PS3 bit 63-k = PS4 bit k); screen +0xa4 -> +0xe4;
- * Cinema/Follow fields +0x158.. -> +0x50 (+0x158 -> +0x1a8, vec3 +0x15c/+0x168/+0x174 -> +0x1ac/+0x1b8/+0x1c4, +0x180 ->
- * +0x1d0, +0x184 -> +0x1d4, locator +0x190 -> +0x1e0, +0x1c0/+0x1c4/+0x1c8 -> +0x210/+0x214/+0x218, byte +0x1d4 -> +0x224);
- * Fixed: bound frame +0x160 -> +0x1b0, fov +0x1b0 -> +0x210. */
-/* 1.19 0x27a5ac..0x27a888 [1.10 lines 1225-1332]: screenshot state machine (owner+0x122 -> +0x1b2, state +0x124 -> +0x1b4,
- * set by PS4's Event handler for 0xc1f65aeb at 0x6689c8 as on PS3). PS4 has neither the capture object (1.19 0x139f79c
- * [1.10 0x13901c8]; its "SCREENSHOT" path and f_97d1a8 are gone) nor cellPhotoUtility (Initialize/SavePhoto/Finalize stubs
- * d823b4/d4/f4) nor the blackboard emblem projection f_31444c [f_31ab1c] (its level path string is absent). So the capture is
- * never busy, the request step has nothing to call, and PhotoUtil Initialize takes PS3's own failure branch (owner+0x122 = 0,
- * state++); the utility's callback flag (1.19 0x122b0a0) is never raised. */
+/* The cameras of the film player, PS4's fields. All: target +0xb0 / +0xb8, flags byte +0xc8, screen +0xe4. Cinema and Follow:
+ * +0x50, +0x1a8, three vectors +0x1ac / +0x1b8 / +0x1c4, +0x1d0, +0x1d4, place +0x1e0, +0x210 / +0x214 / +0x218, byte +0x224.
+ * Fixed: place +0x1b0, field of view +0x210. Functions: setter 0x1010a00, end 0x1010680, start of Follow 0x4c4810 and Fixed
+ * 0x4c9100, Cinema per frame 0x4c6ce0. */
+/* the screenshot button of the film player (asked for at +0x1b2, step at +0x1b4). PS4 has nothing that takes or saves such a
+ * picture, so the steps go through as they do on PS3 when saving is not possible, and the film goes on. */
 /* v7.203 C++: the screenshot request, the clock set and the pad rumble off are part of u3x_rp_update */
-/* PS3 1.19 f_279d6c [1.10 f_27536c]: RePlaying::Update. Returns 1 (the value stub then returns, skipping PS4's base jmp:
- * the base update 0x125c770 = 1.19 f_a081e4 [1.10 f_9e4184] is called here in PS3's order). */
+/* RePlaying::Update of 1.19. Returns 1: the value stub then returns, and PS4's base update (0x125c770) has been called from
+ * here. */
 static int rp_update(uintptr_t base,uint8_t *st){
  return u3x_rp_update(base,st);}   /* v7.203 C++ */
 #pragma clang section text="" rodata=""
@@ -4615,73 +4309,50 @@ EXT static void ol_tick(uintptr_t base,ProfileState *s){
    uint32_t used=16+n;for(uint32_t i=used;i<OL.rx_len;i++)OL.rx[i-used]=OL.rx[i];OL.rx_len-=used;}}}
 #pragma clang section text="" rodata=""
 /* ===== end agent B b006 ===== */
-/* ===== agent B b010: PS3 1.19 LAN backend class, room server, LAN discovery, session members, connection entries =====
- * Map: PS3 1.19 (1.10 numbering in brackets). The class is the one PS3 NetInit (worker 0x2966f0, LAN branch 0x2971f8..
- * 0x297440 [1.10 0x290ca0]) allocates with f_722264(0x261e0, heap 27, 8) and constructs with f_38305c [f_371920]; vtable
- * 0x10f8018 [0x10e7f68], 17 slots. PS4 calls the same slots through 8-byte entries (slot k at +8k): Create 0x66e9b0 (+0x20)
- * and the party machine 0x77d270 (+0x20 / +0x30 / +0x38), match join 0x6a6900 (+0x30), match search 0x6a6690 (+0x28),
- * member data 0x7a32d0 (+0x60), session leave 0x7a2470 (+0x38), kick 0x78fb20 (+0x48). PS4 kept every caller but not the
- * class, the room server or the session member methods; this block is that code on PS4 structures.
- *   slot 0 f_3826d4 Init          UDP 0x2334 (9012) discovery socket, broadcast, non-blocking
- *   slot 1 f_38199c Update        discovery (0xc8 query -> 0xc9 rooms; 0xc9 -> Find a Party list), room servers, clients
- *   slot 2 f_3818d0 Shutdown      close the UDP socket and the bound clients
- *   slot 3 f_382720 AttachSession one of 4 bindings per session; session +8 = backend (PS3 f_37efe0, session +4)
- *   slot 4 f_382d9c Create        room server on TCP 0x2333 (party: session vt[0] true) / 0x2332, joined through
- *                                 "localhost"; waits up to 30 x 100 ms for the room state
- *   slot 5 f_3817ec Search        clear the room list, broadcast 0xc8 to 255.255.255.255:9012
- *   slot 6 f_382af0 Join          connect to the room id's address (ip << 32 | port << 16 | n), send 0xcf, wait <= 3 s
- *   slot 7 f_382a18 Leave         close, stop the room server, room id 0, clear the members
- *   slot 9 f_382950 Kick          0xd1 to the room server
- *   slot 12 f_3827ec MemberData   session +0x12f0/+0x12f4 (PS3 +0x1700/+0x1704), 0xcd to the room
- *   slots 8, 10, 11, 13..16       return 0 (PS3 0x3817b4..0x3817e4: li r3,0)
- * Room server f_945e70 (ctor) / f_945d6c (start) / f_945cdc (stop) / f_9477a8 (update, body 0x945f50) / f_945c88 (running)
- * / f_945cac (member count), 16 client slots. Socket class f_949f3c (init) f_949f64 (open) f_94a3fc (close) f_94aed4 (UDP)
- * f_94b11c (listen) f_94a834 (connect) f_94a1c8 (send) f_94a6bc (recv) f_94ace8 (poll) f_94ad68 (accept) f_94b074 (adopt)
- * f_94a2f8 (recvfrom) f_94a39c (sendto) f_94ae2c (local address); SSL fields unused (LAN never sets them).
- * Session members (PS3 class, PS4 kept the vtable: match 0x16d2cc0, party 0x167fd30; PS3 vt+4k = PS4 slot k):
- *   AddMember f_380960, RemoveMember f_38155c, FindMember f_37f058; ClearMembers f_381670 = PS4 0x7a25f0 (kept, called).
- *   Member PS3 +0x670 + i*0x180 -> PS4 +0x680 + i*0x120: name +0, active +0xe0 -> +0x25, index +0xe4 -> +0x28,
- *   id +0xe8 -> +0x2c, NAT +0xec -> +0x30, connection +0xf0 -> +0x34, data length +0xf8 -> +0x3c, data +0xfc -> +0x40.
- *   Session: backend +4 -> +8, room id +0x10 -> +0x18, create done/result +0x99/+0x9c -> +0xa1/+0xa4, join done/result/
- *   joined +0xac/+0xb0/+0xb4 -> +0xb8/+0xbc/+0xc0, capacity +0x1fc -> +0x20c, index counter / self id / host id
- *   +0x16f0/+0x16f4/+0x16f8 -> +0x12e0/+0x12e4/+0x12e8, local member data +0x1700/+0x1704 -> +0x12f0/+0x12f4 (from
- *   Session Init f_37ef48 = PS4 0x7a2360 and member data 0x7a32d0). Party extras PS3 +0x1744..+0x1785 -> PS4 -0x410.
- * Connection manager PS3 0x1272b30 = PS4 0x17f31b0 (32 entries of 0x1d0 -> 0x220 from +8; entry id +0, active +4, name +7,
- *   ip +0x2c, port +0x30, handle +0x34, references +0x38, packet object +0x3c -> +0x40; then blocked list count/entries
- *   +0x3a08/+0x3a0c -> +0x4408/+0x440c, LAN address table count/entries +0x3e8c/+0x3e90 -> +0x488c/+0x4890, own name
- *   +0x4390 -> +0x4d90, LAN flag +0x43b4 -> +0x4db4 (PS4 reads it at 13 sites, nothing wrote it)): f_39fa40 (init, LAN
- *   branch), f_39ed40 (LAN address of a name), f_39fc5c (get / create an entry, LAN branch), f_39f24c (release, inlined on
- *   PS4 in 0x7a2470 / 0x7a25f0), f_39f00c (shutdown). The NP branches stay out (no NP on PS4 LAN).
- * NetInit / NetUpdate / NetShutdown pieces (PS4 has none of the three for LAN): lnb_netinit = PS3 0x2971f8..0x297440 minus the
- *   game UDP sockets 3233/3232 (f_949190, transport: next release); lnb_tick = the two NetUpdate f_292b98 calls PS3's frame
- *   loop (0x3ffa0, while net +5 = PS4 0x17d5c61) makes for LAN: manager slot 1 and the party update f_360d70 = PS4
- *   0x77d270; lnb_shutdown = NetShutdown f_280f68: session leave f_3816ec (PS4 0x7a2470) for party and match, manager
- *   slot 2, manager 0, connection manager f_39f00c.
- * Wire: discovery is PS3's bit stream (MSB-first into big-endian words, byte aligned: big-endian bytes), so its rooms
- *   interoperate with PS3; the room id keeps PS3's numbers (ip in host order << 32). The TCP room messages are PS3's
- *   structs, sent raw as PS3 did (both ends share the byte order): offsets below.
- * Deviations, each for a PS4 / PC reason:
- *   - poll() is not imported by the retail image: f_94ace8 is a non-blocking 1-byte MSG_PEEK recv (data or EOF = readable,
- *     EAGAIN = none, error = -1); the listening socket is non-blocking so accept needs no poll (f_94ad68).
- *   - getsockname is not imported: f_94ae2c's address is the netctl address (what PS3 used for 0.0.0.0 / 127.0.0.1).
- *   - SO_SNDTIMEO / SO_RCVTIMEO (10 s, f_94a834) take an int of microseconds on PS4; a failure there does not abort.
- *   - PS3 traps (twu) on an unknown discovery byte and on member data > 0x40; here the packet is dropped / -1 returned.
- *   - recv errors: PS3 adds the -1 to the receive length; here the length stays (the socket is closed either way).
- *   - The accept path that finds a duplicate ip:port leaks the descriptor on PS3; here it is closed.
- *   - The backend object is one static object reused across NetInits (b011; PS3 allocates a new one per NetInit from heap 27
- *     and never frees the old one; PS4's heap 0x14 alias is too small for it).
- * U3MP_LAN_SOLO (default on; =0 sets eb[0] bit1): the hand-written solo-host behaviour of v4.98..s010 stays where the PS3 path
- *   cannot work on one PC without sockets or peers: NetInit continues when slot 0 cannot open UDP 9012 (PS3 aborts
- *   NetInit); slot 4 completes the session locally when its room server cannot start or the room state never arrives (old
- *   be_create); slot 11 creates the net players of the session members (PS3 state 0x11 f_304948, the loop PS4 lost); slot
- *   14 raises the start-load flag +0x1338 for the host (the settings event 0x71c780 that does it is not sent on PS4).
- * Diagnostics eb[64..95]: [64] backend address low, [65] NetInit runs, [66] Init result, [67] slot calls, [68] last slot,
- *   [69] Create calls, [70] Create result, [71] Join calls, [72] Join result, [73] Search broadcasts, [74] 0xc8 answered,
+/* ===== b010: multiplayer on the local network: rooms, finding them, members and connections =====
+ * PS4 has the pages for LAN games and all the calls into a "LAN backend", but not the backend. This is one, with everything
+ * behind it: a room server on the host's PC, finding rooms, joining and leaving, the member lists and the connections'
+ * entries. PCs and PS3s find each other with it.
+ * Slots of the backend, as PS4 calls them (8 bytes each):
+ *    0 start              discovery socket, UDP 9012 (0x2334), broadcast
+ *    1 every frame        answers "who has a room?" (0xc8) with 0xc9, collects 0xc9 for Find a Party, runs the rooms
+ *    2 stop               closes the sockets
+ *    3 use a session      session +8 = the backend, at most four sessions
+ *    4 make a room        room server on TCP 0x2333 (party) or 0x2332 (match); this PC joins it too; waits up to 3 s
+ *    5 search             empties the room list and asks the whole network
+ *    6 join               room id = address << 32 | port << 16 | n; sends 0xcf, waits up to 3 s
+ *    7 leave              closes the connection and the own room server, no room, no members
+ *    9 kick               0xd1 to the room server
+ *   12 member data        session +0x12f0 (at most 0x40 bytes, length at +0x12f4), 0xcd to the room
+ *   8, 10, 13, 15, 16     return 0
+ * Fields of a session: +8 backend, +0x18 room, +0xa1 / +0xa4 made, result, +0xb8 / +0xbc / +0xc0 join done, result, joined,
+ * +0x20c room for, +0x12e0 next number, +0x12e4 / +0x12e8 own and host's id, +0x12f0 / +0x12f4 own data, and from +0x680 the
+ * members, 0x120 bytes each: name +0, valid +0x25, number +0x28, id +0x2c, NAT +0x30, connection +0x34, data length +0x3c,
+ * data +0x40.
+ * Connections (0x17f31b0): 32 entries of 0x220 bytes from +8: id +0, active +4, name +7, address +0x2c, port +0x30, handle
+ * +0x34, users +0x38, packet object +0x40; blocked players +0x4408 / +0x440c; names and their LAN addresses +0x488c /
+ * +0x4890; own name +0x4d90; "this is a LAN game" +0x4db4, which PS4 reads in 13 places.
+ * When it runs: lnb_netinit when multiplayer starts, lnb_tick every frame while it is on, lnb_shutdown when it ends (leaves
+ * both sessions, closes everything).
+ * Wire: discovery is a stream of bits, highest first, in big-endian bytes, the same as on PS3. The room messages over TCP are
+ * plain structures; their offsets are below.
+ * What is special on PS4 and PC:
+ *  - the game imports no poll(): a one-byte MSG_PEEK read tells whether a socket has something, and listening sockets do not
+ *    block; it imports no getsockname: the own address is the one of the network setting;
+ *  - the 10 s limits for sending and receiving are set in microseconds, and a failure there does not matter;
+ *  - unknown discovery bytes are dropped, member data longer than 0x40 bytes gives -1, and a second connection from the same
+ *    address and port is closed;
+ *  - the backend is one fixed object (b011), because the game's memory for it is too small.
+ * U3MP_LAN_SOLO (on; =0 sets eb[0] bit 1) lets a host play alone on one PC even without a network: multiplayer starts when
+ * UDP 9012 cannot be opened, a room is made without a room server, slot 11 makes the net players of the members and slot 14
+ * starts the loading (+0x1338) for the host.
+ * Diagnostics eb[64..95]: [64] backend address low, [65] starts, [66] result of the start, [67] slot calls, [68] last slot,
+ *   [69] rooms asked for, [70] result, [71] joins, [72] result, [73] searches sent, [74] 0xc8 answered,
  *   [75] 0xc9 rooms added, [76] room server accepts, [77] server messages, [78] client messages, [79] last client message id,
- *   [80] AddMember, [81] RemoveMember, [82] solo creates, [83] dropped discovery packets, [84] Update calls, [85] party
- *   updates, [86] connection entries created, [87] LAN addresses stored, [88] kicks sent, [89] member data sent,
- *   [90] NetShutdowns, [91] last socket error, [92] last Create send result, [93] slot-11 players created, [94] last Search
- *   (net clock). eb[10..11]: sceKernelUsleep (builder import). */
+ *   [80] members added, [81] removed, [82] rooms made without a server, [83] dropped discovery packets, [84] frames, [85]
+ *   party updates, [86] connection entries made, [87] LAN addresses stored, [88] kicks sent, [89] member data sent,
+ *   [90] ends, [91] last socket error, [92] last send result when making a room, [93] players made by slot 11, [94] last
+ *   search (net clock). eb[10..11]: sceKernelUsleep (builder import). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 #define LNB_SOLO(s) (!(X.eb[0]&2))
 #define LNB_LOOPBACK 0x0100007fu                    /* 127.0.0.1 as stored in a sockaddr (PS3 compares 0x7f000001) */
@@ -4730,9 +4401,8 @@ static int32_t lnb_connect(LnbSock *s,uint32_t ip,uint32_t port,int nodelay,int 
 static int32_t lnb_send(LnbSock *s,const void *b,uint32_t n,int block){return u3x_sock_send(s,b,n,block);}   /* f_94a1c8 */
 static int32_t lnb_recvfrom(LnbSock *s,void *b,uint32_t n,uint32_t *ip,uint32_t *port){return u3x_sock_recvfrom(s,b,n,ip,port);}   /* f_94a2f8 */
 static int32_t lnb_sendto(LnbSock *s,const void *b,uint32_t n,uint32_t ip,uint32_t port){return u3x_sock_sendto(s,b,n,ip,port);}   /* f_94a39c */
-/* ---- PS3 bit stream (f_a123c0 / f_a123d8 / f_a12420, writers f_a12a8c u8 / f_a12a70 u16 / f_a12a54 u32 / f_a12918 u64 /
- * f_a1296c bytes, readers f_a127bc / f_a12754 / f_a126ec / f_a12624 / f_a12588): every field is byte aligned, so the stream
- * is the big-endian byte sequence; the bit limit (f_a123d8: bytes << 3) is kept. */
+/* ---- the bytes of the network messages ---- Every field begins at a full byte, the most significant byte first; a message
+ * never grows past its limit. */
 typedef struct { uint8_t *p; uint32_t pos,max; } LnbBits;
 static void lnb_bput(LnbBits *w,uint64_t v,int bytes){u3x_stream_put(w,v,bytes);}   /* v7.150 C++ */
 static uint64_t lnb_bget(LnbBits *r,int bytes){return u3x_stream_get(r,bytes);}   /* v7.150 C++ */
@@ -4887,13 +4557,11 @@ JPX static int fl_decide(LanBe *be,uintptr_t base,ProfileState *s,uint8_t *m,uin
  if(fl_jip&&u3x_jip2_md_skip(base,m,room)){fl_jip=0;return 0;}   /* v7.254 jip (R13): a JIP v2 leader is joined in its match only by a 0x11b */
  if(fl_jip){static const char t_j[]="join in progress: host playing, joining its room";so_note(t_j,0,-1,0);}
  return 1;}
-/* PS3 1.19 CLIENT_CUSTOM_LATE_JOIN entry (0x3282b0..0x328378, page handler f_327fe8 once the room is joined and the host's
- * settings are in): f_327278 (= PS4 0x74ba60, unreferenced: g_lateJoinStatus[0] = 6 -> IsMeLateJoining, team copy), match
- * +0x1748 = 0, net +0x3f8 = 4, f_31ef18(ngm, 1, 1, 0, 0, 0) (= 0x72b570), f_3259b8(net, clock + 9000) (net +0x28 -> +0x2c),
- * ShowPage(0x69e10dad) (PS4 handler 0x6a7310 runs 0x31..0x33 in 0x74bbb0), state 0x31 NET_SM_CLIENT_CUSTOM_LATE_JOIN_SCREEN.
- * PS4 keeps 0x31..0x33 and the host side (LateJoin_Start_Host 0x74b4f0 from the match member-join callback at net state
- * 0x1d, Callback_LateJoin_Host 0x74b630); only this entry is gone. The host's settings: the host sends the settings event (LoadLevel) with the player list; v7.252 waits for it before
- * the late join starts (u3x_jip_wait); the net game index is mapped by name (member data), as for the normal follow. */
+/* A guest enters a custom game that is already running, once he is in its room and has the host's settings. PS4 kept the steps
+ * after this one (net states 0x31 to 0x33) and the host's side. This marks the player as joining late, starts loading the
+ * match, allows 30 s (net +0x2c = clock + 9000), shows the waiting page (0x69e10dad) and goes to net state 0x31.
+ * v7.252: it waits for the host's settings and player list first (u3x_jip_wait). The net game is found by its name from the
+ * member data, as in a normal start. */
 JPX static void jip_enter(uintptr_t base){
  u3x_jip_enter(base);}   /* v7.140 C++ */
 static void fl_md(LanBe *be,uint8_t *ps);   /* v7.107 jip2 */
@@ -5168,61 +4836,34 @@ EXT static const char *lnb_row_name(uintptr_t base,int row){return u3x_lan_row_n
 EXT static int lnb_rows(uintptr_t base){return u3x_lan_rows(base);}   /* v7.171 C++ */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b010 ===== */
-/* ===== agent B b012: game-packet transport (PS3 1.19 game sockets, packet pump, connection base, time sync) and the
- * NetUpdate net-time block =====
- * Map (PS3 1.19; PS4 kept the connection entries 0x17f31b0 and the game halves of each entry's event connection, vtable
- * 0x16d2e90: [0] record alloc 0x6a8180, [1] ReadPacket 0x6a8450, [2] WritePacket 0x6a94a0, [3] acked 0x6a9ec0, [4] lost
- * 0x6aa030 = PS3 vt+0/+4/+8/+0xc/+0x10, and the reset f_2bf500 = 0x6aa150; it lost everything that moves packets):
- *   game sockets 0x122b7ac (UDP 3233, game traffic) / 0x122bc04 (UDP 3232, the ND master-server channel): f_948bac (reset),
- *     f_949190 (open: socket, non-blocking, bind), f_949438 (recvfrom), f_948bb0 (sendto), f_948f98 (flush), f_94914c (close).
- *     Opened by NetInit (1.19 0x2973b0..0x2973fc, LAN branch, before the connection manager; a failure fails NetInit,
- *     0xa0f86214), closed by NetShutdown f_280f68 (0x2811a4 / 0x2811b4).
- *   pump f_287500 (from the net frame f_2956dc, 0x295844): receive loop (type byte 0 data -> connection base read + game
- *     ReadPacket, 2 time request -> 3 reply, 3 time reply -> sync sample, 4 ping -> 5 pong, 5 pong -> round trip), then per
- *     connection entry with an address: drop expired unreliable events f_2be9a4, ping every 10 s, data every 0.05 s when
- *     due (f_2be144, 2 s keep-alive): {0, connection base write + game WritePacket, voice flag}; flush f_948f98.
- *   connection base (biglib net, PS4 has only the game halves): read f_947d8c + f_947a14 (header: data flag, 11-bit sequence,
- *     10-bit ack, 32-bit ack bits; acked / lost records -> vt[3] / vt[4]), write f_947e44 + f_947ca4 (window of 31 records,
- *     record from vt[0], game write vt[2]), timeout f_947d28. PS3 sub-object fields +4.. -> PS4 +8.. (8-byte vtable):
- *     sequence out +8, in +0xc, ack bits +0x14, last acked +0x18, per-sequence words +0x1c, record tag +0xa0, send time +0xa4,
- *     receive time +0xa8, lost / acked counts +0xac / +0xb0, bytes out / in +0xb4 / +0xb8, record list +0x100 / +0x108
- *     (record: +0 tag, +4 sequence, +8 next, +0x10 events), event queues +0x110 (reliable) / +0x120 (unreliable) / +0x138
- *     (received), keep-alive timer +0x164 (all checked against 0x6aa150 / 0x6a9ec0 / 0x6aa030 / 0x6a94a0 / 0x7336e0).
- *   time sync: request (f_286644's 0x286bc4 block: every 0.1..0.4 s until 8 samples, from a guest to the match host) and
- *     reply / sample handling in the pump; 8 samples sorted by half round trip (0x1188a48 = f_280cd8), net time = now +
- *     the mean offset of the 4 best; reset f_280d28 where PS3 calls it: f_2bc124 (= PS4 0x6a6690, kind 75) and the
- *     f_2bd584 state-0xf case after f_2fc150(0/1) (= PS4 0x6a6900 at 0x6a6e68, kind 76).
- *   net time (NetUpdate f_292b98 0x292bb8..0x292cb0, approved option (a); PS3 runs NetUpdate only while net +5 is set, frame
- *     loop 0x3ff90..0x3ffa0, 0x123ef8d = PS4 0x17d5c61): unless the pause byte 0x122c1a1 (PS4 0x17c3571) is set, accumulator
- *     0x122c1a4 (0x17c3574) += frame dt (0x11dfdb0+0xc = PS4 *(0x1b24b98)+0xc) x net-time scale 0x11cfc40 (= the cinema
- *     speed 0x16e716c) x 300 x the net clock's rate (+4); pause byte = 0x122c1a2 (0x17c3572); whole ticks move into
- *     0x122c1a8 (0x17c3578). Then Clock::Set (f_954308 = 0x1196cb0)(*net clock pointer 0x122c1ac = 0x17c3580, &net time, 1)
- *     and the clock's rate +4 = 0, so the engine's Clock::Update (f_9548d8 = 0x1197090, which advances by dt x rate) leaves
- *     it alone until the next NetUpdate. The net clock is engine clock 7 on both (1.19 f_296134 0x296154: 0x11dff7c =
- *     0x11dfdb0 + 68 + 7 x 56; PS4 0x17b4c98 since f002), or the helper-owned clock with U3MP_NET_CLOCK=0.
- *     KEPT SWITCH (rate): Clock::Set with flag 1 writes rate 1.0 directly and skips the property tween f_9e7ca8 (1.19
- *     0x954390; PS4 0x1196d24 the same), and the 0 stored right after stays: no 1.19 writer of clock 7's rate was found (the
- *     139 loads of the pointer 0x122c1ac, the clock array loops of stride 56, the frame update f_7ac028) and PS4 has none
- *     either (no store to 0x17b4a90+0x20c). Yet 1.19's net time does advance on the host (f_286644 0x286cc4 sends it,
- *     f_287500 0x287714 measures round trips against clock 7), so the rate the accumulator reads is effectively 1.0 there. The
- *     port reads +4 as PS3 does and uses 1.0 only while +4 still holds the 0 this block stored. U3MP_NET_TIME=0 turns the
- *     whole block (and the sync) off.
- *     The 1.19 alternate dt (frame +8 instead of +0xc while netgame +0x5534 = 0x123b2d4 is set) is not ported: 1.19 only
- *     ever clears that byte (0x309558, 0x3116c4, 0x320a30), so the branch never runs.
- * Not ported here (each has its own reason): f_2956dc's NP pieces (f_949da0 link check and 0x136e6d0 poll: online only;
- *   f_2bb528 / f_295480: NP time and NP events; f_28a4a4: NP clan-tag moderation), voice (f_39e0f0 / f_39dab4 / f_39e3ec:
- *   cellMic / cellVoice; the packet keeps PS3's "no voice" bit), the 3232 master-server decoder f_292744 (ND heartbeat
- *   replies, encrypted with key 0x137e010; nothing on a LAN sends them: packets are read and dropped), the rest of the
- *   QoS report / host migration part of the connection monitor f_286644 (never runs in 1.19: see the b013 header), the
- *   debug network simulation of f_948bb0 (loss / latency / duplicates from 0x12fd4c4, all 0 in retail), the per-player
- *   +0x454 reset at sync completion (no PS4 offset known), and the per-entry stats PS4 has no field for (they live here).
- * Wire: PS4's own bit stream (u32 words, MSB first), sent as whole words; both ends run this port.
- * Buffers: static only (t002). U3MP_NET_TIME=0 (eb[0] bit3) leaves the net clock free running (no net-time block, no sync).
- * Diagnostics eb[96..127]: [96] sockets open (bit0 3233, bit1 3232), [97] last open error, [98] packets in, [99] packets
- *   out, [100] data packets in, [101] data packets out, [102] game reads (new data), [103] records acked, [104] records
- *   lost, [105] pings sent, [106] pongs, [107] time requests answered, [108] time samples, [109] syncs completed, [110] last
- *   sync offset, [111] dropped packets (no entry / bad type), [112] 3232 packets dropped, [113] frames pumped, [114] net-time
- *   frames, [115] sync resets, [116] expired events dropped, [117] last receive size, [118] window full, [119] bytes out. */
+/* ===== b012: the packets of a match, and the net time all players share =====
+ * PS4 can fill and read the packets of a match but has nothing that sends, receives or repeats them. This does.
+ * Sockets: UDP 3233 for the match (multiplayer does not start without it: error 0xa0f86214), and UDP 3232, whose packets are
+ * read and dropped. Both close when multiplayer ends.
+ * A packet starts with its kind: 0 match data, 2 "what time is it?", 3 the answer, 4 ping, 5 its answer.
+ * Every connection: data every 0.05 s when there is something to send, at the latest after 2 s; a ping every 10 s; unreliable
+ * events that are too old are dropped.
+ * Match data starts with a flag, an 11-bit number, the 10-bit number last received and 32 bits for the ones before it. From
+ * that each side learns which of its packets arrived (at most 31 are on the way) and what has to be sent again.
+ * Fields of a connection's packet object: +8 number sent, +0xc received, +0x14 the 32 bits, +0x18 last confirmed, +0x1c words
+ * per number, +0xa0 tag, +0xa4 / +0xa8 time of the last send / receive, +0xac / +0xb0 lost / confirmed, +0xb4 / +0xb8 bytes
+ * out / in, +0x100 / +0x108 list of sent packets (+0 tag, +4 number, +8 next, +0x10 events), event queues +0x110
+ * (reliable), +0x120 (unreliable), +0x138 (received), +0x164 time for the next empty packet. Its functions on PS4: vtable
+ * 0x16d2e90 (new record, read, write, confirmed, lost).
+ * Net time: a guest asks the host for the time until it has 8 answers; the four quickest give the difference between the two
+ * clocks. It starts again with every search and every join (kinds 75 and 76).
+ * Each frame the net clock (*0x17c3580) moves on by the frame's time in 1/300 s, times the speed of a film (0x16e716c); only
+ * whole steps count, the rest waits in 0x17c3574. It stands still while 0x17c3571 is set (0x17c3572 stops it from the next
+ * frame on). The clock's own rate (+4) is set to 0, so the engine does not move it a second time; that 0 counts as rate 1.0.
+ * U3MP_NET_CLOCK=0 uses the helper's own clock. U3MP_NET_TIME=0 (eb[0] bit 3) lets the clock run free and asks nobody.
+ * Not here: voice (the packet says "no voice"), checks of the online link, and the game's tests with artificial packet loss.
+ * Both ends run this code; the bits are PS4's own stream (u32 words, highest bit first, whole words). All buffers are fixed.
+ * Diagnostics eb[96..127]: [96] sockets open (bit 0 3233, bit 1 3232), [97] last open error, [98] packets in, [99] packets
+ *   out, [100] data packets in, [101] data packets out, [102] game reads (new data), [103] records confirmed, [104] records
+ *   lost, [105] pings sent, [106] answers, [107] time questions answered, [108] time samples, [109] net times found, [110]
+ *   last difference, [111] dropped packets (no entry or bad kind), [112] 3232 packets dropped, [113] frames, [114] net-time
+ *   frames, [115] net times started again, [116] old events dropped, [117] last receive size, [118] window full, [119] bytes
+ *   out. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 #define GT_NOW_TICKS(base) (*(int32_t*)(*(uint8_t**)((base)+0x1b24b98u)+0x114))   /* PS3 *(0x12fd4c8)+0xf8 = 0x11dfea8 */
 #define GT_FREE(base,p) ((void(*)(void*,const char*,int,const char*))((base)+0xda0dc0u))((p),gt_unknown,0,gt_unknown)
@@ -6918,30 +6559,18 @@ EXT static const char *rp_status(void){
  int n=0;while(t[n]&&n<63){rp_ptxt[n]=t[n];n++;}rp_ptxt[n]=0;return rp_ptxt;}
 #pragma clang section text="" rodata=""
 /* ===== end RPCN x005 ===== */
-/* ===== agent B b013: connection monitor f_286644 (1.19), the LAN parts b012 left out =====
- * f_2956dc flips 0x11cfcd4 on every call (0x2956f8..0x29570c, before its own checks) and passes it to f_286640. f_286644 then:
- *   f_721600 / f_725008 profiler scope: not needed.  f_328494: returns 0 (result unused).
- *   0x2866c4: f_37eff8 + f_35fce4 only while byte 0x11d2450 is 0: its data value is 1 and 1.19 never writes it -> never.
- *   0x2866ec..0x286a7c (host migration / QoS report f_2f2a14): only while NGM +0x5534 (PS4 +0x6a24) is set, which 1.19 only
- *     ever clears (0x309558, 0x3116c4, 0x320a30) -> never.
- *   0x286a7c..0x286bc0 host member check (below, gt_members_check), 0x286bc0..0x286d08 time-sync request (b012
- *     gt_sync_request), 0x286d08..0x28728c per-player loop (below, gt_players_check).
- * Never run in 1.19, so not ported, each because NGM +0x541c (PS4 +0x6808) is never 2 (its 1.19 writers store 4 at 0x277854 /
- *   0x288c50, 3 at 0x2778a8 / 0x320c74, 5 at 0x310774, 1 at 0x320a14, 0 at 0x309580, a bool at 0x2789d8 / 0x29a194):
- *   f_30765c (mode == 2 && !+0x56bc) branches 0x286d48 (f_959e48 process kill of a leaving player, f_304868 player reset)
- *   and 0x286ed0, and the voice volume by distance 0x286f0c..0x2871b4 (f_39dc0c; voice is not ported anyway).
- *   0x286e7c: the reset of 0x11cfc60 when it equals the player's id: every 1.19 writer except the dead migration block
- *   stores -1 there, so the reset never changes anything.
- * PS4 offsets: NGM 0x1235da0 = 0x17cb060 (local players f_3025a0 +492/+496 = +0x370/+0x378, f_301a94 +500 = +0x380, player i
- *   +512+0x800i = +0x390+0x9c0i), player +169 / +236 / +240 / +244 / +1068 / +1116 = +0xe1 / +0x1e4 / +0x1e8 / +0x1ec / +0x5b4 /
- *   +0x5e4, session <PS3 match session> = 0x17d6420 (room +16 = +0x18, host +5876 = +0x12e8, self +5880 = +0x12e4; members +1648 / 384:
- *   active +224, id +232, connection +240 = +0x680 / 0x120: +0x25, +0x2c, +0x34), connection entry +5 / +6 the same, entry
- *   +216 = sub-object +156 = PS4 entry +0x40+0xa0 (the record tag gt_base_write copies into each record), net +0x3c =
- *   0x17d5c58+0x40, game object *0x12fd4bc +0x2161 = *0x1b24b80 +0x3a04 (the same test in the frame clock pass: 1.19
- *   f_7ac028 0x7ac19c = PS4 0x10ff80f), debug options 0x1244404 +178: written by nothing in 1.19 but the debug menu, 0 in
- *   retail (no PS4 counterpart identified; treated as 0).
- * Diagnostics eb[120..125]: [120] monitor runs, [121] member kicks (host check), [122] host-left marks, [123] last-heard
- *   stamps, [124] 20 s silences kicked (host), [125] 20 s silences flagged (guest, entry +6). */
+/* ===== b013: who is still there? =====
+ * Looks every frame at the connections of the match's players (the net time questions of b012 are sent from here too):
+ *  - the host kicks members whose connection is gone or marked as dropped (entry +5), on every second frame;
+ *  - a guest whose connection to the host is gone marks the host as leaving (+0x5e4);
+ *  - a player who has sent nothing for 20 s is kicked by the host, or marked by a guest (connection entry +6).
+ * PS4 fields: game manager 0x17cb060 (local players +0x370 / +0x378, host +0x380, player i +0x390 + 0x9c0 * i); player +0xe1,
+ * +0x1e4, +0x1e8, +0x1ec, +0x5b4, +0x5e4; session 0x17d6420 (room +0x18, own / host's id +0x12e4 / +0x12e8, members from
+ * +0x680, 0x120 apart: valid +0x25, id +0x2c, connection +0x34); connection entry +5 and +6, its record tag +0x40+0xa0; net
+ * 0x17d5c58+0x40; game object *0x1b24b80 +0x3a04.
+ * Not there: moving the match to another host, and the voice volume by distance; the game never uses either.
+ * Diagnostics eb[120..125]: [120] runs, [121] kicks by the first check, [122] "host has left" marks, [123] last-heard
+ * stamps, [124] kicked after 20 s of silence (host), [125] marked after 20 s (guest, entry +6). */
 static uint8_t *gt_entry_by_id(uintptr_t base,int32_t id){                                    /* f_39ebb8 (active or not) */
  return u3x_entry_by_id(base,id);}   /* v7.155 C++ */
 static int32_t gt_conn_state(uintptr_t base,int32_t id){                                       /* f_39f0c4, LAN branch */
@@ -6949,15 +6578,15 @@ static int32_t gt_conn_state(uintptr_t base,int32_t id){                        
 static int gt_is_host(uint8_t *S){return u3x_session_host(S);}   /* v7.155 C++ */
 static void gt_kick(uint8_t *S,uint32_t id){                                                   /* f_37f4f4(S, id, 0) = slot 9 */
  u3x_session_kick(S,id);}   /* v7.155 C++ */
-/* 0x286a7c..0x286bc0: the host drops members whose connection entry is gone or flagged (entry +5). */
+/* the host drops members whose connection entry is gone or marked (entry +5) */
 static void gt_members_check(uintptr_t base,int arg){
  u3x_members_check(base,arg);}   /* v7.155 C++ */
-/* 0x286d08..0x28728c, for players 0..9. */
+/* notes when each of the players 0 to 9 was last heard and marks those who are gone or silent */
 static void gt_players_check(uintptr_t base){
  u3x_players_check(base);}   /* v7.155 C++ */
 /* ===== end agent B b013 ===== */
-/* f_2956dc (net frame, PS3 frame loop 0x3d9f8; runs when the net clock pointer is set, net +5 and NetInit done 0x122b7a4):
- * the LAN parts in PS3's order: connection monitor f_286640 (b013 gt_monitor), pump f_287500. */
+/* once per frame while the net clock runs and multiplayer is on: the LAN connections are looked after (gt_monitor), then
+ * packets are read and sent */
 EXT static void gt_frame(uintptr_t base){u3x_gt_frame(base,ol01_print);}   /* r2 G11 */
 EXT static void gt_net_time_block(uintptr_t base){u3x_gt_net_time(base);}   /* r2 G11 */
 EXT static void gt_master_channel(uintptr_t base){u3x_gt_master_channel(base);}   /* r2 G11 */
@@ -6965,65 +6594,37 @@ EXT static void gt_master_channel(uintptr_t base){u3x_gt_master_channel(base);} 
 EXT static int gt_kind(uintptr_t base,int kind){(void)base;if(kind==75||kind==76)gt_sync_reset();return 0;}
 #pragma clang section text="" rodata=""
 /* ===== end agent B b012 ===== */
-/* ===== agent B b014: PS3 1.19 online backend class (Naughty Dog "NetMatchmaking" client) =====
- * PS3 1.19 NetInit's online branch (worker 0x2970ec..0x2971f4, LAN byte net +4 = 0) allocates this class with
- * f_722264(0x24d60, heap 27, 8), constructs it with f_385614 (vtable 0x10f8068, 17 slots), stores it as the session manager
- * 0x125cfe4 and as the online object 0x125cfec (PS4 0x17dd768 / 0x17dd760), copies the 36-byte online id net +0x3a8 to
- * +4..+0x27 and calls slot 0. The class talks to Naughty Dog's matchmaking server over the biglib TCP socket class (the
- * same one the leaderboards use); the rooms live on that server. PS4 kept every caller of the slots (match search 0x6a6690
- * calls slot 5 with PS3's arguments, the match state machine 0x6a6900 / the party machine 0x77d270 poll the session's done /
- * result fields) but not the class. This block is the class on PS4 structures, 1:1 per slot and per message.
- *   slot 0 f_3831dc Init           PS3: connect, ClientHello 301 {online id}, ServerHello 302 (challenge), ClientHello2 326
- *                                  (proof). Here the community-server sign-in (b006, HELLO with the token) is that
- *                                  connection: Init succeeds when it is signed in. Next ping = now + 30 s.
- *   slot 1 f_3845bc Update         ping 325 every 30 s; the received messages 305 306 308 310 312 313 315 317 319 321 324
- *                                  (sizes and fields below); a lost connection returns -1 (PS3: poll error)
- *   slot 2 f_3831a0 Shutdown       PS3 closes the matchmaking socket; here the received-message buffer is dropped (the
- *                                  community connection stays up for leaderboards / friends, which use it too)
- *   slot 3 f_3835f8 AttachSession  4 bindings, session +8 = backend (f_37efe0 = PS4 0x7a2780)
- *   slot 4 f_3836c0 Create         RoomCreate 303 (232 bytes)
- *   slot 5 f_385394 Search         RoomSearch 309 (36 bytes); results arrive as 310
- *   slot 6 f_3842b0 Join           RoomJoin 304 (88 bytes)
- *   slot 7 f_3841ac Leave          RoomLeave 307 (16 bytes), room 0, ClearMembers
- *   slot 8 f_38407c SetAttr        SetAttrFlags 318 (value, mask 3) when the attribute changes
- *   slot 9 f_383fb0 Kick           Kickout 311
- *   slot 10 f_383eec Promote       Promote 316
- *   slot 11 f_383de8 RoomFlags     SetRoomFlags 320, or without a room (host) session +0x204 / +0xf0 directly
- *   slot 12 f_383c88 MemberData    session +0x12f0 / +0x12f4, MemberSetData 314
- *   slot 13 f_385540 SetAttr4      SetAttrFlags 318 (value 4 or 0, mask 4)
- *   slot 14 f_383b28 HostRank      HostRank 322 (16 + 2n bytes), or without a room session +0xe0 = 1
- *   slot 15 f_3852b4 RoomNameAuto  session name +0x20 = "%s.%lld" (online id, network time), SetRoomName 323
- *   slot 16 f_383110 RoomName      SetRoomName 323 with the session name +0x20
- * Messages (offsets as PS3; little endian here, both ends are this port and the community server; ONLINE-IFACE-C.md):
- *   301 ClientHello 48, 302 ServerHello 16, 303 RoomCreate 232, 304 RoomJoin 88, 305 RoomJoined 160 + n x 104 (member
- *   record: name[36], u16 id +36, u8 nat +38, u8 data length +39, data[64] +40), 306 MemberJoined 120, 307 RoomLeave 16,
- *   308 RoomLeft 24, 309 RoomSearch 36, 310 RoomSearchResult 16 + n x 56, 311 Kickout 16, 312 Kickedout 16, 313
- *   RoomDestroyed 16, 314 MemberSetData 80, 315 MemberUpdatedData 80, 316 Promote 16, 317 OwnerChanged 16, 318 SetAttrFlags
- *   16, 319 UpdatedAttrFlags 16, 320 SetRoomFlags 16, 321 UpdatedRoomFlags 16, 322 HostRank 16 + 2n, 323 SetRoomName 144,
- *   324 UpdatedRoomName 144, 325 Ping 4, 326 ClientHello2 8 (sizes from f_3831dc's table, numbers from the send / receive
- *   code). Each one travels as one community-server frame 0x0400 + (type - 300) (client to server, no reply) or push
- *   0xC400 + (type - 300); the payload is the message itself. The client appends pushes to the receive buffer and Update
- *   parses them exactly as PS3 parsed its TCP stream.
- * Session (PS3 -> PS4, from Session Init f_37ef48 = 0x7a2360, f_37efec = 0x7a2790, match search 0x6a6690 / 0x6a6830):
- *   +0xc pool -> +0x14, +0x10 room -> +0x18, +0x18 name[128] -> +0x20, +0x99/+0x9c create done/result -> +0xa1/+0xa4,
- *   +0xa4/+0xa8 search done/result -> +0xb0/+0xb4, +0xac/+0xb0/+0xb4 join done/result/joined -> +0xb8/+0xbc/+0xc0,
- *   +0xb8/+0xbc leave done/result -> +0xc8/+0xcc, +0xd0 rank done -> +0xe0, +0xd8 name done -> +0xe8, +0xe0 flags set ->
- *   +0xf0, +0xe8 game type -> +0xf8, +0x1f4 room flags -> +0x204, +0x1fc capacity -> +0x20c, +0x208 result count -> +0x218,
- *   +0x210 results (56 each: room +0, host name +8, +0x2c, +0x34) -> +0x220 (0x6a6830 reads +0x220 + 0x38 i), +0x16f8 host
- *   id -> +0x12e8, +0x16fc attribute -> +0x12ec, +0x1700/+0x1704 member data -> +0x12f0/+0x12f4. Session vtable callbacks
- *   PS3 vt+4k = PS4 slot k: 1 created, 2 joined, 5 lost, 6 kicked, 7 owner changed.
- * Deviations, each for a PS4 / community-server reason:
- *   - The session cookie in 303 / 304 / 309 and in 305 / 310 (PS3: the 32-bit session pointer, echoed by the server) is the
- *     binding index + 1 here (PS4 pointers are 64-bit); an unknown cookie is consumed and ignored (PS3 would use it).
- *   - Region / languages (sceNpManagerGetAccountRegion / GetMyLanguages, RoomCreate +16, RoomSearch +32): no NP account, 0.
- *   - "%s.%lld" network time (f_2bb528, NP time): the clock 3 tick count (the name only has to be unique per player).
- *   - The ND ClientHello / ServerHello / ClientHello2 handshake is the community sign-in (the server knows the profile).
- * Not ported: the per-binding room server and socket objects f_385614 builds (no online slot uses them).
- * Diagnostics eb[128..159]: [128] backend address low, [129] online NetInits, [130] Init result, [131] slot calls, [132] last
- *   slot, [133] messages sent, [134] last sent type, [135] messages received (parsed), [136] last received type, [137]
- *   pings, [138] creates, [139] joins, [140] searches, [141] leaves, [142] search results, [143] members added, [144]
- *   members removed, [145] kicked / destroyed, [146] owner changes, [147] receive buffer overflows, [148] unknown cookies,
- *   [149] Update errors (not signed in), [150] online NetInit state, [151] sign-in wait ticks. */
+/* ===== b014: multiplayer over the internet: the online backend =====
+ * The same slots as the LAN backend (b010), for rooms that live on a server: PS4 has the calls but nothing behind them. The
+ * messages go through the signed-in connection to the community server (b006), which leaderboards and friends use too.
+ *    0 start              ready when the player is signed in; first ping after 30 s
+ *    1 every frame        a ping every 30 s, reads what the server sent; -1 when the connection is lost
+ *    2 stop               forgets unread messages; the connection stays for the other services
+ *    3 use a session      session +8 = the backend, at most four sessions
+ *    4 make a room 303    5 search 309 (answer 310)    6 join 304    7 leave 307
+ *    8 session attribute 318 (mask 3), when it changes    9 kick 311    10 make another member the host 316
+ *   11 room flags 320; without a room the session's own fields (+0x204, +0xf0)
+ *   12 member data 314 (session +0x12f0 / +0x12f4)    13 attribute 318 (value 4 or 0, mask 4)
+ *   14 order of the next hosts 322; without a room only session +0xe0 = 1
+ *   15 room name from the player's name and a time, 323    16 room name from session +0x20, 323
+ * Messages (little endian; sizes in bytes): 301 hello 48, 302 its answer 16, 303 room 232, 304 join 88, 305 joined 160 + 104
+ * per member (name[36], u16 id +36, u8 NAT +38, u8 data length +39, data[64] +40), 306 member joined 120, 307 leave 16, 308
+ * left 24, 309 search 36, 310 results 16 + 56 each, 311 kick 16, 312 kicked 16, 313 room closed 16, 314 member data 80, 315
+ * changed member data 80, 316 new host 16, 317 host changed 16, 318 attribute 16, 319 changed 16, 320 room flags 16, 321
+ * changed 16, 322 next hosts 16 + 2 each, 323 room name 144, 324 changed 144, 325 ping 4, 326 second hello 8. A message
+ * travels in a frame 0x0400 + (number - 300) to the server and 0xC400 + (number - 300) from it. The hellos are not needed:
+ * signing in replaces them.
+ * Session fields besides those of b010: +0x14 pool, +0x20 room name (128), +0xb0 / +0xb4 search done, result, +0xc8 / +0xcc
+ * leave done, result, +0xe0 order sent, +0xe8 name sent, +0xf0 flags set, +0xf8 game type, +0x204 room flags, +0x218 number of
+ * results, +0x220 results (56 bytes each: room +0, host's name +8, +0x2c, +0x34), +0x12ec attribute. The game's functions for
+ * news of a room are slots of the session's own table: 1 made, 2 joined, 5 lost, 6 kicked, 7 host changed.
+ * Own choices: a request carries the session's number + 1, so that the answer finds its session (answers with an unknown
+ * number are dropped); region and languages are 0; the time in a room's name is a tick count, it only has to differ.
+ * Diagnostics eb[128..159]: [128] backend address low, [129] starts, [130] result of the start, [131] slot calls, [132] last
+ *   slot, [133] messages sent, [134] last sent number, [135] messages received, [136] last received number, [137]
+ *   pings, [138] rooms made, [139] joins, [140] searches, [141] leaves, [142] search results, [143] members added, [144]
+ *   members removed, [145] kicked or closed, [146] host changes, [147] receive buffer overflows, [148] unknown session
+ *   numbers, [149] frames without a sign-in, [150] state of the online start, [151] ticks waited for the sign-in. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 typedef struct {
  void *vt;
@@ -7084,12 +6685,9 @@ EXT __attribute__((used)) static int64_t onb_s_nop(void){return u3x_onb_s_nop();
 static uint8_t onb_mode EXT_BSS;          /* Play Online chosen (PS3: NetInit's LAN argument 0) */
 #define ONB_ON (X.eb[0]&0x10)             /* U3MP_ONLINE_MM=1 */
 static void onb_fail_dialog(uintptr_t base,ProfileState *s){u3x_online_failed(base,s);}   /* v7.178 C++ */
-/* PS4 named callback 0x66e500 = PS3 1.19 f_296628 ("Play Online" 0xed9d8ae1 / 0x97beb44e, registered at 0x281f7c / 0x281f9c):
- * f_9abcf0(0x13a1b80) (HDD / install check), then NetInit f_295c14(user, LAN 0); NetInit 0 (failure: online network check
- * 0x295eb8..0x295f00 -> f_26e5e4(menu, 0x88a082af, 0xc6467f2d, 0, 0, 0, 0xe1e040aa)) -> NetShutdown f_280f68. The profile
- * pick of the LAN path comes first here (the community sign-in needs the profile name; PS3 used the PSN online id), so Play
- * Online opens PAGE_LAN_CHOOSE_PROFILE 0x4608c1ad like the LAN choice does and NetInit runs at the usual startup point.
- * No server configured = PS3's network failure: the dialog, nothing initialised (so the shutdown has nothing to undo). */
+/* The "Play Online" buttons (0xed9d8ae1, 0x97beb44e; PS4 callback 0x66e500). Signing in needs the name of a profile, so the
+ * button opens the page with the profiles first (0x4608c1ad, the same as for LAN), and multiplayer starts after the choice.
+ * Without a server the player gets the message that the online service cannot be reached (0x88a082af), and nothing starts. */
 EXT static void onb_play_online(uintptr_t base,ProfileState *s){
  if(u3x_svc_play_gate(base,s))return;   /* v7.254 svc: content rating, ban (SPEC-services R15 / R9) */
  u3x_play_online(base,s);}   /* v7.178 C++ */
@@ -7107,29 +6705,16 @@ EXT static int onb_lan_flag(void){return !(onb_mode==1&&ONB_ON);}   /* b044: off
 static void *onb_mgr(uintptr_t base){return onb_obj(base);}
 #pragma clang section text="" rodata=""
 /* ===== end agent B b014 ===== */
-/* ===== agent B b044: Play Online in offline mode (the empty online tab) =====
- * Why the page was empty: without U3MP_ONLINE_MM the named callback 0x66e500 ("Play Online", PS3 1.19 f_296628, buttons
- * 0xed9d8ae1 / 0x97beb44e) is still the frozen shell's jump 0x2050100 -> 0x2051000(base, 0). From PAGE_MULTIPLAYER_CHOICE
- * 0x1e66a744 that shell code shows PAGE_MULTIPLAYER 0x53cbb5f2 directly, with no NetInit. So 0x17d5c61 (PS3 0x122d655,
- * MP active) stays 0, the datasource dispatcher (0x76403e..0x76405f) answers "" for every source, and LIST_MAIN_MENU, the
- * profile box and the rest render empty. PS3 never opens the page that way: f_296628 runs NetInit(user, 0) f_295c14 first.
- * Now: the kind-90 hook is in every build (U3MP_ONLINE_MM=1 or U3MP_ONLINE_OFFLINE != 0), so Play Online always goes
- * through the PS3 path (profile page, Connecting, NetInit, lobby). The b014 hook took every call of the callback; calls
- * from other pages now go on to the shell as before (onb_shell_route).
- * Offline mode (user request; PS3 would stop at its network-failure dialog 0x88a082af instead): with no community server
- * (U3MP_ONLINE_MM off, no server configured, or the sign-in failing) Play Online still opens the online lobby:
- *   - NetInit runs on the LAN backend (0x17d5c60 = 1: no online backend exists to drive net +4 = 0), so 0x17d5c61 is set
- *     and every lobby datasource answers;
- *   - LIST_MAIN_MENU answers the PS3 1.19 online table 0x11d0104 (b016/b017: Find Game, Custom Game, Profile, Community,
- *     Options, Splitscreen) instead of the LAN table;
- *   - Find Game (matchmaking, which needs the server) shows PS3's online network-failure dialog f_26e5e4(menu,
- *     0x88a082af, 0xc6467f2d, 0, 0, 0, 0xe1e040aa), the text PS3 shows when the online service cannot be reached,
- *     instead of opening PAGE_PLAYLISTS (net mode 1) for a matchmaking that cannot start;
- *   - Custom Game, Profile, Options and Community work as in the LAN lobby (Custom Game hosts on the LAN backend).
- * U3MP_ONLINE_OFFLINE=0 (eb[1] bit11, byte 0x4055 bit3): no offline mode. Play Online with no server then shows the PS3
- * failure dialog (with U3MP_ONLINE_MM=1), or keeps the old shell jump (without it: the empty page again).
+/* ===== b044: "Play Online" always starts multiplayer first =====
+ * The online page once opened empty: in builds without U3MP_ONLINE_MM the button went straight to the lobby page 0x53cbb5f2
+ * while multiplayer was still off (0x17d5c61 = 0), and then every list answers with an empty text. So every build has the
+ * kind-90 hook, and Play Online always goes: profile page, Connecting page, start, lobby. Calls of the same callback from
+ * other pages still go on to the game's old code (onb_shell_route).
+ * The offline mode that this part once had (the online lobby on the LAN backend, U3MP_ONLINE_OFFLINE, eb[1] bit 11) is
+ * switched off: no lobby without a server (op03). Where it is still tested: Find Game would show the message 0x88a082af, and
+ * the other rows would work as on LAN.
  * Diagnostics: eb[150] = 7 when a failed sign-in fell back to offline; k44_d[0] offline entries, [1] offline Find Game
- * refusals, [2] calls handed to the shell (from PAGE_PROFILE). */
+ * refusals, [2] calls handed to the old code (from PAGE_PROFILE). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t k44_d[4] EXT_BSS __attribute__((used));
 EXT static int onb_offline_ok(void){return 0;}   /* op03: no lobby without the server (was U3MP_ONLINE_OFFLINE, eb[1] bit11) */
@@ -7200,17 +6785,12 @@ static void onb_probe_tick(uintptr_t base){
 static void onb_addr_reset(void){onb_naddr=0;onb_probe_at=0;}
 #pragma clang section text="" rodata=""
 /* ===== end agent B b015 ===== */
-/* ===== agent B b016: the online lobby rows' actions =====
- * PS3 1.19 catch-all f_2902e8 (named callback, registered at 0x281f5c) and Menu::OnButton f_269c70:
- *   0x649e809a Find Game (0x290a1c): net +0x3d4 (PS4 0x17d603c, net game mode) = 1, menu +5776 (PS4 0x17bf714, menu user)
- *     = 0, ShowPage(menu, 0x0b7714b5 PAGE_PLAYLISTS)
- *   0x8891e664 Community (0x291124): ShowPage(menu, 0xdb53e8ff PAGE_MENU_COMMUNITY)
- *   (0x18a37d58 Store, OnButton 0x269e74 -> PAGE_PSN_STORE: row removed in b017, user decision)
- *   catch-all 0xa0448333 (0x2914f8, start matchmaking): party host (f_37f1f8(<PS3 party session>)): party message 0x118 (f_35feb0)
- *     with the match room id (0 unless the match session's leave-done byte +0xb8 = PS4 +0xc8 is set), net state
- *     0x122c23c = 20 (PS4 0x1b68810), its clock 0x122c240 = clock 3 (0x1b68814), ShowPage(0xe35f0f1a
- *     PAGE_MULTIPLAYER_MATCHMAKING), f_34e6ec(0xe35f0f1a, 0xea2119f2) = PS4 0x751aa0; otherwise f_35fce4(party)
- *     (+0x1334 = 1) and f_26eecc(menu, 0) = PS4 0x652200; then f_37eff8(match) = match backend slot 7.
+/* ===== b016: what the rows of the online lobby do =====
+ * Find Game (0x649e809a) opens the playlists (page 0x0b7714b5) for one user in net game mode 1 (0x17d603c). Community
+ * (0x8891e664) opens page 0xdb53e8ff. There is no Store row (the owner's decision, b017).
+ * Starting to search (action 0xa0448333) is up to the party's host: the party gets message 0x118 with the match room, the net
+ * state 0x1b68810 becomes 20 (its clock 0x1b68814 starts now), and the matchmaking page 0xe35f0f1a opens. Anybody else leaves
+ * the party instead and goes back. A match room that is still open is left.
  * Diagnostics eb[168]: last online row action, eb[169]: matchmaking starts. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static void onb_lobby_action(uintptr_t base,ProfileState *s,uint32_t action){
@@ -7219,29 +6799,18 @@ EXT static int onb_catch(uintptr_t base,ProfileState *s,uint32_t id){
  return u3x_start_match_catch(base,s,id);}   /* v7.140 C++ */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b016 ===== */
-/* ===== agent B b017: LIST_MATCHMAKING_VOTE (PAGE_MULTIPLAYER_MATCHMAKING 0xe35f0f1a, widget 0xdc6e89d8) =====
- * PS4 datasource table 0x16fb8c0: enum 0x50 -> 0x75c890, a RET stub (the PS4 build stripped the source). PS3 1.19 menu.bin gives
- * the widget enum 0x51 -> f_352108 (1.10 f_344f7c, registry enum 0x50). The widget is retagged (type 21, enum 0xcf, tag 0x4c414e50)
- * and answered here, 1:1 with f_352108. Ops are PS4 = 1.19 numbering; PS3 fields: +52 text -> set_text, [17] column -> [0x15],
- * [15] query -> [0x13], [11] answer -> [14], icon block [2..10] -> [2],[4..12] (as agent A's type 0x22 answer).
- * Globals: V = PS3 0x1241d48 -> PS4 0x17d7760 (same layout: [0],[1] bytes, +4, +8/+0xc candidates, +0x10/+0x14 counts; read by
- * PS4 0x75c190 / 0x74d610 / 0x743420), W = PS3 0x1241d6c -> PS4 0x17d7784 (paired through VOTE_DIFF f_351c00 = PS4 0x75c8a0),
- * net game manager 0x1235da0 -> 0x17cb060 (current net game s16 +0x5278 -> +0x661c, from f_309974 = PS4 inline 0x75cb1e;
- * difficulty byte +0x555c [1.10 +0x5c28] -> +0x6a48), selection 0x1243e30 -> mmv_sel (PS4's slot 0x1b6ac64, beside VOTE_DIFF's
- * 0x1b6ac60, has no reader: stripped with the source).
- * Gate (0x352128..0x352164, 0x352548): debug option 0x1244404+103 (PS4 debug struct 0x17d7a50; +0x67 lies in a qword PS4's ctor
- * 0x7501d8 zeroes, written by nothing in retail: 0) or V[0]; then f_34e7ec (current tab, fr_tab) == 0xbd1d2c53; then W[0] or W[1].
- * Callees (PS4 inlines them, so they are written out with PS4's tables):
- *   f_309904(mgr,i)  net game i: symbol 0x3b9a067d, entries 0xd0 (PS3 228); +4 playlist id, +8 name, +0xc game type
- *   f_303990(mgr,id) playlist: symbol 0x0dec97a4 (PS4 0x11f2e30 lookup), entries 0x98 (PS3 88), +0 id, +4 name, +8 subtitle
- *   f_303f18(mgr,i)  game type rules: symbol 0xf985c7b6, entries 0x58, +0 name; out of range -> PS3's zeroed default 0x123c8f8
- *   f_30b6d0(mgr)    co-op mode: f_30b348 = key (PS4 0x73f630, PS3 inline 0x30b360) searched in symbol 0xc1b0be0d (PS4 entries
- *                    0x68, PS3 92: +0 key, co-op word PS3 +36 = PS4 +0x28 compared with the co-op byte 0x17d6065 when the LAN byte
- *                    0x17d5c60 is set; key 0 takes the first entry); answer +0x28 != 0. PS4's own search 0x73f7d0 adds an unlock
- *                    test (0x17c3930+0x110[e+0x2c]) that 1.19 does not have, so it is not called.
- *   f_303694(n)      difficulty name 0xc07f185f / 0x461748d6 / 0xed7fc910 / 0xb0a09a11 / 0x36c8ca98, else ""
- *   f_24e7c4(fmt,..) PS4 0x62aa60 (vsnprintf into 0x1b676f0)
- * Diagnostics: eb[170] widgets retagged, eb[171] asks, eb[172] asks past the gate, eb[173] last op. */
+/* ===== b017: the vote for the next map (matchmaking page 0xe35f0f1a, widget 0xdc6e89d8) =====
+ * PS4's own list for it is empty (0x75c890), so the widget gets kind 0xcf with tag 0x4c414e50 and is answered here: the
+ * candidates with their map and picture, the game type, in co-op the difficulty (0xc07f185f, 0x461748d6, 0xed7fc910,
+ * 0xb0a09a11, 0x36c8ca98), and the votes. It only answers on its tab (0xbd1d2c53) while a vote is on.
+ * Answers go to: text through set_text, picture into event [2], [4..12], values into [14]; asked at [0x13], column at [0x15].
+ * PS4 data: vote 0x17d7760 (+8 / +0xc candidates, +0x10 / +0x14 counts), its state 0x17d7784, game manager 0x17cb060 (net game
+ * s16 +0x661c, difficulty +0x6a48).
+ * PS4 tables: net games 0x3b9a067d (0xd0 apart: +4 playlist, +8 name, +0xc type), playlists 0x0dec97a4 (0x98 apart: +0 id, +4
+ * name, +8 subtitle), game types 0xf985c7b6 (0x58 apart: +0 name), 0xc1b0be0d for "is this co-op" (0x68 apart: +0 key, co-op
+ * at +0x28). PS4's own search in that last table (0x73f7d0) also asks whether the player has unlocked the entry, which is
+ * wrong here, so it is not used.
+ * Diagnostics: eb[170] widgets retagged, eb[171] asks, eb[172] asks while a vote is on, eb[173] last question. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static void retag_mm_vote(uint8_t *page){
  u3x_retag_mm_vote(page);}   /* v7.212 C++ */
@@ -7257,32 +6826,17 @@ EXT static int mmv_source(uintptr_t base,int32_t *ev,ProfileState *s){
  return u3x_mmv_source(base,ev,s);}   /* v7.212 C++ */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b017 ===== */
-/* ===== agent B b018: lobby stage logout at match start / cinema, PS3 1.19 f_30e43c mode 3 kept =====
- * PS3 1.19 NetGameManager setup f_31ef18 (PS4 0x72b570) ends with the stage loader f_30e43c(mgr, arg2 && !arg6, arg3, mode)
- * (0x320760..0x320788; PS4 0x72d2ef..0x72d30f: 0x743420(mgr, sil = arg2 & ~r9b, mode)). Mode 3 with the bool set is the
- * logout (PS3 0x30e998..0x30e9fc = PS4 0x7435ab..): find the current stage (name at mgr+24260 = PS4 +0x74b8), hide it
- * (f_8b55ec(l, 0) = 0x10f25b0(l, 0)) and unwant it (f_8bb9e4(mgr, name, 0) = removal from the want list +0x28). The name is
- * kept. The LAN custom match start is PS3 f_327dec 0x327f84..0x327fa4 = PS4 0x74bbb0 0x74bd09..0x74bd27: ShowPage
- * (PAGE_CUSTOM_LOAD 0x69e10dad), then f_31ef18(mgr, 1, 0, 3, 0, 0). The replay load Enter does the same (PS3 0x277314 =
- * PS4 0x66a358). The stage comes back only through the next f_30e43c call with mode 1/2 (0x30e75c: copy the netgame map
- * entry's stage name, want {flags 3}, show) or the bool-0 path (0x30ea00), e.g. PS3 f_327dec's lobby cases 0x327eb8/0x327f0c
- * (mode 1/2) = PS4 0x74be60/0x74bc1f. The clear f_8bd07c (PS3 0x31fa6c; PS4 0x10ee740 at 0x72bd93) drops only entries
- * without flag bit 1, so it never touches the stage ({flags 3}).
- * What went wrong on this build: the helper's stage_tick (LIST_PLAYERS op 6, every draw of a page that lists players) wants the
- * named stage again whenever its want entry is missing. Between the native logout and the match state (0x17d1868 == 2) it
- * re-wanted the stage, so the lobby stage stayed loaded and visible through the match (coop-syria-stage in Syria,
- * desert-multi-stage in Desert, A's capture), was put into the match world (Havok packfile marked in place, +0x28 = 0xff),
- * and after the match the world rebuild of Start Cinema (reset 0xc984e0 -> world init 0x11509d0 -> 0x1133bf0) could not
- * re-add the used packfile: fault at 0x122551. PS3 has no per-frame re-want: the stage is gone during the match and is
- * loaded fresh afterwards.
- * Port: stage_tick no longer undoes the logout. When the current stage's want entry disappears while its name is unchanged
- * (and stage_tick had it wanted on its previous call), that is f_30e43c mode 3: stage_tick then leaves the stage alone
- * (no want, no show, no lobby camera) until a native path wants it again (entry back) or names another stage. Fallback (not
- * PS3, no PS4 evidence yet that the post-match mode 1/2 call runs on the LAN flow): after a match (state 2 seen while held),
- * 300 stage_tick calls outside state 2 with the entry still missing let stage_tick want it again (a fresh load).
- * Switch: U3MP_STAGE_LOGOUT=0 (eb[0] bit5) = old behaviour. U3MP_STAGE_LOGOUT_FALLBACK=0 (eb[0] bit6) = no fallback.
- * Diagnostics: eb[174] logouts seen, eb[175] released by a new stage name, eb[176] released by a native re-want, eb[177]
- * released by the fallback, eb[178] stage_tick calls skipped while held, eb[179] held stage sid. */
+/* ===== b018: the lobby's stage goes away when a match or a film starts =====
+ * The game takes the stage out of its list of wanted levels when a match or a film starts and asks for it again on the way
+ * back to the lobby. The helper's stage_tick (it runs with every page that lists players) saw the stage missing and asked for
+ * it again at once. So the stage stayed visible in the match, and the next film crashed (0x122551), because its collision
+ * data had been used by the match already.
+ * Now stage_tick sees that the entry went away while the stage's name stayed the same and leaves the stage alone until the
+ * game asks for it again or names another one. In case the game never does after a match: 300 calls after the match,
+ * stage_tick asks for the stage itself.
+ * Switches: U3MP_STAGE_LOGOUT=0 (eb[0] bit 5) = as before, U3MP_STAGE_LOGOUT_FALLBACK=0 (eb[0] bit 6) = never by itself.
+ * Diagnostics: eb[174] times the stage went away, eb[175] back with a new stage name, eb[176] back through the game, eb[177]
+ * back by itself after a match, eb[178] stage_tick calls skipped, eb[179] sid of the stage. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static uint32_t b18_on EXT_BSS,b18_sid EXT_BSS,b18_prev EXT_BSS,b18_was2 EXT_BSS,b18_idle EXT_BSS;
 EXT static int stage_logout_hold(uintptr_t base,ProfileState *s,const char *stage){   /* 1 = stage_tick returns now */
@@ -7304,64 +6858,29 @@ EXT static int stage_logout_hold(uintptr_t base,ProfileState *s,const char *stag
  return 0;}
 #pragma clang section text="" rodata=""
 /* ===== end agent B b018 ===== */
-/* ===== agent B b019: in-game round screens (Select scoreboard / end results), PS3 1.19 f_376b14 + f_3768cc + f_26748c =====
- * PS3 1.19 in-game update f_64efb8 (tail of the frame function f_64f288) runs, for screen 1 then screen 0, f_376b14(obj) and
- * f_3768cc(obj) on the round controllers 0x125c47c + i*116 (PS4 0x17dd670 + i*0x74, static init 0x796860), then f_585d0,
- * the camera setup and the menu draw f_26f874(menu 0x1226c20, camera). PS4 has none of f_376b14 / f_3768cc / f_26748c /
- * f_264a30 (the page ids 0xf650325d / 0x3d437466 occur only in the static init) but kept the slot setter f_37666c as 0x796640
- * (no callers; same code as 1.19), the HUD reads of the slot alphas (0xc36de5, 0xc37a1b, 0xc4a08f) and the natives
- * DcNetShowResults / DcNetHideResults (0x79e620 / 0x79e600, obj+0x6c). PS4's frame calls the menu draw 0x656e30 (= f_26f874,
- * proven by the 0x74ffceeb check, the 0x17c23a0 / 0x17c23a8 stores and the rdtsc timing) once, at 0x571235, with menu
- * 0x17bd080 and camera 0: value stub kind 77 there runs the PS3 pair for both screens first, then the replayed call.
- * Object (PS3 = PS4 layout, 4-byte fields): +0 u8 dead/spectating, +4 f32 objective alpha, slot i at +8+24i {+0 u8 on,
- * +4 f32 alpha, +8 f32 rate, +12 u8 dims the menu, +16 page id, +20 start time}, +0x68 previous NetGameManager state,
- * +0x6c show results. Slots: 0 scoreboard (Select), 1 none, 2 RESULTS, 3 scoreboard (1.19 init; PS4's 1.10 init leaves
- * slot 3 without a page, b020).
- * f_26748c (draw a menu page as an overlay with alpha and offset), ported with PS4's own renderer pieces, each proven:
- *   page list menu+0x390 (0xa0 entries, id +0x10; PS3 +752, 141, +12), as PS4 ShowPage 0x651940 scans it;
- *   draw context (PS3 f_264b50 = 1.10 f_2606d4, inlined by PS4 in f_266ca0 = 0x6588f0): 0x50 bytes {+0 menu+0x10,
- *   +8 transform (40 bytes, PS3 f_263fd4 layout), +0x30 {0,0,1280,720}, +0x40 ticks(0x17b4a90+0x114)/300, +0x44 menu+0xc==1,
- *   +0x48 menu+0x13fc}; f_2642e8 (transform product) and f_263fd4 (identity) are pure arithmetic, ported;
- *   f_2656e8 (navigation state from the pads) = 0x658050 (same test order and returns; datasource 0x769ba0 calls it as
- *   PS3 f_33ee48 calls f_2656e8 with (menu, 1, 0) and the same -3 range test);
- *   f_8950bc (command block "disable-joypad-%i-commands") = 0x10dda70, same arguments as PS3 0x2922bc = PS4 0x67e12e;
- *   page vtable slot 6 (+0x30) SetActive(1) and slot 2 (+0x10) Update({menu, state, dt}; dt +0xc = 0x17b4a90+0x11c = PS3
- *   0x11dfdb0+256, as 0x656f44 reads it for f_26f874);
- *   f_239294 (page layout, out = 3 blocks) = 0x624500 (PS3 trap "> 31 children" = PS4 assert menucontrolpage.cpp, constant
- *   114.0), f_239d20 (frame + prompts) = 0x627520 (same text ids 0x68730362 / 0xd9791b19 / 0x5be3b79b / 0xe22838bd);
- *   PS4 calls both from f_23a650 = 0x628b90 as (page, &ctx, &out) and (page, camera, &ctx, &ctx.transform, &rect);
- *   f_23704c (children, focused last with global alpha 0x16e8110 = 1.0 and f_254b08 = 0x63c430) is inlined by PS4 at the end
- *   of the page Draw (0x6272ff..0x6273bc): ported from there (child Draw = vtable +0x18 (child, camera, ctx)).
- *   Camera argument 0 everywhere, as PS4's frame passes it to 0x656e30.
- * Not reproducible on PS4, left out (each because PS4 has no counterpart):
- *   f_96e648(0x1386568) render-mode test (PS4's 0x628b90 dropped the matching f_23a650 branch at 0x23a708): taken as the
- *   normal mode; the camera setup f_743c98 / f_7471d8 / f_993c7c (PS4 sets the menu camera itself at 0x571208..0x571227,
- *   right before the hook); the text flush f_9a4bac (PS4's f_239d20 copy 0x627520 dropped its f_980ad8 call too);
- *   the byte 0x1229ea8 (only PS3 0x292238 sets it; PS4's copy 0x67e107 does not, so it is always 0);
- *   screen 1: PS4 draws the menus of screen 0 only (0x17bfa10 is never passed to 0x656e30), so f_3768cc draws for screen 0
- *   and only counts screen 1 (eb[186]); f_376b14 runs for both as on PS3.
- * f_264a30(menu, a): if !menu+1932 { +1924 = a; +1932 = 1 } = PS4 menu+0xdd4 / +0xdcc (what 0x656e30's inlined f_2652b8
- * reads and clears at 0x657091..0x6570f0).
- * f_376b14 globals: NGM state +21532/+21536/+21540/+21812/+22204 = +0x6808/+0x680c/+0x6810 (0x677126 = PS3 0x29c29c)/
- * +0x6a24/+0x6cb0 (setter 0x747d80 = f_310d50); f_3025a0 = mgr+0x370+8i; f_301a58 = MP active && i <= 9 ? mgr+0x390+0x9c0i;
- * f_367258 dead = +0x3a0 < +0x39c; f_3671a8 = handle +0x388 (1.10 +0x338); f_36c754 = MP active && co-op && team (+0x21c)
- * == 1, AI id +0x600; process handle 0x13be580 = 0x1b3ee38; f_9555d0 = 0x1197380 (result {v0, v1, type}); f_959844 /
- * f_958ba8 = state id obj+0x80 -> [0] -> +0x10 -> +0x18; f_393134 = MP active && (debug +182 || 0x17f2fc0 == 3); debug
- * 0x1244404 = 0x17d7a50 (+100, +84); film byte 0x122d848+8116 = 0x17c5b70; 0x11dfadc = 0x17b4a48 (+18 -> +0x17, +24 ->
- * +0x20); pads 0x11dfdb0+1932+i*436 = *(0x16e2fa0)+0x7e0+i*0x1d8, +148/+156 = +0x94/+0x9c, PS3 bit 0x2000 (Select) = PS4
- * 0x100000 and 0x4000 = 0x2 (PS4's own translation in 0x658050: (0x5000)==0x1000 -> (0xa)==8, 0x2000 -> 0x100000).
- * Staging: b019 let only slot 0 switch on. agent B b020: all slots (RESULTS when DcNetShowResults in state 3, the type-10
- * and state-5 scoreboards, co-op and debug paths of f_376b14 as ported in b019); U3MP_RESULTS_SLOT0=1 (eb[0] bit7) keeps
- * the b019 restriction (slot 1..3 'on' calls counted in eb[188] and dropped). Slot 3's page: 1.19 f_3767a0 stores the
- * scoreboard 0xf650325d at +96 (0x3767fc..0x37682c), PS4's 1.10-based static init 0x796860 stores 0 (+0x60 / +0xd4): set
- * once per object at the first MP frame (eb[191] counts it; nothing else on PS4 writes these words).
- * Objective alpha (+4) is not kept: nothing reads it, neither on PS4 (HUD reads +0xc, +0x24, +0x6c only: 0xc36dec,
- * 0xc37a22, 0xc4a096) nor in PS3 1.19 (all fifteen 0x125c47c sites checked), and its input f_304394 needs the character flag
- * bits obj+664, which have no known PS4 offset. f_376b14 keeps writing +0x68 (previous state) as PS3 does.
- * Switch U3MP_RESULTS=0: no stub (PS4 as before).
- * Diagnostics: eb[180] hook frames, [181] f_376b14 runs, [182] overlay pages drawn, [183] draws refused (no page / bad
- * pointer / menu active), [184] last page drawn, [185] Select toggles, [186] screen-1 draws not drawn, [187] dim requests,
- * [188] slot 1..3 'on' calls held back, [189] callee check failures, [190] last slot-0 alpha bits. */
+/* ===== b019: the scoreboard with Select, and the results after a round =====
+ * PS4 has no code left that opens or draws these pages during a match. The value stub of kind 77 (0x571235, where the frame
+ * draws the menu) works out what each screen shows and draws it before the menu.
+ * What the player sees: Select shows and hides the scoreboard (page 0xf650325d); the results and scoreboards of the end of a
+ * round or match open and fade by themselves; while one is open the menu behind it can be dimmed.
+ * Each screen has an object at 0x17dd670 + screen * 0x74: +0 u8 dead or watching, +4 f32, four pages from +8, 24 bytes each
+ * {+0 u8 on, +4 f32 how visible, +8 f32 speed, +12 u8 dims the menu, +16 page, +20 start time}, +0x68 the last game state,
+ * +0x6c "show the results" (set by DcNetShowResults and DcNetHideResults). Pages: 0 scoreboard of the Select button, 1 none,
+ * 2 results, 3 scoreboard; PS4 leaves number 3 empty (+0x60), so the helper fills it in once (eb[191] counts that).
+ * Drawing a page over the game uses PS4's own menu code: the page list menu+0x390 (0xa0 apart, id at +0x10), layout 0x624500,
+ * frame and prompts 0x627520, its children with their own draw functions, input 0x658050, and commands of the pad off
+ * while a page needs it (0x10dda70). The menu's dimming is menu+0xdd4 / +0xdcc.
+ * Other PS4 fields: game manager +0x6808, +0x680c, +0x6810, +0x6a24, +0x6cb0, local players +0x370 + 8 * i, players +0x390 +
+ * 0x9c0 * i (dead while the last appearance +0x3a0 is older than the death +0x39c); film being recorded 0x17c5b70; pads
+ * *(0x16e2fa0)+0x7e0 + i * 0x1d8 (held +0x94, new +0x9c; Select = 0x100000).
+ * Limits: PS4 draws the menu of screen 0 only, so screen 1 is worked out but only counted (eb[186]). The +4 value is not kept,
+ * because nothing reads it.
+ * b020: all four pages can open; U3MP_RESULTS_SLOT0=1 (eb[0] bit 7) allows only the Select scoreboard (eb[188] counts the
+ * others).
+ * Switch U3MP_RESULTS=0: no stub, no such pages.
+ * Diagnostics: eb[180] hook frames, [181] runs, [182] pages drawn, [183] draws refused (no page, bad pointer or menu open),
+ * [184] last page drawn, [185] Select presses, [186] screen-1 draws not drawn, [187] dim requests, [188] pages 1 to 3 held
+ * back, [189] checks of PS4's functions failed, [190] last visibility of page 0 as bits. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 /* v7.208 C++: f_376b14 / f_3768cc and their helpers are u3x_r19_* in u3x_fixes.cpp */
 EXT static void ol01_tick(uintptr_t base);
@@ -7369,94 +6888,48 @@ EXT static void rc_auto_tick(uintptr_t base);
 EXT static int r19_frame(uintptr_t base,ProfileState *s){return u3x_r19_frame(base,s);}
 #pragma clang section text="" rodata=""
 /* ===== end agent B b019 ===== */
-/* ===== agent B b021: level collision re-add after a physics world rebuild (Start Cinema fault 0x122551) =====
- * PS3 1.19 world init f_8f2f04 re-adds every listed level (loop 0x8f3980..0x8f39ac -> f_8f64d8; the list add tail-calls
- * f_8f64d8 at 0x8f68e8). f_8f64d8 gets the level's collision shape from f_8f5c38, which allocates a new 112-byte mesh shape
- * and fills it from the level's resident ND tree data (+32..+60 of entry+64): nothing in it is one-shot, so a level that
- * stays loaded across a world teardown is simply added again.
- * PS4 keeps level collision as a Havok packfile: the level add 0x1133bf0 (= f_8f64d8; same "Level %s does not have new
- * collision mesh format" error 0x14a56af / PS3 0xde4bb8, callers world init 0x11509d0 at 0x115131e and the list add at
- * 0x1133bd1) validates (0xdf800) and then LOADS (0xdfcd0) the blob entry+0x70 -> +8 on every add. 0xdfcd0 applies the
- * pointer fixups in place and sets header +0x38 bit 0; with the bit already set it returns 0 (0xdfd2d..0xdfd30). Nothing
- * clears the bit (world destroy 0x11515a0..0x115167d removes each listed level with 0x11345c0 and keeps the list), so a
- * level added to one world and still listed when the next world is built gets contents 0: 0x1133ebd passes it to
- * removeReference 0x122540, which faults at 0x122551 (cmp word [rdi+8]). That is the Start Cinema case: the lobby stage is
- * re-wanted natively at the match end and added to the dying match world, and the cinema's world init re-adds it.
- * Port of the PS3 behaviour: at the load call 0x1133c6c (kind 78), if the blob is already loaded its contents are still
- * valid in place (packfile objects are not reference counted, memSizeAndFlags 0, and 0x11345c0 only removes the rigid
- * body), so answer the address 0xdfcd0 returned the first time: blob + section[+0x18].absoluteDataStart (+0x40 + 0x30*i +
- * 0x14) + contentsSectionOffset (+0x1c), exactly 0xdfd90..0xdfd9d / 0xe0011..0xe0015. A first load runs PS4's own 0xdfcd0.
- * The other packfile users either keep the pointer and load once (0x1135900 = PS3 f_8f4430 guards with +8, as PS3 does at
- * 0x8f485c) or run once per actor login (0x1134af5 / 0x1134ee8 / 0x11352c2 / 0x11355b5); they are not changed.
- * Switch: U3MP_HK_REUSE=0 leaves the stub out. eb[192] load calls seen, [193] reuses, [194] reuse refused (header check),
- * [195] last contents offset, [196] low 32 bits of the last reused blob. */
+/* ===== b021: a film can start after a match (crash 0x122551) =====
+ * PS4 can load the collision data of a level only once: the loader (0xdfcd0) changes the data in place, marks it as used
+ * (header +0x38 bit 0) and gives nothing back the second time. A level that stays loaded while the physics world is built
+ * again, as the lobby's stage at the start of a film, then crashed the game.
+ * The data are still good, so the stub of kind 78 (at the load call 0x1133c6c) answers with the address the first load gave:
+ * the place of the contents that the data's own header names (section entries from +0x40, 0x30 apart, start at +0x14; section
+ * number at +0x18, offset at +0x1c). The first load is the game's own.
+ * U3MP_HK_REUSE=0 leaves the stub out. eb[192] load calls seen, [193] reuses, [194] reuse refused (header check), [195] last
+ * contents offset, [196] low 32 bits of the last reused data's address. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static int hk21_load(uint64_t *r){return u3x_hk21_load(r);}   /* r2 S08 C++ */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b021 ===== */
-/* ===== agent B b022: the "multi-player-cinema" system module config (Start Cinema assert pNewConfig, memory-ps4.cpp:172) =====
- * PS3 1.19 registers its system module configs at boot with f_721ddc(name, module list) (0x594dc..0x59584): always-loaded,
- * menu, single-player, multi-player (0x11ce798), multi-player-cinema (0x11ce888), twitter, init-https, debug-only, fma,
- * psn-store. The cinema init f_2739bc pushes "multi-player-cinema" (f_722fbc at 0x273a1c) and the cinema exit pops it.
- * PS4 kept the push (cinema init 0x666940: PushSysModuleConfig 0xd9f400 at 0x66699f, string 0x145e698) and the pop
- * (0xd9f580 at 0x666c44) but registers one config only, "single-player" (inline in the game init 0x5ac26f / 0x5aceef,
- * list 0x16fb760, then pushed by 0xd9f670 at 0x5aca94), so the push finds nothing and asserts (0xd9f4b2..0xd9f4e5).
- * The table: base 0x1809440, 0x30-byte entries {char name[32], +0x20 module list, +0x28 value the push copies to
- * 0x18096e8}, count 0x1809620, max 10 (0xd9f33a); same layout as PS3's 40-byte f_721ddc entries.
- * Module list: PS3's configs are switched sets on top of the permanently pushed always-loaded set. PS4 has no such split:
- * its one config, single-player (FIBER, LIBIME, MOUSE, APP_CONTENT, VIDEO_RECORDING, VIDEO_DECODER2, JPEG_ENC, JPEG_DEC,
- * PNG_ENC, PNG_DEC, MSG, REMOTE_PLAY, TROPHY), is the whole PS4 set and is never switched (PS4 dropped PS3's
- * "multi-player" pushes 0x285338 / 0x288668 / 0x295d20 too). Every PS3 cinema module with a PS4 counterpart (PNG/JPG
- * decoder, JpegEnc, PNG Encoder, Video Recording) is already in it; PhotoExport, Mic, Voice and NP Util have no module in
- * any PS4 config. So the PS4 form of the PS3 cinema config is single-player's own list: the push then switches no module
- * (0xd9fcf0 unloads only modules missing from the new list and loads only new ones) and the pop restores single-player.
- * The registration is done at the push site, before the replayed call (kind 79 at 0x66699f), once: the table is read
- * only by the push. If single-player is not in the table, PS4's list 0x16fb760 is used. A full table is left alone (the
- * original assert follows). Switch: U3MP_CINEMA_CONFIG=0 leaves the stub out. eb[197] registrations, [198] refused
- * (table full), [199] cinema pushes seen. */
+/* ===== b022: the cinema's list of system modules (crash at Start Cinema, memory-ps4.cpp:172) =====
+ * The cinema switches to a list of system modules named "multi-player-cinema", and PS4 knows only one list, "single-player",
+ * so the game stopped. That one list holds everything the cinema needs on PS4. The helper adds an entry of the cinema's name
+ * that points to the same list, so nothing is loaded or unloaded, and leaving the cinema goes back as usual.
+ * The table: 0x1809440, ten entries of 0x30 bytes {char name[32], +0x20 module list, +0x28 value}, count 0x1809620. The entry
+ * is added once, right before the game looks for it (kind 79 at 0x66699f). Without a "single-player" entry the game's list
+ * 0x16fb760 is used; a full table is left alone.
+ * U3MP_CINEMA_CONFIG=0 leaves the stub out. eb[197] entries added, [198] refused (table full), [199] cinema starts seen. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static int sk22_push(uintptr_t base,uint64_t *r){return u3x_cinema_config_push(base,r);}   /* r2 S04 */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b022 ===== */
-/* ===== agent B b023: film-playback HUD tab bar, update half (PS3 1.19 f_664c7c), at PS4's trap 0xc3534d =====
- * PS3 1.19 HUD draw f_66e4c4, 0x66ed08..0x66ed4c: if NGM+21812 { if (HUD flags & 0x80000) && !*(0x11dfadc+24)
- * { f_664c7c(hud+8660); f_667f0c(hud+8660); } }. PS4's HUD draw (hud-net.cpp Draw, 0xc32ba0) keeps the test (flags
- * 0x80000 at 0xc3532c, NGM+0x6a24 at 0xc35320, *(0x17b4a48+0x20) at 0xc35346) but has int 0x41; int 0x41 where the two
- * calls were (0xc3534d), so film playback faults about 13 s in. PS4 kept the element (hud+0x2408): its tab builder
- * 0xc3dba0 (= PS3 f_6651a8, called once by the HUD init 0xc31ac2 as PS3 f_66d0b8 calls f_6651a8 at 0x66d1c0) and the
- * "NGM+21812 == 0" reset at 0xc35353 (= PS3 0x66f61c: +0 = 3, +4 = 3.0, +8 = 0, alpha = 1.0).
- * Element layout (PS3 -> PS4): +0 cursor, +4 smoothed cursor, +8 pending page; 14 entries of 24 bytes at +12 {+0 page,
- * +4 second page, +8 text id, +20 id} (same on PS4: 0xc3dba0 writes +0xc..+0x15c); +348 count = +0x15c; visible list
- * +352 (14 x 4) = +0x160 (14 x 8); +408 visible count = +0x1d0; +412 alpha = +0x1d4 (0xc3535e); +416 time = +0x1d8.
- * f_664c7c, 1:1. Globals, each proven:
- *   0x139f79c+18 (screenshot in progress) = 0x1acab60+0x13 (set after "%s/screenshot" at 0xf1ad37 as PS3 0x99f72c,
- *     cleared at 0xf1a1c8, static init 0xf1b2fe);
- *   0x12bffd0+36 (display width) = 0x18c6b34+0x24 (PS4 0x659433 computes min(1.4, 1280/width) as PS3 0x2661c0);
- *   f_96e6e0(0x1386568) (render mode 4): no PS4 counterpart (b019: PS4 dropped the 0x1386568 render-mode tests), false;
- *   NGM+22204 / +22205 = 0x17cb060+0x6cb0 / +0x6cb1 (the 22205 writes 0x322ddc / 0x322e1c = 0x73cb43 / 0x73cbbd);
- *   film state 0x122d848 = 0x17c3ba8: +7764 = +0x1e68 (camera mode; set 1 by the tab action, PS3 0x279718 = PS4
- *     0x667dd4), +792 = +0x31c (bit 0, read before the NGM+22205 clear, PS3 0x322db8 = PS4 0x73cb2a);
- *     +8502 ("edited", set by the 0x38231b34 action at PS3 0x279a2c): PS4's action 0x668ed4 and cinema init 0x666940
- *     dropped the store, nothing on PS4 has the byte, so it reads as 0;
- *   0x122c1a1 / 0x122c1a2 = 0x17c3571 / 0x17c3572 (both set by the same actions, PS3 0x27a5d0 = PS4 0x66803b);
- *   f_2b6d7c(0x122f980) = *(0x17c5cf8+8) != 0 (0x122f980 = 0x17c5cf8: f_2b796c reads +4 / +152, its PS4 copy 0x6a3130
- *     reads +8 / +0x9c; f_2b7ed4 = 0x6a2110 at 0x668f55);
- *   pad 0 = 0x11dfdb0+1932 = *(0x16e2fa0)+0x7e0, edge +148 / held +156 = +0x94 / +0x9c; bits (from f_2656e8 = 0x658050):
- *     PS3 0x80 (confirm) = 0x2000, 0x20 (cancel) = 0x4000, 4 (up) = 0x80, 8 (down) = 0x20;
- *   f_894bec (auto-repeat) is inlined by PS4 (0x6581d6..0x6582f1: press times +0xbc, clock *(0x1b24b98) + pad+0xa8 * 64,
- *     ticks +0x54 / +0x70, 1/300): ported with that layout (PS3: +184, 0x12fd4bc+12 + n*56 + 68, +12 / +40);
- *   sound f_7cbb78 / f_958090 = 0x1007610 / 0x119b250 (as PS4's f_37666c copy 0x796640 plays its sounds);
- *   ticks 0x11dfdb0+248 = 0x17b4a90+0x114; menu 0x1226c20 = 0x17bd080, +4 (page up, f_264868) = +8;
- *   0x11e1998+11220 == 1 (circle confirms) = byte *(0x1b24b80)+0x39b4 (PS4 copies it to menu+0x13fc at 0x6494b7, PS3
- *     copies (value == 1) to menu+3356 at 0x26ed8c);
- *   f_269c70 (menu action, page list +752 / +1316) = 0x64ce90 (+0x390 / +0x890).
- * Robustness: a cursor outside the visible list is not dereferenced (PS3 would read +348 as a pointer when the list is
- * empty); counted in eb[205].
- * The draw half f_667f0c is b024; until then it is skipped (eb[203]).
- * Switches: U3MP_CIN_HUD=0 leaves the stub out (PS4 trap as before); U3MP_CIN_HUD_SKIP=1 (eb[1] bit0) keeps the stub
- * but skips the element (no trap, no tab bar). Diagnostics eb[200] stub entries, [201] updates run, [202] screenshot
- * skips, [203] draws skipped (b024), [204] tab actions sent, [205] cursor guard, [206] last visible count, [207] callee
- * check failures, [208] last page sent. */
+/* ===== b023: the tab bar while a film plays: its controls =====
+ * PS4 has a stop instruction where the bar should be updated and drawn (0xc3534d), so a film stopped the game after about
+ * 13 s. Up and down move between the tabs (a held button repeats, nothing moves while cancel is held), and confirm sends the
+ * tab's action to the menu. Which tabs there are depends on the film's camera, on pause and on what is loaded; while a
+ * screenshot is taken nothing changes. The drawing is b026.
+ * The bar is at HUD+0x2408: +0 cursor, +4 smoothed cursor, +8 page to open, 14 entries of 24 bytes from +0xc {+0 page, +4
+ * second page, +8 text, +20 id}, +0x15c their number, +0x160 the visible ones (14 x 8), +0x1d0 how many, +0x1d4 how
+ * visible, +0x1d8 time.
+ * What it reads on PS4: screenshot running 0x1acab60+0x13; width of the picture 0x18c6b34+0x24; game manager
+ * 0x17cb060 +0x6cb0 / +0x6cb1; film 0x17c3ba8: camera mode +0x1e68, +0x31c bit 0; pause 0x17c3571 / 0x17c3572; film loaded
+ * 0x17c5cf8+8; pad *(0x16e2fa0)+0x7e0: new +0x94, held +0x9c, confirm 0x2000, cancel 0x4000 (exchanged when
+ * *(0x1b24b80)+0x39b4 is set), up 0x80, down 0x20.
+ * PS4 does not know whether a film has been edited, so that counts as no. A cursor outside the visible tabs is not used
+ * (eb[205]).
+ * Switches: U3MP_CIN_HUD=0 leaves the stub out (the game stops as before); U3MP_CIN_HUD_SKIP=1 (eb[1] bit 0) shows no bar.
+ * Diagnostics eb[200] stub entries, [201] updates run, [202] screenshot skips, [203] draws skipped, [204] tab actions sent,
+ * [205] cursor guard, [206] last visible count, [207] checks of PS4's functions failed, [208] last page sent. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 /* agent B b029: a tab entry is el+0xc + i*0x18 (4-aligned: 0xc3dba0 builds them in place), not an allocation, so the
  * 8-aligned stage_ptr_ok refused every entry (TEST v5.93f: b026 eb221 = 8 per draw, b023 eb205 on confirm). */
@@ -7476,131 +6949,64 @@ EXT static int k23_hud(uintptr_t base,uint64_t *r){
  return u3x_k23_hud(base,r);}   /* v7.212 C++ */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b023 ===== */
-/* ===== agent B b024: HUD counter ring, PS3 1.19 0x66b0fc..0x66b194 (f_669b68), at PS4's trap 0xc37a97 =====
- * PS3 1.19 f_669b68 (called by the HUD draw f_66e4c4 at 0x66eebc with the HUD), when HUD flags & 0x8000, f_368308-style
- * mode test and round slot-1 alpha == 0: f_994a98(style, pos), f_993f30 "x%i" with f_30f5b0(NGM), then the progress ring
- * f_667368(0.475, f_30f3fc(NGM), 30, 50, depth 0.0, pos = DC+148, sprite = marker list p[0x161] (hud+6368+1412),
- * colour f_62674(style+24) = the style's 4 floats). PS4's HUD draw inlines this at 0xc37a07..0xc37a97 (DC object
- * 0x11f2e30(0x9353ed16)+0x78 = PS3 hud+76, pos +0x120 = +148, style +0x128 = +156 (style colour +0x18..+0x24 as PS4's
- * text draw 0x11b8080 reads it), "x%i" with 0x745130 = f_30f5b0) and then calls 0x745240 = f_30f3fc (float, xmm0) and
- * traps: int 0x41 at 0xc37a97 where the ring call was. Port: the ring is f_667368 1:1 as TEST's t009 port (t9_ring) with
- * the radii as parameters (t009's sites pass 24 / 33, this one 30 / 50); sprite = PS4 hud+0x1a90+0x5d0 (t009: PS3 marker
- * list hud+6368 = PS4 hud+0x1a90, p[0x161] = +0x5d0). The float return of 0x745240 is read through k24_f0 (16-byte aligned
- * call, xmm0). Switch U3MP_HUD_RING_X=0: stub left out (PS4 trap as before). eb[210] stub entries, [211] rings drawn,
- * [212] refused (bad pointer / callee check), [213] last progress bits. */
+/* ===== b024: the ring around the HUD's counter =====
+ * PS4 shows the counter ("x3") of some game types but has a stop instruction where its progress ring should be (0xc37a97), so
+ * the game stopped there. The ring is the one of t009 (t9_ring), smaller, with radius 30 to 50 at scale 0.475 and depth 0.0;
+ * place and colour come from the HUD's settings (0x9353ed16: place +0x120, style +0x128 with its colour at +0x18), the
+ * progress from 0x745240 (a float in xmm0, read through k24_f0), the picture from HUD+0x1a90+0x5d0.
+ * U3MP_HUD_RING_X=0: stub left out (the game stops as before). eb[210] stub entries, [211] rings drawn, [212] refused (bad
+ * pointer or a check of PS4's functions), [213] last progress bits. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static int k24_ringsite(uintptr_t b,uint64_t *r){                /* r = {r15,r14,r13,r12,rbx,...,rax, [14] = rbp} */
  return u3x_counter_ring_site(b,r);}   /* v7.154 C++ */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b024 ===== */
-/* ===== agent B b025: UI image quads with a 2-texture material get the material's own default for the missing texture =====
- * TEST (dev 47d60282 + batch51): in Profile > Emblem the c014 guard (0xe66a67) fires every frame for the image-picker cells:
- * handle 1 = "emblems/<icon>", handle 2 = 0, so the guard's transparent stand-in makes every cell blank.
- * Why: the picker cell is a type-2 value (PS4 0x76a5a9 = PS3 f_33b1e8: f_27e47c handle at +0x10, colour +0x2c; PS3 sets
- * the same fields, so the datasource is already 1:1). PS4's UI quad 0x63dc40 picks the UI material by the texture format:
- * DXT1 (0x47) -> table entry 0xc, else 0xb (UI material table ctx+0x68, filled at 0x63bdc4..0x63c06f by name:
- * 0xb = "general/hud/alpha-icon:default", 0xc = "general/hud/alpha-icon24:default"; PS3 1.19 loads the same two names
- * into the same slots at 0x25b6e8 / 0x25b720). In hud.pak the material alpha-icon24 (hud/textured-2d.fx, ND_TRANSPARENCY)
- * declares two textures, g_tColorMap (default default-color-white) and g_tTransparencyMap (default default-trans), while
- * alpha-icon declares one (ND_TRANSPARENCY2). The PS3 emblem icons are all DXT1 (batch51), so they take alpha-icon24, and
- * the quad supplies only the colour map: 0x63dc40 builds its batch as {material, handle, 0, 0} (0x63dcab..0x63dcbb), the
- * executor 0xe41a60 copies the handles into a 3-entry texture array (0xe41c69..0xe41d0c, absent ones stay 0) and the
- * shader reads two. The ND material system binds an instance's textures over the material's default texture set, which
- * is what the unbound transparency slot gets; PS4's own UI code does the same for its type-8 material quads (0x63ca10
- * takes the textures from the material's texture collection, GetNumTexturesByIndex / GetTextureByIndex, as 0x6405c0
- * reads them: entry +0x18 collection count, +0x20 16-byte collections {u32 technique, u32 count, textures*}, texture
- * entry {p0, p1} -> p0 ? *p0 : *p1 ... ). The executor lost that fallback, so a slot without a handle is 0.
- * Port: at 0xe41d19 (the array is complete, rax = its address when handle 1 was valid) every entry still 0 below the
- * material's technique-0 texture count is filled with that material texture (the default-trans texture for the emblem
- * icons), with the same type-2 fix-up the executor applies to handle textures (0xe41ca4). Entries with a handle are never
- * touched. c014's guard stays as the last safety net. Switch U3MP_UI_MATDEF=0: stub left out.
- * eb[216] arrays seen, [217] entries filled, [218] refused (no material / collection), [219] last material entry (low).
- * agent B b028 (rework after TEST2's Profile > Emblem fault 0xe66b0d with b025 on; eb217 = 0 in that run, so no fill was
- * involved): the resource writer 0xe66940 reads texture[i] at 0xe66a67 (c014's guard replaces only 0) and then
- * 0xe66a99: type = [tex] & 3; type 2/3 -> desc = [tex+8], desc 0 -> rbx = 0; type 1 -> rbx = [tex+8]; type 0 -> rbx = 0;
- * 0xe66b0d: mov rdx,[rbx] (the fault). A texture object is readable there iff its type is not 0 and [tex+8] is
- * non-zero (k28_ok). The writer reads this same array in the same call chain (0xe41d54 -> 0xe90150 -> 0xe901c1 ->
- * 0xe90055 -> 0xe66940, TEST's stack), so: (1) a material default is used only if k28_ok, else the entry stays 0 for the
- * guard; (2) an entry the packet's own handle filled with an object the writer would fault on is cleared to 0, so the
- * guard's transparent stand-in replaces it (not PS3 behaviour: a guard like c014's, counted). eb[237] entries cleared,
- * [238] its first dword, [239] [tex+8] low, [240] slot | shader low byte << 8, [241] / [242] the handle's name chars
- * (+0x20 / +0x28, as c014's ec[153..154]). Default stays off (main): U3MP_UI_MATDEF=1 turns it on.
- * Since v7.314 the stub does only (2), the clearing: the fill (1) is gone (b040 does it at the packet level), and the
- * player fault 0xe66b0d in Profile > Emblem in split-screen co-op (type-0 object in the array, HUD list, rdi = 0) needs
- * the clearing, so the v7.314 build turns the stub on (U3MP_UI_MATDEF=1). */
+/* ===== b025: a broken texture in a UI picture does not stop the game =====
+ * The game crashed (0xe66b0d) in Profile > Emblem, also in split-screen co-op. The step that hands a picture's textures to the
+ * graphics card reads up to three texture objects, and an object without a type, or without a description at +8, makes it
+ * read address 0. This stub (0xe41d19, where the three are complete) clears such an entry to 0; the guard of c014 (0xe66a67)
+ * then puts a transparent texture there, so at worst a picture is missing for a frame.
+ * It once also filled in the second texture that some icons need. b040 does that now, so this part is gone (v7.314).
+ * U3MP_UI_MATDEF=1 builds the stub in; the builder has it on since v7.314.
+ * eb[216] arrays seen, [217] entries filled, [218] refused, [219] last material entry (low), [237] entries cleared, [238] the
+ * first word of the last one, [239] its [+8] low, [240] slot | shader low byte << 8, [241] / [242] its name (+0x20 / +0x28). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static int k25_fill(uintptr_t b,uint64_t *r){(void)b;return u3x_k25_fill(r);}   /* r2 S08 C++ */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b025 ===== */
-/* ===== agent B b040: UI quads with the 2-texture icon material get the material's own default for the missing texture,
- * at the packet level (replaces the b025/b028 executor fill, which stays off) =====
- * Profile > Emblem picker cells (and every DXT1 UI image) are drawn by the UI quad 0x63dc40, which picks the UI material by
- * the image format (DXT1 0x47 -> ctx+0x68 entry 0xc "general/hud/alpha-icon24:default", else 0xb "alpha-icon") and builds
- * the batch {material, handle, 0, 0} at rbp-0x80 (0x63dcab..0x63dcbb). alpha-icon24 (hud/textured-2d.fx, ND_TRANSPARENCY)
- * reads two textures, g_tColorMap and g_tTransparencyMap (default default-trans); PS3 binds the material's default for a
- * texture the instance does not supply. On PS4 the executor 0xe41a60 turns only the batch handles into the texture array
- * ({+8, +0x10, +0x18}: handle h -> h+0x10 loaded byte, *h = texture object, type [obj] & 3, type 2 -> its descriptor at
- * [obj+8], word 1 &= 0xc3ffffff at 0xe41ca4), and the resource writer 0xe66940 copies a type-2/3 object's 32-byte T# from
- * [obj+8] (0xe66aa8..0xe66adf); an absent handle is 0 and c014's guard (0xe66a67) puts a transparent texture there, so the
- * cells are blank (TEST v6.01m: ec147 counts every frame).
- * TEST b039 (eb5..15, MATDEF=1): the material's technique-0 texture collection has 2 entries; entry 1 is {p0, p1} with p0 a
- * raw texture resource (T# words 0x11505340 0x02600000 0x003fc0ff 0x96d80324 ..., 256x256 at +0x20, as 0x6407bf / 0x64083c
- * read it), i.e. the T# the writer wants, but not a handle object (its first word has type bits 0), which is why the b025
- * executor fill refused it every time (eb217 = 0).
- * Port (packet level): kind 165 at 0x63dcbb ('mov qword [rbp-0x70],0', the batch's second handle; 8 bytes, replayed first):
- * when the batch material is the context's entry 0xc and the second handle is empty, it gets a handle of the helper's own
- * {texture object type 2 -> the material's entry-1 default T#}, so the executor and the writer bind the material default
- * the normal way (the executor's type-2 fix-up included). One handle per material (4 cached). No executor hook (the b025 stub
- * stays behind U3MP_UI_MATDEF=1, off). Switch U3MP_UI_DEFTEX=0 (eb[1] bit6) leaves the stub out of the image.
- * Diagnostics in EXT_BSS k40_d[8]: [0] calls, [1] alpha-icon24 batches given the default, [2] materials resolved, [3]
- * resolve failures, [4] last T# word 0, [5] last texture width|height, [6] batches already with a second handle. */
+/* ===== b040: the emblem icons are visible in their list =====
+ * All UI pictures of format DXT1, such as the emblem icons in Profile > Emblem, use a material with two textures
+ * ("general/hud/ alpha-icon24": the picture and a transparency map). PS4 hands over only the picture, so the icons stayed
+ * blank. The material has a default for the second one ("default-trans").
+ * Kind 165 at 0x63dcbb, where a picture's two textures are put together: when the material is that one (entry 0xc of the
+ * table at UI context +0x68) and the second texture is empty, it gets an object of the helper's own that points to the
+ * material's default (type 2, description at +8). One object per material, at most four. The default is entry 1 of the
+ * material's first texture list; it is only a description, not an object, so it cannot be used as it is.
+ * U3MP_UI_DEFTEX=0 (eb[1] bit 6) leaves the stub out.
+ * Diagnostics k40_d[8]: [0] calls, [1] pictures given the default, [2] materials looked up, [3] lookups failed, [4] first word
+ * of the last description, [5] last texture width|height, [6] pictures that had a second texture already. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 typedef struct{uint64_t obj,pad;uint8_t loaded,pad2[15];}K40H;
 typedef struct{uint32_t tag,pad;uint64_t tsh;}K40W;
 EXT static int k40_deftex(uintptr_t b,uint64_t *r){(void)b;return u3x_k40_deftex(r);}   /* r2 S08 C++ */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b040 ===== */
-/* ===== agent B b026: film-playback HUD tab bar, draw half (PS3 1.19 f_667f0c), called from the b023 stub =====
- * PS3 1.19 f_667f0c(hud+8660) runs right after f_664c7c (b023) at 0x66ed4c. PS4 has int 0x41 there (0xc3534d), so b023
- * ran only the update and counted the draw as skipped (eb[203]). This is f_667f0c 1:1, with PS4's own counterparts:
- *   sprite f_9936e0(img, pos, size, colour, centred, uv0, uv1a, uv1b, hud-alpha) = 0x11b8dd0(0, id qword, index, &colour,
- *     centred, hud-alpha, xmm0 pos, xmm1 size, xmm2 = PS3 r10, xmm3 / xmm4 = PS3 stack +112 / +120) (PS3 0x66e798 and its
- *     PS4 copy 0xc333a4: same constants 1068/68, 64/64, (0,1), (0,0), (1,1); PS4 HUD draw passes rdi = 0);
- *   panel f_25a7bc(0x1226c30, style, desc, rect, 1, 1) = PS4's inline of it (0x628976 / 0x6289a7, copy of PS3 0x23a5fc):
- *     if desc type != 0: 0x640ac0(tmp, desc, 0, &(w,h), &zero4, -1, xmm0 style[0]) (= f_25ce40), then
- *     0x63d6f0(0x17bd090, drawctx, style, tmp, rect, 1, 1, -1) (= f_259b5c); 0x1226c30 = 0x1226c20+0x10 = 0x17bd080+0x10
- *     (PS4 HUD draw 0xc34648); drawctx = the HUD draw's own [rbp-0x11f8] (its rsi; the HUD passes it to 0x63d3d0 at 0xc34ce4
- *     and to 0xc35d0f; no store between those and this site); desc type numbering is unchanged (jump tables of f_25ce40 /
- *     0x640ac0 agree for 0..42: type 24 = default on both); PS4 desc is 44 bytes (PS3 +4..+16 at +8..+0x18, then
- *     -1, 0.0, -1, 1.0 as PS3 +20..+32); style = f_263fd4 + f_264094(0x80000000) (A = 128/255, black);
- *   quads f_98cb68 / f_98e110 / f_98d58c / f_98cba4 (untextured) and f_98e090 (textured) = 0xe42310(ctx {drawctx, 0},
- *     td {texture, 0, 0, 0}, 4 vertices of 0x40 + int 0) (begin + 0xe425b0 + end, the sequence PS4 inlines at 0x63c90c,
- *     0xc3fb54, 0xc43749; untextured = texture 0 as 0x63c730); vertex {x, y, 0, u, v, 0, 0, 0, colour, (1,1,1,1)} in
- *     f_98e110's corner order (TL c0, TR c0, BR c1, BL c1); texture of an image = 0x11b89b0(id | 1<<32, index) after the
- *     class-1 index lookup (f_9939ac, as PS4 inlines it at 0xc3e4bf);
- *   text f_9a5930(params, str) = 0xf1d9f0(params, str); params (PS3 -> PS4): +0 x, +4 y, +8..+0x1c clip, +0x20 / +0x24
- *     scale, +0x28 colour (PS3 RGBA u32 byte-swapped: PS4 a<<24|b<<16|g<<8|r, as 0x11b8290 and 0xc35e2b pack it), +0x2c,
- *     +0x30 font, +0x34 flags (4 = measure), +0x38, +0x40 matrix (PS4 +0x50), +0x80 / +0x84 width / height (PS4 +0x94 /
- *     +0x98), +0x88 (+0x9c), +0x8c callback (+0xa0); PS4 +0x90 = 1.0 as its own init (0x11b8189, 0xc35dee); font: PS3
- *     passes 1, PS4's copy of f_993f30 (0x11b8080) replaced its 1 by the language font that index -1 selects in 0xf1d9f0
- *     (table 0x1acd198+0x604), so -1;
- *   text lookup f_7aac60(0x12fd2f8, id) = 0xf32ae0(0x17026b8, id) ?: *(0x17026b8+0x10) (PS4 0x6278f5);
- *   cos f_d574b4 = sincos119; snprintf f_d792c4 = 0x139cab0; f_664bd0 (time "%i:%02i[:%02i]") ported with PS4's own
- *     format strings 0x1496f61 / 0x1496f6e.
- * Globals: screenshot 0x139f79c+18 = 0x1acab60+0x13 (b023); [0x12bffd0+8] = [0x18c6b34+8] (PS4 0xc35f9a uses it as the
- *   display width, +0x24 as b023); ticks 0x11dfdb0+248 = 0x17b4a90+0x114 (b023); speed 0x11cfc40 = 0x16e716c (reset to
- *   1.0 with 0x17c3571/2 cleared at 0x668628, as PS3 0x279b48); time scale 0x11dfdb0+128 = 0x17b4a90+0x8c (PS3 0x29fd34
- *   = PS4 0x68475f: same sum with ticks/300 and 2 * [+24] = 2 * [+0x1c]); 0x122c1a1 = 0x17c3571 (b023);
- *   film 0x122d848 = 0x17c3ba8: f_2b8960 (current second) = 0x6a2700 (same body: +152 / +7604 / +7804 = +0x9c / +0x1dbc
- *   / +0x1e90); +340 (length, s) = +0x158 (f_2b796c stores the vcall result at 0x2b7a4c, PS4 0x6a3130 at 0x6a31eb);
- *   +7800 (clip index) = +0x1e8c (set -1 next to +0x1e90 = 0 at 0x669a30); clips: count byte +964 + i*680 = +0x3c8 +
- *   i*0x2a8, markers +968 + i*680 + 8n {short type, int time} = +0x3cc (PS4 0x6a3351..0x6a33b0 writes them, -1 / -2);
- *   +7768 (32-byte name shown at y 150) = +0x1e6c (layout +7764..+7804 = +0x1e68..+0x1e90): PS3 fills it at 0x27b6e8,
- *   nothing on PS4 writes it, so it draws an empty string, as PS4's state is.
- * Not 1:1: a visible count above 14, a null visible entry, a clip index >= 10 or a marker count > 64 are not used (eb).
- * Switch U3MP_CIN_HUD_DRAW=0 (eb[1] bit1): skip the draw again (eb[203]). Diagnostics eb[220] draws, [221] refused
- * (callee check / pointers), [222] last visible count, [223] last current second, [224] last film length, [225] labels,
- * [226] markers, [227] marker guard, [228] speed texts, [229] screenshot skips. */
+/* ===== b026: the tab bar while a film plays: its picture =====
+ * Draws the bar that b023 controls (PS4 has a stop instruction there): a panel, the visible tabs with their texts, the current
+ * one marked, and on the tabs with a timeline the film's length, the current second, the markers of its clips and the speed.
+ * PS4's own functions do the drawing: pictures 0x11b8dd0 (material 0x11b89b0), panels 0x640ac0 and 0x63d6f0, plain and
+ * textured rectangles 0xe42310 (4 points of 0x40 bytes: x, y, 0, u, v, 0, 0, 0, colour, 1, 1, 1, 1), texts 0xf1d9f0 with names
+ * from 0xf32ae0. The drawing context is the HUD's own, [rbp-0x11f8] of the hook's frame.
+ * A text's parameters on PS4: +0 x, +4 y, +8..+0x1c clip, +0x20 / +0x24 scale, +0x28 colour (a<<24 | b<<16 | g<<8 | r),
+ * +0x30 font (-1 = the language's own), +0x34 flags (4 = only measure), +0x50 matrix, +0x90 = 1.0, +0x94 / +0x98 width and
+ * height.
+ * Film data at 0x17c3ba8: length in seconds +0x158, clip +0x1e8c, a clip's markers +0x3cc + clip * 0x2a8 + 8 * n {short kind,
+ * int time}, their number +0x3c8 + clip * 0x2a8, name +0x1e6c (PS4 never fills it, so it stays empty); the current second
+ * comes from 0x6a2700, the speed from 0x16e716c.
+ * Own limits: more than 14 visible tabs, an empty tab, a clip number of 10 or more and more than 64 markers are not drawn.
+ * Switch U3MP_CIN_HUD_DRAW=0 (eb[1] bit 1): no picture (eb[203]). Diagnostics eb[220] draws, [221] refused (check of PS4's
+ * functions or pointers), [222] last visible count, [223] last current second, [224] last film length, [225] labels, [226]
+ * markers, [227] marker guard, [228] speed texts, [229] screenshot skips. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 typedef struct{uint64_t fn,i[6],x[5],s[2],al;}K26C;
 EXT static uint64_t k26_call(K26C *c){return u3x_k26_call(c);}   /* v7.212 C++ */
@@ -7619,43 +7025,28 @@ EXT static void k26_time(uintptr_t b,char *buf,int32_t s){u3x_k26_time(b,buf,s);
 EXT static int k26_callees(uintptr_t b){return u3x_k26_callees(b);}   /* v7.212 C++ */
 EXT static int k26_draw(uintptr_t b,uint8_t *el,uint8_t *rbp){return u3x_k26_draw(b,el,rbp);}   /* v7.212 C++ */
 /* ===== end agent B b026 ===== */
-/* ===== agent B b041: film-tab actions reach the film player, PS3 1.19 NetMenu catch-all f_2902e8 (the id-0 menu callback) =====
- * PS3: the film HUD tab bar (f_664c7c) sends its action ids through f_269c70(menu 0x1226c20, id, 0). None of them is a page
- * or a registered named callback; they reach the callback list's catch-all, registered with id 0 at NetMenu init
- * (f_281f20 0x281f60: f_264fb0(menu, 0, f_2902e8, 0)). f_2902e8 compares the id against 76 action ids; the 14 film ids
- * 0x38231b34 0x3cf5deed 0x43348860 0x516bfbb8 0x682c6868 0x806c9824 0x887c7d6e 0x953b8f2a 0x9eb9632d 0xa65c61ba 0xbd8d7974
- * 0xc1f65aeb 0xe8184ce8 0xff502160 all branch to 0x2916b0: SendEvent f_9555d0(&result, 0, id, the process in the player
- * handle 0x13be580 (0 if stale), four empty arguments). During playback that process is the film player: PS4 0x666a70 sets
- * its handle into 0x1b3ee38 (= PS3 0x13be580: the same function's per-frame 0xe68ae001 event, PS3 0x5a318..0x5a3a8 = PS4
- * 0x5ae9b4..0x5aea65), and its event method (vtable 0x167e180 slot 2, 0x667d50 = PS3 f_2791b4) handles exactly these ids
- * (0x43348860: 0x17c3571 / 0x17c3572 = 1, as PS3 0x279b1c sets 0x122c1a1 / 0x122c1a2).
- * PS4 registers the same id-0 catch-all (0x6738c0, list menu+0x1560) but its function 0x672450 is a bare 'ret' (Bluepoint
- * removed f_2902e8's body). The helper already hooks it (kind 12, catch_all: the cases agents A/B ported); the 14 film
- * cases were not among them, so the tab ids went nowhere (TEST4 b040: eb95 = the per-frame 0xe68ae001 only, never a tab id).
- * Port: catch_all calls k41_film first; it does f_2902e8's film cases 1:1: SendEvent = PS4 0x1197380(&result, 0, id,
- * process, &a0, &a1, [rsp] &a2, [rsp+8] &a3), the call shape of 0x5aea65. Switch U3MP_FILM_EVENTS=0 (eb[1] bit7): not sent.
- * Diagnostics k41_d[4] (EXT_BSS): [0] catch-all calls, [1] film events sent, [2] last film id, [3] sent with no process. */
+/* ===== b041: the tabs of the film bar do something =====
+ * Confirming a tab sends its action to the menu, and the menu hands every action it does not know to one callback, which is
+ * empty on PS4 (0x672450; the helper has it as kind 12, catch_all). k41_film passes the 14 actions of the film on to the film
+ * player as events: 0x38231b34 0x3cf5deed 0x43348860 0x516bfbb8 0x682c6868 0x806c9824 0x887c7d6e 0x953b8f2a 0x9eb9632d
+ * 0xa65c61ba 0xbd8d7974 0xc1f65aeb 0xe8184ce8 0xff502160. While a film plays, the process behind the handle 0x1b3ee38 is the
+ * player, and PS4's code for these events is complete (0x667d50). They go out with 0x1197380 and four empty values.
+ * Switch U3MP_FILM_EVENTS=0 (eb[1] bit 7): not sent.
+ * Diagnostics k41_d[4]: [0] calls of the callback, [1] film events sent, [2] last film id, [3] sent with no process. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t k41_d[4] EXT_BSS __attribute__((used));
 static uint64_t k41_box[5][4] EXT_BSS;
 EXT static int k41_film(uintptr_t b,const int32_t *event){return u3x_film_action(b,event,k41_d,&k41_box[0][0]);}   /* r2 G04 */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b041 ===== */
-/* ===== agent B b027: player weapon state receiver uses PS3 1.19's stat index table (fault 0x69acf1) =====
- * PS3 1.19 f_2b1970 (player weapon state, event 0xca049840; PS4 0x69a4c0) turns the three slot stat indices into weapon
- * ids with f_3053e8(0x1235da0, index): 20 static entries (0xdb92a0: ..., [18] 0x3304ff7e, [19] 0x2daa4324), then DC list
- * 0x9e354807 at index-20 (traps if index >= count+20). PS4's inline of it (0x69a55e..0x69a60b, asserts
- * "GetWeaponIdByStatIndex") is the 1.10 one: 19 static entries (0x13a6170), DC at index-0x13. The sender of this data is
- * c008's port of 1.19 f_2cf964 (weapons119 / witem119, 1.19 numbering: DC weapon k = 0x14+k), so every DC weapon came out
- * as the next DC entry (and [19] as DC[0]). In film playback (sample apply 0x6871a0 -> 0x69a4c0) a slot-2 weapon decoded
- * to an entry without the slot-2 attach data (PS4 entry+0x50 = PS3 +56, read for slot 2 at PS3 0x2b1d08 / PS4 0x69aced)
- * and read [0+0]: fault 0x69acf1. Remote players in live LAN games hit the same decoder.
- * Fix: kind 163 at 0x69a55e (the 'mov edi,0x9e354807' that starts the inline): the helper computes f_3053e8 1:1 with the
- * 1.19 table (wtab119, agent C's copy of 0xdb92a0) and the DC list via 0x11f2e30, stores the id in a cell, and the stub
- * resumes at 0x69a60b ('mov r12d,[rbx]') with rbx = the cell and r15 = r12, as the inline leaves them. An index past
- * count+20 (PS3: twu trap) gives id 0 (slot treated as empty) and is counted.
- * Switch U3MP_WSTAT119=0: stub left out (PS4's 1.10 decoder). eb[232] stub entries, [233] indices >= 19 decoded,
- * [234] out of range, [235] last index, [236] last id. */
+/* ===== b027: other players carry the right weapon (crash 0x69acf1) =====
+ * A message about a player's weapons names each one by a number. The helper sends the numbers of PS3 1.19: 0 to 19 from a
+ * fixed table, then the entries of 0x9e354807. PS4's reader has a table of only 19, so it took every later weapon for the next
+ * one in the list; in a film that could be a weapon without a place on the back, and the game crashed.
+ * Kind 163 at 0x69a55e replaces PS4's lookup: the id for the number (wtab119, then the list) goes into a cell, and the game
+ * goes on at 0x69a60b with rbx = the cell and r15 = r12. A number beyond the list gives id 0, an empty slot.
+ * Switch U3MP_WSTAT119=0: stub left out. eb[232] stub entries, [233] numbers of 19 and more, [234] out of range, [235] last
+ * number, [236] last id. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static uint32_t k27_cell EXT_BSS;
 EXT static int k27_wstat(uintptr_t b,uint64_t *r){                   /* r = {r15,r14,r13,r12,rbx,r11,...,rax} */
@@ -7689,25 +7080,15 @@ EXT static int k33_trim(uintptr_t base,uint64_t *ev){
  ev[8]=0xffffffffffffffffull;X.eb[255]++;return 1;}
 #pragma clang section text="" rodata=""
 /* ===== end agent B b033 ===== */
-/* ===== agent B b032: HUD-net element progress ring, trap 0xc31074 (TRAPS-119 item 3) =====
- * PS3 1.19 HUD draw f_66e4c4 0x66ed68 calls f_6743c8(hud+2272), which draws each element (stride 192, flag +186) with
- * f_672400(elem, module); PS4 inlines the loop at 0xc353a0 (hud+0x950, stride 0xd0, flag +0xbe) and calls 0xc2fd10(elem,
- * drawctx, module). For element modes 1, 2 and 5 (PS3 0x67337c) PS3 picks the colour (mode 1 (0.941,0.094,0.063), 2
- * (0.125,0.502,0.941), 5 (0.125,0.125,0.941); PS4 0xc30e33 the same constants 0x1422250/40/30), draws two sprites with
- * f_9945a0 (PS4 0x11b96d0 at 0xc31004 / 0xc31067, both after three sin/cos = 0x139c620 calls as PS3 0x673564..0x6735b8)
- * and then, if elem+80 != 3, the progress ring (0x673774..0x6737e0): f_667368(s = elem+8, p = elem+84, 40, 50, depth =
- * elem+16, pos = the element's screen position (sp+372, the sprites' position), sprite = module+4012 {id, idx},
- * colour = (rgb, a = elem+60), or (1,1,1,a) when p < 0.25 and fmodf(ticks/300 * 3, 1) < 0.5 (0x673450..0x6734f0;
- * ticks = 0x11dfdb0+136, f_d560b4 = fmodf)). PS4 has 'cmp [r12+0x50],3; je; int 0x41' there (0xc3106c).
- * PS4: elem +8 / +0x10 / +0x3c / +0x50 / +0x54 = PS3 +8 / +16 / +60 / +80 / +84 (PS4 reads +8, +0x10, +0x3c, +0x50 in
- * the same roles; the element update writes the progress to +0x54, 0xc2d148 / 0xc2db4f = 1.0); module sprite slots are
- * 12 bytes from +0x10e0 (PS4 0xc30f79 = PS3 4000, 0xc309a3 = 4024, 0xc3078c = 4036), so 4012 = +0x10ec; ticks
- * 0x11dfdb0+136 = 0x17b4a90+0x94 (PS4 reads it at 0xc2fd61 and divides by 300 at 0xc30e27); position = PS4 [rbp-0x160]
- * (the vector both 0x11b96d0 calls take as xmm1). The ring is f_667368 as b024's k24_ring (TEST t009's port with the
- * radii as parameters). Not reached on PS3: modes other than 1, 2, 5 (PS3 skips the whole block); PS4 draws its sprites
- * for them, the ring is left out for them (counted).
- * Switch U3MP_HUDNET_RING=0: stub left out. eb[250] stub entries, [251] rings, [252] other modes, [253] refused,
- * [254] last mode. */
+/* ===== b032: the progress ring of the HUD's objective pictures =====
+ * A picture of kind 1, 2 or 5 that shows a progress gets a ring in the colour of its kind (1 red, 2 light blue, 5 dark blue);
+ * below a quarter it flashes white three times a second. PS4 has a stop instruction in its place (0xc31074).
+ * The ring is the one of t009 (t9_ring) with radius 40 to 50. Fields of the picture (0xd0 bytes each from HUD+0x950, in use at
+ * +0xbe): +8 scale, +0x10 depth, +0x3c visibility, +0x50 state (3 = no ring), +0x54 progress; its place on the screen is
+ * [rbp-0x160] at the hook; the ring's texture is at module +0x10ec; time 0x17b4a90+0x94 (300 a second). Other kinds get no
+ * ring (counted).
+ * Switch U3MP_HUDNET_RING=0: stub left out. eb[250] stub entries, [251] rings, [252] other kinds, [253] refused, [254] last
+ * kind. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static void g3_icon(uintptr_t b,const uint8_t *el,const uint8_t *mod,uint32_t x,uint32_t y);   /* agent 3 g003 (mp-visual-fixes issue 3), defined at the end of the file so no EXT_BSS symbol moves */
 /* v7.111: helper code in C++ (u3x_fixes.cpp, spliced in at the end of this file by helper-source/tools/u3x_splice) */
@@ -7716,55 +7097,33 @@ __attribute__((visibility("hidden"))) uint32_t u3x_ring_state(const uint8_t *cmd
 EXT static int k32_ring(uintptr_t b,uint64_t *r){return u3x_hudnet_ring(b,r,g3_icon,ol01_print);}   /* r2 G47 */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b032 ===== */
-/* ===== agent B b034: lobby character across the Start Game stage switch, PS3 1.19 NetUpdate f_292b98 0x292ce8..0x292e54 =====
- * PS3 1.19 drives the lobby MenuScene (0x12259b0 = PS4 0x17bba90) from NetUpdate f_292b98, every frame while net +5 is set:
- *   0x292ce8 f_267410(menu 0x1226c20) false (menu+4 == 0 or menu+8 != 0; PS4 inline 0x72c0b4: menu 0x17bd080 +8 / +0xc), or
- *   0x292d00 the screen-0 player handle 0x13be580 (PS4 0x1bb9500 {ptr, id +8}) is a live "TaskManagerOnline" (type sid
- *            0xb7b3c967 at +40, PS4 +0x30 as the "Player" 0xa5a63e9b tests at 0x323b78)
- *     -> 0x29322c f_249ff8(scene, 1) (PS4 0x5b7040: state 4, props and character destroyed);
- *   otherwise 0x292d5c the lobby camera f_24ca48 (PS4 0x5b4e60), then the scene enter f_249e84 (PS4 0x5b7020: state 2 and
- *   f_43a174 = 0x997230 on the custom manager 0x127d6c0 = 0x17f9938) unless the custom manager is active (+3764 = PS4 +0xf70)
- *   and the local look is already loaded:
- *     if the menu's pending page (f_2649e0: menu+1320 -> +12 = PS4 menu+0x898 -> +0x10, inline at 0x625b75) is nonzero:
- *       skip if V[1] (0x1241d48 = 0x17d7760) or !f_310a00(mgr);
- *     p = f_3025a0(mgr, 0) (= NGM+0x370); skip if none;
- *     enter if !f_368b3c(p); else skip if f_437a24(cm, f_36cb54(p, 0)) (= 0x996a60(cm, 0x784b20(p, 0))), else enter;
- *   0x292e3c in the match state (mgr+21532 = 0x17cb060+0x6808 == 2): f_24ad70(scene) (PS4 0x5b6e40, the 0x72bffe callee).
- * f_368b3c(p) = f_288304() && p+292 (PS4 +0x21c, read so at 0x72c170) == 1; f_288304() = net+5 (0x17d5c61) && f_310c68
- * (pm_coop); f_310a00(mgr) = 0 when the current net game entry (pm_ngentry) has type 11, else p && !f_368b3c(p).
- * PS4 has no NetUpdate (lnb_tick ports its LAN pieces) and none of this block: the helper entered the scene once per LAN
- * session (stage_tick, NATIVE_MP_SCENE_ENTER) and ran the camera from stage_tick. At Start Game the host state 45 (PS3
- * f_2bd... 0x2bcff0 = PS4 0x6a7833, intact) plays the character's exit (f_249cd0 = 0x5b47c0), waits for it, leaves the scene
- * (0x5b7040(scene, 1)), and the match setup mode 1 (0x72b570) switches the stage and clears +0xf70 (f_4361d4 = 0x997690). The MenuScene
- * update (0x5b7240 = f_24c52c, same states 0..4 as PS3) then runs phase 3 -> 4 -> state 0; on PS3 the next NetUpdate frames
- * enter the scene again (+3764 is 0), so phase 0 -> 1 -> the character is placed (f_24c05c = 0x5b6640, its entrance) on the
- * new stage's menu-spawner-1; on this build nothing entered again, so the character never came back.
- * Port: k34_scene from lnb_tick right after the net-time block (PS3's order), the whole block above 1:1; stage_tick keeps its
- * one-shot enter (lobby entry) but no longer runs the camera (NetUpdate does, every frame, as PS3). NetShutdown f_280f68
- * 0x2813f0..0x281408 leaves the scene the same way (f_249ff8(scene, 1), f_24ad70(scene)): net_shutdown_do calls k34_shutdown
- * after the friends shutdown (PS3 order). Not ported here: 0x292cc8 (profile loaded -> f_439704 = 1.10 f_411444, loadout_tick
- * already ports it from the page ticks), f_280f68's f_31e998(mgr) / f_4361d4(cm).
- * Switch U3MP_LOBBY_SCENE=0 (eb[1] bit3): old behaviour (no per-frame block, stage_tick camera, no shutdown leave).
- * Diagnostics: eb[152] block runs, [153] scene enters, [154] scene leaves (menu off / TaskManagerOnline), [155] f_24ad70 calls,
- * [156] character placements seen (scene+0x1468 id changed to a new live id), [157] enters while the match state is 2,
- * [158] last placement {frame (eb[152]) low 16, state machine 0x1b68810 << 16, phase << 24}, [159] lobby stage sid at the
- * last placement, [230] current word W (below), [231] NetShutdown leaves.
- * b036 (diagnostics only, for the TEST3 v5.97f run): eb[28] leaves because the menu is off (f_267410 false), eb[29] leaves
- * because the screen-0 player is a TaskManagerOnline, eb[30] menu {+8 | +0xc << 16} now, eb[34] screen-0 player type sid
- * (+0x30, 0 = none) now, eb[31] character vanishes not caused by k34's own leave (live last frame, gone now), eb[32] last
- * vanish {SM << 24 | scene state << 16 | phase << 8 | busy}, eb[33] frame (eb[152]) of the last vanish, eb[35] busy now
- * (MenuScene's 0x16fd088 vt+0x38, PS3 0x1388270+60).
- * W = state (bits 0-3) | phase (4-7) | char live (8) | +0xf70 (9) | busy (10) | leave reason (11-12: 1 menu, 2 entity) |
- *     menu+8 (13-17) | menu+0xc (18-19) | event (20-21: 1 placement, 2 vanish) | LAN (22) | SM (24-31).
- * agent B b037 (diagnostics only, TEST3 v5.98f: after the match the scene sits in state 2 / phase 1 and never places): while the
- * scene is in state 2 / phase 1 the MenuScene update (0x5b766f, = PS3 f_4362ac(cm, 1)) waits until, with +0xf70 set,
- * anim-proto-multiplayer (actor 0x67adb399) and every nonzero package sid of the custom manager list (cm+4, 50 slots) are
- * loaded (0x10eb380(0x1afcf10, sid), state +0x30 == 8). The same test is repeated here: eb[36] first failing sid (0x67adb399 =
- * anim-proto), eb[37] its state (0xff = no entry) | slot << 8 (0xff = anim-proto), eb[38] failing entries, eb[39] consecutive
- * frames in state 2 / phase 1, eb[40] the longest such wait, eb[41] {eb[36] at the longest wait}.
- * k34_ring: the last 32 records {eb[152], W}, k34_ri the next slot (& 31). A record is written for every placement or vanish
- * and for a W change, except changes of state / phase alone while a leave is active (the in-match 4 <-> 0 toggle) and any
- * change while the match state (0x17d1868) is 2 after the first one. */
+/* ===== b034: the character in the lobby =====
+ * The lobby shows the player's character on the stage. On PS4 the helper put it there once when the lobby opened, so after
+ * "Start Game", when the stage changes, it never came back. Now k34_scene looks every frame (from lnb_tick, after the net
+ * time), and stage_tick only opens the lobby:
+ *  - menu closed, or the first player is not a character of the menu any more: the character and its things go (0x5b7040);
+ *  - otherwise the lobby's camera runs (0x5b4e60), and the character is put on the stage (0x5b7020) while none is there. It
+ *    waits while a page is about to open during a vote (0x17d7760[1]) or in the co-op adventure. For a co-op player of team 1
+ *    it is done only while the own look is not loaded yet (0x996a60);
+ *  - during a match the scene is told so (0x5b6e40).
+ * Ending multiplayer takes the character away too (k34_shutdown, after the friends).
+ * PS4: scene 0x17bba90 (character's handle +0x1460, id +0x1468), menu 0x17bd080 (+8 / +0xc: open), first player 0x1bb9500 (its
+ * type at +0x30), look manager 0x17f9938 (+0xf70 = character active, packages from +4, 50 slots), match state 0x17d1868.
+ * Switch U3MP_LOBBY_SCENE=0 (eb[1] bit 3): old way (camera from stage_tick, nothing at the end).
+ * Diagnostics: eb[152] runs, [153] scene opened, [154] scene left, [155] "in a match" calls, [156] times the character
+ * appeared, [157] scene opened during a match, [158] last time it appeared {eb[152] low 16, net state << 16, step << 24},
+ * [159] stage sid at that time, [230] current word W (below), [231] left at the end of multiplayer.
+ * b036: eb[28] left because the menu is closed, eb[29] because the first player is not the menu's, eb[30] menu {+8 |
+ * +0xc << 16}, eb[34] type of the first player (0 = none), eb[31] times the character vanished without that, eb[32] the last
+ * of them {net state << 24 | scene state << 16 | step << 8 | busy}, eb[33] its frame (eb[152]), eb[35] busy now.
+ * b037: what a character that does not appear waits for: eb[36] first package that is not loaded (0x67adb399 = the animations
+ * of multiplayer), eb[37] its state (0xff = no entry) | slot << 8 (0xff = the animations), eb[38] packages missing, eb[39]
+ * frames waited, eb[40] longest wait, eb[41] eb[36] at the longest wait. A level is loaded when its state (+0x30) is 8.
+ * W = state (bits 0-3) | step (4-7) | character there (8) | +0xf70 (9) | busy (10) | left because of (11-12: 1 menu, 2 player)
+ *     | menu+8 (13-17) | menu+0xc (18-19) | event (20-21: 1 appeared, 2 vanished) | LAN (22) | net state (24-31).
+ * k34_ring: the last 32 records {eb[152], W}, k34_ri the next slot (& 31). A record is written whenever the character appears
+ * or vanishes and when W changes, except for changes of state and step alone while the scene is left, and for all but the
+ * first change during a match. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static uint32_t k34_ri EXT_BSS,k34_cid EXT_BSS,k34_was EXT_BSS,k34_key EXT_BSS,k34_m2 EXT_BSS;
 EXT static int k34_char(uintptr_t sc){   /* scene character handle {+0x1460 ptr, +0x1468 id} live */
@@ -7773,24 +7132,15 @@ EXT static int k34_busy(uintptr_t base){   /* the MenuScene update's first test 
  return u3x_scene_busy(base);}   /* v7.155 C++ */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b034 ===== */
-/* ===== agent B b049: list select sounds (PS3 1.19 f_265074 in the booster / kickback / co-op mod clicks) =====
- * PS3 1.19 plays the menu sound f_265074(n) (PS4 0x651fa0, the same table and 15-tick rate limit) in its list click (op 22)
- * handlers: 0 = the select "check" sound, 8 = the refused sound. PS4's native lists (skins, taunts, ...) still do; the three
- * lists the helper answers itself never played anything, because A's ports (a006 / a016 / a017) only took the equip part:
- *  - LIST_BOOSTERS f_3466a8 op 22 (1.19 enum 0x44, PS4 0x43), row = [19] (PS4 [0x17]), d = def:
- *      slots 0..2 (0x346bf8): st = f_39befc(UnlockMgr, user, entry) (PS4 0x7bca00, unlock_status): 0 -> sound 0 + equip
- *        (the money / f_315240 test is the F2P gate, false on PS4); 1 -> sound 0 + dialog; else -> sound 8.
- *      slot 3 (paid slot, 0x346b30): the equipped one -> nothing; not owned (f_39b094) -> nothing; else sound 0.
- *  - LIST_MEDAL_STREAKS f_345d20 op 22 -> f_332028 (1.19 enum 0x45, PS4 0x44): row 0 ("None") -> sound 0 (after the clear);
- *      row r: the (r-1)-th kickback of the loadout's kind; none -> nothing; st 0 -> sound 0 + equip; 1 -> sound 0 + dialog;
- *      else sound 8.
- *  - co-op weapon mods f_3453cc op 22 (1.19 enum 0xac, PS4 0xa7; DC 0x556e3fb5): st = f_333e54(mgr, user, weapon, mod bit):
- *      0 -> sound 0 + toggle; 1 -> sound 0 + dialog; else sound 8.
- * The sound is played from one line added in front of each source's op switch (A's equip code is unchanged). PS3's other
- * click handlers that play sounds are native on PS4 (weapon list 0x766870 plays 8 itself); the helper's other sources
- * (co-op weapon list f_341b2c, LIST_PROFILE f_34f4b4, missions, treasures) play nothing on PS3 either.
- * Not ported here (noted): the status-1 "locked" dialogs (f_26e5e4 0x559bd1cb) and kickback "None" -> f_26eecc(menu, 1).
- * Switch U3MP_LIST_SOUNDS=0 (eb[1] bit14, byte 0x4055 bit6). Diagnostics k49_d: [0] sound 0 plays, [1] sound 8 plays. */
+/* ===== b049: the click sounds of three lists =====
+ * Picking a row plays the check sound (0), a row that cannot be picked the refused sound (8). The game's own lists do that;
+ * the lists that the helper answers were silent. With 0x651fa0 the game plays a menu sound (at most every 15 ticks):
+ *  - boosters, medal kickbacks and co-op weapon mods: 0 when the unlock status is 0 (usable) or 1, otherwise 8;
+ *  - the "None" row of the kickbacks: 0;
+ *  - the paid booster slot: 0 for a booster that the player owns and has not equipped, otherwise nothing.
+ * The helper's other lists (co-op weapons, profile, missions, treasures) are silent on PS3 too. Not there: the dialog of a
+ * locked row.
+ * Switch U3MP_LIST_SOUNDS=0 (eb[1] bit 14, byte 0x4055 bit 6). Diagnostics k49_d: [0] sound 0 plays, [1] sound 8 plays. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t k49_d[4] EXT_BSS __attribute__((used));
 EXT static void k49_snd(uintptr_t base,int n){
@@ -7805,13 +7155,12 @@ EXT static void k49_kickback(uintptr_t base,ProfileState *s,uint32_t user,int co
 EXT static void k49_coopmod(uintptr_t base,ProfileState *s,uint32_t user,uint32_t wid,uint8_t *mods,uint32_t n,int32_t row){u3x_k49_coopmod(base,s,user,wid,mods,n,row);}   /* r2 G25 */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b049 ===== */
-/* ===== coop-score cs02 (scratch/coop-score2/edits_coop_score2.py): co-op cash shown, not awarded =====
- * PS3 1.19: the match stat block (+0x24) is only ever written by f_389044 (= 0x7abb70), and every cash source calls f_315240
- * (= 0x7270f0) first, so a LAN co-op game accumulates and shows nothing. Here, in show-only mode (MP active, co-op type, no
- * abort / film flag, pm_ranked() = 0), kind 80 answers 1 ONLY to the HUD team-list row (ret 0xc34d06), the medal popup's cash
- * figure (0x5ae63a), the medal cash add (0x7ab924) and the f_3980dc other-player cash add (0x7b820f); kr_port's 'on' is forced
- * in C. Every other caller (profile, XP, rank, missions, treasures, commits) gets PS4's own answer, and the 0x7abc96 stub
- * makes 0x7abb70 take its remote-player path (block only, no rank-up / profile). ec[245] = mode: 0 off, 1 show-only, 2 v7.38. */
+/* ===== cs02: co-op cash is shown, not awarded =====
+ * A LAN co-op game counts the cash of a match and shows it, but gives nothing to the profile. In show-only mode (multiplayer
+ * on, a co-op type, no stop or film flag, pm_ranked() = 0) kind 80 answers 1 only for the four places that show or count it:
+ * the HUD's team row (0xc34d06), the cash in the medal popup (0x5ae63a), the cash of a medal (0x7ab924) and of another player
+ * (0x7b820f). Everything else (profile, XP, rank, missions, treasures) gets PS4's own answer. The stub at 0x7abc96 lets
+ * 0x7abb70 write only the match's numbers, without rank or profile. ec[245] = mode: 0 off, 1 show-only, 2 as in v7.38. */
 EXT static int cs_display(uintptr_t base,ProfileState *s){
  if(!base||!s)return 0;
  if(!*(volatile uint8_t*)(base+0x17d5c61u))return 0;                                                    /* MP inactive */
@@ -7837,57 +7186,39 @@ EXT static int cs_ranked(uintptr_t base,ProfileState *s,uint64_t *ev){   /* kind
 EXT static void cs_add(uintptr_t base,ProfileState *s,uint64_t *r){   /* kind 81 at 0x7abb70 entry: refresh ec[245], count */
  if(!r)return;if(base&&s)cs_mode(base,s);
  X.ec[241]++;X.ec[242]=(uint32_t)r[11];X.ec[243]+=(uint32_t)r[11];X.ec[244]=((uint32_t)r[10]&0xffffu)|((uint32_t)r[12]&0xffffu)<<16;}
-/* ===== agent B b047: HUD score backing (team plate, round-score border / fill, message backs) =====
- * PS3 1.19 HUD score draw f_669b68 (called from HudNet::Draw f_66e4c4; PS4 inlined at 0xc36ee0..0xc37ac2) draws the score
- * plates from the hud-settings DC symbol 0x9353ed16, struct *(sym+76) (PS4 *(sym+0x78); field k -> 2k-8): team accent plate
- * +8 / +12 (by the colour-blind byte), the other team's plates +16 / +20, the frame +24, round-score border +28 and fill
- * +32, message backs +100.., with f_994a98 (PS4 0x11b8af0). PS4's code draws the same elements in the same order (checked
- * per mode branch: +8/+0x10, +0x28, +0x60 text, +0x18, +0x68 text, ...). The difference is the data: in the PS4
- * hud-settings.bin every one of these sprite descriptors names a texture id that no shipped PS4 pak contains (the MP net.pak
- * is not on the PS4 disc), while PS3's names the net.pak textures that the overlay's converted net.pak provides:
- *   PS4 0xe76d86bf -> PS3 0x7b529321 "general/net/mini-score/default"          (+0x08..+0x28, +0xa8..+0xb8: 8 uses)
- *   PS4 0xf3388693 -> PS3 0x88869503 "general/net/mini-score/hud-round-score-border" (+0x30)
- *   PS4 0xec8a98cf -> PS3 0x5c0709ce "general/net/mini-score/hud-round-score-fill"   (+0x38)
- *   PS4 0xd7ab0bb9 -> PS3 0x4b941e27 "general/net/message-back/default"             (+0xc0, +0xf0, +0x108, +0x118: 4 uses)
- * (counts are the whole files: PS4 8/1/1/4 = PS3 8/1/1/4, all in this struct; every other field of the 14 descriptors is
- * identical, the PS4 ones only gained 8 bytes of padding at +0x5c.) So the plates and frame drew with a missing texture =
- * nothing. Port: once the symbol is loaded, the helper writes PS3's texture id into word +0 of each of those sprite
- * descriptors (the struct's pointer slots +0x08..+0x118 whose descriptor starts with one of the four PS4 ids; text
- * descriptors start with a float and never match). It is the PS3 data, nothing else changes.
- * Not changed: the text descriptor at PS4 +0x50 (PS3 +0x2c) has x 330 on PS4 vs 230 on PS3 (a text position, not part of
- * the backing; left as PS4 has it, noted for item 6's layout comparison).
- * v7.287: the co-op statue meter (Monastery courtyard statue: an icon and six pips, drawn while the counter at +0x2c04
- * of the HUD object is 0 or more, set every frame by the script's net-set-statue-counter) had the same mismatch: slots
- * +0x188 (PS4 0x4279976b -> PS3 0xd2c0b545 "general/net/hud-indicator/statue"), +0x190 (0x8c9eba52 -> 0x1c27987c
- * ".../square", filled pip) and +0x198 (0xd32f6eff -> 0x2292866d ".../empty-square") get the same rewrite.
- * Called from lnb_tick (per frame while MP is active); a patched struct is left alone (k47_d[1] = descriptors rewritten).
- * Switch U3MP_HUD_SCORE_TEX=0 (eb[1] bit13, byte 0x4055 bit5): no rewrite. Diagnostics k47_d: [0] passes that found the
- * struct, [1] descriptors rewritten, [2] last struct address (low). */
+/* ===== b047: the plates behind the score in the HUD =====
+ * PS4's HUD settings (symbol 0x9353ed16, the block *(symbol+0x78)) name textures that no PS4 file has, so the team plates, the
+ * frame of the round score and the backs of messages were invisible. PS3's textures come with the import. Once the settings
+ * are loaded, the helper writes PS3's ids into the first word of the picture descriptions the block points to (slots +0x08 to
+ * +0x118; texts start with a float and never match):
+ *   0xe76d86bf -> 0x7b529321 general/net/mini-score/default                   (8 places)
+ *   0xf3388693 -> 0x88869503 general/net/mini-score/hud-round-score-border   (+0x30)
+ *   0xec8a98cf -> 0x5c0709ce general/net/mini-score/hud-round-score-fill     (+0x38)
+ *   0xd7ab0bb9 -> 0x4b941e27 general/net/message-back/default                (4 places)
+ * v7.287: the same for the statue counter in co-op (an icon and six pips in the Monastery's courtyard):
+ *   0x4279976b -> 0xd2c0b545 general/net/hud-indicator/statue (+0x188)
+ *   0x8c9eba52 -> 0x1c27987c .../square, a filled pip (+0x190)
+ *   0xd32f6eff -> 0x2292866d .../empty-square (+0x198)
+ * One text (+0x50) stands 100 further right than on PS3 and stays there.
+ * Called every frame while multiplayer is on; a block that is done is left alone.
+ * Switch U3MP_HUD_SCORE_TEX=0 (eb[1] bit 13, byte 0x4055 bit 5). Diagnostics k47_d: [0] passes that found the block, [1]
+ * descriptions changed, [2] last block address (low). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t k47_d[4] EXT_BSS __attribute__((used));
 EXT static void k47_hud(uintptr_t base,ProfileState *s){u3x_k47_hud(base,(void*)s,(uint32_t*)k47_d);}   /* r2 S06 */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b047 ===== */
-/* ===== agent B b046: booster level ring (PS3 1.19 list item type 46) =====
- * PS3 1.19 LIST_BOOSTERS f_3466a8 op 4 answers the row icon (slot 0xf5a294f3, also asked for the selected row by the detail
- * panel) with item type 46 {level, icon id, 1, UI index}. PS3 lays it out like a texture icon (f_25c548 case 46: f_9938e4 on
- * the icon, f_25bb30 size) and draws it in f_25d744 (0x25df18..0x25e1c0) in two passes on the same rect, with the item colour:
- *   1. the level background: level 1 -> UI icon 0x5936816c, 2 -> 0x512da466, 0 -> 0x5ec0626a (net.pak general/net/
- *      boosters-1 / boosters-2 / boosters-0 "background": the coloured disc), f_9939ac + f_9938e4, textured quad f_98e214 +
- *      f_98e058, skipped when the texture is not there;
- *   2. the icon itself (handle from the layout, item +52).
- * PS4's item layout 0x640ac0 and draw 0x641560 stop at type 0x2a (tables 0x6414b4 / 0x6473c8), so agent A (a021) answers the
- * icon as type 3 (the plain icon) and the disc was lost. Port: the row-icon answer keeps A's type 3 and carries the level in
- * the item's unused word +8 (event[4] = 0x2e4c0000 | level; type 3 ignores +4..+0xf in layout 0x640ac0 and draw 0x642298).
- * kind 168 at the entry of the item draw 0x641560 (slot 0x15700): for a type-3 layout with that tag, the helper draws pass 1
- * first by calling 0x641560 itself on a copy of the layout with the background icon (id +0x14, UI index +0x1c, texture +0x48 =
- * 0x11b89b0(id | 1 << 32, index), as the type-3 layout fills it at 0x6413eb) and the same rect / colour / flag arguments; the
- * copy has no tag, so the nested call draws it plainly. Then the original draw runs (pass 2, the icon), as on PS3.
- * Level = f_2a3d28 (PS4 0x6882b0) clamped to >= 0, as PS3 stores it; the 0xd8b04236 fallback icon gets level 0, as PS3.
- * Not ported: the level pips of PS3's HUD booster toast are a separate HUD path (PS4 0x774d4c, unchanged).
- * Switch U3MP_BOOSTER_RING=0 (eb[1] bit12, byte 0x4055 bit4): no tag, no ring (A's plain icons).
- * Diagnostics k46_d (EXT_BSS): [0] rings drawn, [1] tagged answers, [2] background icon missing from the UI table,
- * [3] background texture not loaded. */
+/* ===== b046: the coloured disc behind a booster's picture =====
+ * The disc shows the booster's level: UI pictures 0x5ec0626a (level 0), 0x5936816c (1) and 0x512da466 (2). PS4's menus do not
+ * know that kind of row picture, so the row is answered as a plain picture (type 3) that carries the level in a word it
+ * does not use: event[4] = 0x2e4c0000 | level.
+ * Kind 168 at the start of the picture drawing (0x641560, slot 0x15700) sees that mark and first draws the disc with the same
+ * function and the same place, then the picture itself. The disc is a copy of the picture's data with another picture in it:
+ * id +0x14, UI number +0x1c, texture +0x48 (from 0x11b89b0). No disc when it is missing or not loaded.
+ * A level below 0 counts as 0, and so does the "none" picture 0xd8b04236. The level pips in the HUD's booster message are
+ * PS4's own.
+ * Switch U3MP_BOOSTER_RING=0 (eb[1] bit 12, byte 0x4055 bit 4): plain pictures.
+ * Diagnostics k46_d: [0] discs drawn, [1] marked answers, [2] disc missing in the UI table, [3] disc not loaded. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t k46_d[4] EXT_BSS __attribute__((used));
 __attribute__((visibility("hidden"))) int u3x_k46_op4(uintptr_t base,void *s,int32_t *ev,uint8_t *list,uint32_t slot,uint32_t user,int32_t loadout,uint8_t *profile,uint32_t *counters);
@@ -7897,33 +7228,19 @@ EXT static int k46_op4(uintptr_t base,ProfileState *s,int32_t *event,uint8_t *l,
 EXT static int k46_draw(uintptr_t b,uint64_t *r){return u3x_k46_draw(b,r,(uint32_t*)k46_d);}   /* r2 G23: kind 168, entry of 0x641560 */
 #pragma clang section text="" rodata=""
 /* ===== end agent B b046 ===== */
-/* ===== agent B b043: PAGE_MULTIPLAYER_CONNECTING progress bar + status text (PS3 1.19 1:1) =====
- * The page (0x9e1863b1, PS4 serialized page 0x1b50) has one progress control, datasource type 23. PS4 kept its provider
- * (vtable 0x167d160 = PS3 0x10f3978, factory case 0x16 in f_267a18): slot 0 0x634e50 = PS3 f_2522c4 (bar value
- * min(net+0x3e0 / 44, 1) * 100 + 0.5) and slot 6 0x634d60 = PS3 f_24daf4 (caption: text 0x45251d65 while net+0x3e0 is in
- * 8..18, otherwise 0xad9f50d9). PS3 net+976 = PS4 0x17d5c58+0x3e0. What PS4 lost is the writer: the PS3 NetInit worker
- * stores its progress step there. The helper runs that worker at its NetInit point, so it stores the same steps at the
- * matching places:
- *   0  NetInit main part 0x295e94 (before the page is shown at 0x2962ec)    -> begin_startup
- *   0  worker 0x296fc8 (start of the shared part, before f_2a40a8)         -> startup_tick phase 1, after the online wait
- *   5  worker 0x296fe4 (before the network allocations 0x296fec..)         -> before pool_init
- *   7  worker 0x2970c8 (after net+12 = f_3255bc, before the LAN/online branch) -> before lnb_netinit / onb_netinit
- *   43 worker 0x297e2c (after f_27d5b8, before the profile load f_366f20)  -> before mp_profile_start
- *   44 worker 0x297ad8 (net+5 raised, before f_328870)                     -> end of phase 1 (the helper ran lb_init119 earlier)
- * Not reproduced: steps 1/3 (f_2bb5f0, online: net DC load into 0x1231780) and the live-data steps 8+11i/n, 19+11i/n, 30
- * (f_32a7b0, online: HTTP download of the "-7.psarc" list 0x4e45f19f, the actor paks 0x5a4731d2 and text1/N.networking from
- * Naughty Dog's live server, progress % in 0x122c728 -> net+988 and PAGE_SYNCING_LIVEDATA 0x2661537 from f_28f800). There is
- * no live server and PS4 has no live-data code (no reference to 0x4e45f19f); its content is already in the PS4 data. So the
- * 0x45251d65 caption and the Syncing page do not appear, as on a PS3 whose download list is empty.
- * Leave gate, PS3 page handler f_28f800 (PS4 0x672c30, a RET stub) 0x28f9cc..0x28fbe4: the page stays until NetInit is done
- * (0x122c890), the "net" level is loaded (f_8b9b24 + f_8b2a50: level +0x20 == 8; PS4 +0x30) and the sound banks 0x666e04e1 /
- * 0x4be4375d are loaded (sound manager 0x1387b08 f_979da8; PS4 has no such banks: no reference to either id). startup_tick
- * phase 2 now waits for the "net" level the same way before it leaves the page. Deviation (no soft lock): a "net" level
- * that is missing from the level list or failed (state 0xc) does not hold the page (PS3 would wait forever).
- * Switches: U3MP_CONNECT_STEPS=0 (eb[1] bit9, byte 0x4055 bit1): no step writes (old state: bar empty). U3MP_CONNECT_GATE=0
- * (eb[1] bit10, byte 0x4055 bit2): phase 2 leaves at once again.
- * Diagnostics k43_d (EXT_BSS): [0] step writes, [1] last step, [2] phase-2 frames held by the gate, [3] level state at the
- * last held frame (0xff = no level), [4] gate releases. */
+/* ===== b043: the "Connecting" page: its bar and its text =====
+ * PS4 has the page (0x9e1863b1) with its bar and text, but nothing tells it how far the start of multiplayer is. The helper
+ * writes the step to 0x17d5c58+0x3e0; the bar shows step / 44:
+ *    0 the page opens (begin_startup), and again after the wait for the online services (startup_tick, phase 1)
+ *    5 before the memory for the network        7 before the LAN or online backend starts
+ *   43 before the profile is loaded            44 multiplayer is on
+ * The text changes only for the steps 8 to 18, which stand for downloads from the maker's old server. The import brings that
+ * content, so those steps, their text and the page that shows such downloads do not appear.
+ * The page stays until the level "net" is loaded (state 8). A level that is missing or failed (0xc) does not hold it.
+ * Switches: U3MP_CONNECT_STEPS=0 (eb[1] bit 9, byte 0x4055 bit 1): the bar stays empty. U3MP_CONNECT_GATE=0 (eb[1] bit 10,
+ * byte 0x4055 bit 2): no waiting for the level.
+ * Diagnostics k43_d: [0] steps written, [1] last step, [2] frames held by the level, [3] level state at the last of them
+ * (0xff = no level), [4] times the page was let go. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t k43_d[8] EXT_BSS __attribute__((used));
 EXT static void k43_step(uintptr_t b,uint32_t v){
@@ -7939,25 +7256,14 @@ EXT static int k43_gate(uintptr_t b,ProfileState *s){
  k43_d[2]++;k43_d[3]=st;return 1;}
 #pragma clang section text="" rodata=""
 /* ===== end agent B b043 ===== */
-/* ===== agent B b042 (diagnostics, tests paused): Facility "white void" at GAME STARTING, City of Brass grass bob =====
- * (1) Host match start, PS3 1.19 state 0x2bd24c..0x2bd2f4 = PS4 0x6a7a62..0x6a7cf9 (same order, same tests): wait until all
- *   levels are loaded (f_8b9c74 = 0x10ee0e0), wait until the start countdown f_325b84 (net+40 - frame ticks, /300) reaches 0
- *   (PS4: net +0x2c - 0x17b4a90+0x114), party leader test, net +1016 = 3 (+0x408), close the pending popup (f_26968c, PS4
- *   inline 0x6a7ae0), f_31ef18(mgr, 1, 0, 3, 0, 0) = 0x72b570 (mode 3 with the bool: the stage logout of b018's note, hide +
- *   unwant), then f_28462c: the DC object 0x9f2aeafb / 0xd3b86d60 of process 0x6e51b48f (PS4 0x6a7b72..0x6a7c74: hash map
- *   0x1b3ee70, 0x125fdb0), f_26e99c(menu) (menu reset, PS4 0x6a7c7c..0x6a7cd4) and f_a0ea70(obj, 2, &{150}, 0) =
- *   0x1266080 (command 2 with 150 ticks: the fade that covers the stage logout). So the logout is not early: PS4 runs the
- *   PS3 sequence at the PS3 moment (countdown end), and b018 only stops stage_tick re-wanting the stage afterwards. TEST's
- *   frame 013 (stage gone, popup header gone, menu panel still drawn, no fade) points at the fade target: if 0x125fdb0
- *   returns 0 (process 0x6e51b48f or its DC object absent on PS4/our LAN flow) 0x1266080 does nothing and the logout shows.
- *   kind 167 at 0x6a7c79 ('mov r14,rax; mov eax,[rbx+8]', replayed) records: k42_d[0] logouts seen, [1]/[2] the fade
- *   object (low/high, 0 = none), [3] menu state +8, [4] eb[152] at that moment.
- * (2) Wind/vertex animation of retail stage grass: most game systems take their time from the net clock *(0x17c3580) (PS3
- *   0x122c1ac = engine clock 7), which NetUpdate's net-time block sets every frame (Clock::Set 0x1196cb0(..., 1)). An
- *   uneven net time would show as erratic deltas there. Per NetUpdate frame (lnb_tick): k42_d[8] min / [9] max clock-7
- *   tick delta, [10] frames with delta <= 0, [11] frames with delta > 2x the frame-clock delta, [12] frames, and the
- *   ring k42_r[32] {clock-7 delta | frame-clock delta << 16}, k42_d[13] next slot. Bisect switches that already exist:
- *   U3MP_NET_CLOCK=0 (helper-owned clock instead of clock 7), U3MP_NET_TIME=0 (no net-time block). */
+/* ===== b042 (diagnostics only): the empty map at "GAME STARTING" in Facility, and grass that jumps in City of Brass =====
+ * (1) At the end of the countdown the game takes the lobby's stage away and covers that with a fade. When the fade's object is
+ *   missing, the empty map shows. Kind 167 at 0x6a7c79 notes it: k42_d[0] times seen, [1]/[2] the fade's object (low/high,
+ *   0 = none), [3] menu state +8, [4] eb[152] at that moment.
+ * (2) Grass and other moving things take their time from the net clock *(0x17c3580), so an uneven net time would make them
+ *   jump. Per frame: k42_d[8] smallest and [9] largest step of the net clock, [10] frames with a step of 0 or less, [11]
+ *   frames with more than twice the frame's own step, [12] frames, ring k42_r[32] {net step | frame step << 16}, k42_d[13]
+ *   next slot. To compare: U3MP_NET_CLOCK=0 (the helper's own clock), U3MP_NET_TIME=0 (no net time). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t k42_d[16] EXT_BSS __attribute__((used));
 static volatile uint32_t k42_r[32] EXT_BSS __attribute__((used));
@@ -7978,21 +7284,15 @@ EXT static void k42_clock(uintptr_t b){
  k42_d[12]++;k42_l7=t;k42_lf=f;}
 #pragma clang section text="" rodata=""
 /* ===== end agent B b042 ===== */
-/* ===== agent B b038: anim-proto-multiplayer kept across matches (PS3 1.19 NetInit / NetShutdown multi-all) =====
- * TEST3 v5.98f (b036): after a match the lobby MenuScene sits in state 2 / phase 1 until the next Start Game, i.e. its load
- * wait 0x5b766f (= PS3 f_4362ac(cm, 1)) fails. That wait needs anim-proto-multiplayer (actor 0x67adb399) loaded. On PS3 it is an
- * actor of the level group multi-all, which NetInit wants once (1.19 0x2962e0 f_8bafac(0x1352e20, "multi-all")) and which
- * stays wanted through every match; only NetShutdown drops it (f_280f68 0x28132c..0x281370: find its want entry (f_265c08),
- * clear its keep bit, f_8bb9e4(mgr, "multi-all", 0)). PS4 has no multi-all, so stage_tick wants the actor alone, once per LAN
- * session, as 0x10ebaa0 does ({hash, sid, 0, flags 1}). The match setup's want-list clear 0x10ee740 (PS3 f_8bd07c; PS4 calls it
- * at 0x72bd93 and 0x6a764e) drops every level and actor entry without flag bit 1 (0x2), so the actor left at Start Game and
- * was never wanted again; the next Start Game's own requests brought it back, which is why the character only reappeared then
- * (and entered on the old stage, ring placement at SM 0x2d).
- * Port: the actor entry carries the keep bit (flags |= 2) like PS3's NetInit group, so the clear keeps it; k38_keep runs on
- * every LAN stage_tick (before the b018 hold) and wants it again if it is missing (only the case of a want made before b038's
- * bit, e.g. a dropped one). k38_drop at the NetShutdown level step (stage_tick's shutdown branch) removes it, as f_280f68 does.
- * Switch U3MP_PROTO_KEEP=0 (eb[1] bit4): the old one-shot want (flags 1). Diagnostics: eb[43] keep bits set, eb[44] re-wants,
- * eb[45] NetShutdown drops. */
+/* ===== b038: the multiplayer animations stay loaded from match to match =====
+ * After a match the lobby's character did not come back before the next "Start Game": the lobby waits for the animations
+ * anim-proto-multiplayer (0x67adb399), and the game drops every wanted actor without the "keep" mark (flag bit 1) when a match
+ * starts. The helper had asked for them once, without that mark. PS3 has them in the level multi-all, which stays loaded as
+ * long as multiplayer is on; PS4 has no such level.
+ * Now the entry has the mark. k38_keep (every stage_tick) asks again when it is missing, k38_drop takes it out when
+ * multiplayer ends.
+ * Switch U3MP_PROTO_KEEP=0 (eb[1] bit 4): asked for once, without the mark. Diagnostics: eb[43] marks set, eb[44] asked again,
+ * eb[45] taken out. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static void k38_keep(uintptr_t base,ProfileState *s){u3x_proto_keep(base,s);}   /* v7.213 C++ (S02) */
 EXT static void k38_drop(uintptr_t base){u3x_proto_drop(base);}   /* v7.213 C++ (S02) */
@@ -8052,14 +7352,12 @@ int u3_profile_event(uintptr_t base,int32_t *event,int kind,ProfileState *s,uint
  if(kind==8){uint32_t m=*(uint32_t*)((uint8_t*)s+0x3d78);int ok=prepare_lobby_menu(event,((m&0x1000000)?1:0)|((m&0x4000000)?2:0));if(ok&&base)register_lobby_click(base);return ok;}
  if(kind==3){if(event[0]==6)startup_tick(base,s);if(base&&!*(uint8_t*)(base+0x17d5c60))stage_tick(base,s);if(base&&mp_lan_or_online(base))loadout_tick(base,s);return 1;}   /* sw02: kit models online too */
  if(kind==16&&base)u3x_lineup_tick(base);   /* lobby-frozen-players: PS3 front-end Update of the line-up characters (G59 part 4) */
- if(kind==16){if(base){net_shutdown_tick(base,s);lnb_tick(base,s);lnb_refresh(base);stage_guard(base,s);force_end_tick(base,s);sd_tick(base,s);nd_tick(base);oasis_tick(base,s);solo_patch_tick(base,s);ss_watch_tick(base,s);adv_tick(base,s);ol_tick(base,s);SMN_TICK(base,s);lb_tick119(base,s);fr_tick(base,s);u3x_recent_tick(base,s);emb_tick119(base,s);emb_wall119(base);mm_start_tick(base,s);j01_tick(base,s);j09_tick(base);j12_tick(base);h24_tick(base);l01_tick(base,s);m03_tick(base,s);onm_tick(base,s);m04_tick(base);s16_tick(base);f4_tick(base);w01_tick(base);h22_tick(base);h04_tick(base);h08_tick(base);n10_tick(base);n22_tick(base);pl_hidden_guard(base,s);u3x_vc_frame(base,s,ol01_print);}return 1;}   /* v7.253 voice: s, log; per-frame tick (0x10ff75c): v4.93 LAN discovery (its camera-list dump to state+0x2700 was removed) */
+ if(kind==16){if(base){net_shutdown_tick(base,s);lnb_tick(base,s);lnb_refresh(base);stage_guard(base,s);force_end_tick(base,s);sd_tick(base,s);nd_tick(base);oasis_tick(base,s);solo_patch_tick(base,s);ss_watch_tick(base,s);adv_tick(base,s);ol_tick(base,s);SMN_TICK(base,s);lb_tick119(base,s);fr_tick(base,s);u3x_recent_tick(base,s);emb_tick119(base,s);emb_wall119(base);mm_start_tick(base,s);j01_tick(base,s);j09_tick(base);j12_tick(base);h24_tick(base);l01_tick(base,s);m03_tick(base,s);onm_tick(base,s);m04_tick(base);s16_tick(base);w01_tick(base);h22_tick(base);h04_tick(base);h08_tick(base);n10_tick(base);n22_tick(base);pl_hidden_guard(base,s);u3x_vc_frame(base,s,ol01_print);}return 1;}   /* v7.253 voice: s, log; per-frame tick (0x10ff75c): v4.93 LAN discovery (its camera-list dump to state+0x2700 was removed) */
  if(kind==17){if(base){RS(s)[12]++;net_local_players_tick(base,(uint8_t*)event,s,17);}return 1;}   /* 0x722e7f, PS3 f_31ad5c */
  if(kind==18){if(base){RS2(s)[2]++;net_local_players_tick(base,(uint8_t*)event,s,18);}return 1;}   /* 0x72628e, PS3 f_31b458 */
- /* v5.11 kind 43: PS4 0x72b570 (NetGameManager level/actor want list = PS3 f_310afc) dropped PS3's
-  * "if the current netgame's type == 8 (co-op Shade) want actor anim-shade-mp" between anim-npc-multiplayer and
-  * anim-soldier-mp (PS3 0x311f54..0x311fd8: f_9a77a4(0x3b9a067d) -> entry[mgr+0x5948]*0xb8, +0xc == 8 -> f_89efac).
-  * Hooked at 0x72d28b (after the anim-npc-multiplayer AddActorWantLoad), same list as 0x10ebb90.
-  * sw[21] calls, sw[22] type-8 wants added, sw[23] last netgame type seen. */
+ /* v5.11 kind 43: co-op Shade (net game type 8) needs the actor anim-shade-mp, which PS4's list of wanted actors (0x72b570)
+  * does not have. It is added at 0x72d28b, after anim-npc-multiplayer. sw[21] calls, sw[22] actors added, sw[23] last net game
+  * type seen. */
  if(__builtin_expect(kind==48,0)&&k33_trim(base,(uint64_t*)event))return 1;   /* agent B b033: SP campaign page without the extra prompts */
  if((kind>=45&&kind<=47)||kind==48)return prompt_value(base,(uint64_t*)event,kind,s);
  if(kind==49){if(base&&event)kr_port(base,(uint8_t*)event,s);return 1;}
@@ -8163,7 +7461,7 @@ int u3_profile_event(uintptr_t base,int32_t *event,int kind,ProfileState *s,uint
   if(j05_source(event))return 1;                 /* agent J j002: hidden Display > Uncharted TV */
   if(n03_source(base,event,s))return 1;   /* fixer L n003: PAGE_FRIENDS sources with the LAN byte as online in offline mode */
   if(n32_source(base,event,s))return 1;   /* fixer L n032: player card Competitive / Co-op tabs (LAN byte as online) */
-  if(fr_sources(base,event,s))return 1;          /* agent A a018 friends (PS3 1.19 f_350724 / f_3491e4 / f_351954, hidden LIST_FACEBOOK) */
+  if(fr_sources(base,event,s))return 1;          /* a018: the friends lists, LIST_FACEBOOK hidden */
   if(m05_source(base,event,s))return 1;   /* agent M m005: matchmaking-page sources, LAN byte as online during the spoof */
   if(mmv_source(base,event,s))return 1;          /* agent B b017: LIST_MATCHMAKING_VOTE (PS3 1.19 f_352108) */
   if(pause_info_source(base,event,s))return 1;   /* v5.09 PAGE_PAUSE_MULTIPLAYER header (PS3 f_32f970) */
@@ -8250,29 +7548,17 @@ static volatile uint32_t e01_d[4] EXT_BSS __attribute__((used));
 EXT static void e01_hud(uintptr_t base,ProfileState *s){u3x_e01_hud(base,(void*)s,(uint32_t*)e01_d);}   /* r2 S06 */
 #pragma clang section text="" rodata=""
 /* ===== end agent E e001 ===== */
-/* ===== agent E e002: booster cells of the loadout controls show their icon and level disc (user item 2) =====
- * PS3 1.19 draws each booster cell of the loadout controls (Competitive Loadouts page and the in-lobby loadout box) as UI
- * item type 46 {level, icon id, class 1, UI index}: PS3 0x21eaa0 / 0x21ebe8 (level = f_2a3d28), 0x221e98 / 0x221f90 /
- * 0x2221bc / 0x2222c0 (fallback icon 0xd8b04236 with level 0 for "none" boosters 0x05454b23 / 0x3a631528). f_25c548 lays
- * type 46 out like a texture icon and f_25d744 (0x25df18) draws the level disc (0 / 1 / 2 -> UI icons 0x5ec0626a /
- * 0x5936816c / 0x512da466, anything else: no disc) and then the icon.
- * PS4 keeps these item builds unchanged (type 0x2e at +0, level +0x10, id +0x14, class +0x18, index +0x1c, 0 / -1 / 1.0 at
- * +0x20..+0x28): 0x6053c0 (0x607a22, 0x607d3f fallback; 0x608368, 0x608412 with 0x6882b0 = f_2a3d28), 0x60bec0 (0x60ce0c,
- * 0x60d0ca), 0x60ddb0 (0x60ede4, 0x611e6d). But its item layout 0x640ac0 and draw 0x641560 stop at type 0x2a (tables
- * 0x6414b4 / 0x6473c8), so these cells drew nothing (ps4-competitive-loadouts.png: "Regeneration" / "Power Hunter" with no
- * icon), while the kickback cell (type 3) shows.
- * Port: right after each build (its last store, +0x28 = 1.0, is replayed by the trampoline) kind 220 turns the type-0x2e
- * item into b046's form: type 3 (the plain icon PS4 draws, same id / class / index fields) with the level tag
- * 0x2e4c0000 | (level & 0xff) in the unused word +8 and +0xc / +0x10 = 0, as A's type-3 answers have them. b046's kind 168
- * at 0x641560 then draws the level disc first and the icon on top, as PS3 f_25d744 does; level -1 (locked / unknown
- * booster, f_2a3d28's -1) gives tag 0xff and no disc, as PS3 (no UI icon for that level). The level is PS4's own value
- * from each build (the same as PS3's for each site).
- * Sites: trampolines in x-stub slots 0x16880 / 0x16900 (4 each: replay, pushfq, push site index, call the common stub at
- * 0x16800, popfq, back), so flags and all registers are preserved. r[14] = the control's rbp, r[16] = the site index.
- * Switch U3MP_LOADOUT_BOOSTER_ICON=0: no trampolines (and eb[1] bit30, byte rw2+0x4057 bit6, makes kind 220 a no-op).
- * With U3MP_BOOSTER_RING=0 the icons still show (type 3), without the disc.
- * Diagnostics e02_d (EXT_BSS): [0] conversions, [1] calls whose item was not type 0x2e (already converted or other path),
- * [2] last site | level << 8, [3] bad frame pointer. */
+/* ===== e002: the boosters in the loadout boxes show their picture and level =====
+ * On the loadouts page and in the lobby's loadout box the booster places were empty: PS4 still builds their pictures as type
+ * 0x2e (picture with a level: level +0x10, id +0x14, class +0x18, UI number +0x1c), but its menus only draw types up to 0x2a.
+ * Kind 220 runs right after PS4 has built one and turns it into the form of b046: type 3, and 0x2e4c0000 | (level & 0xff) at
+ * +8. b046 then draws the disc of the level and the picture on it. Level -1 (locked or unknown) has no disc.
+ * It is hooked in eight places through the x-stub slots 0x16880 and 0x16900 and one common stub at 0x16800, which keep all
+ * registers and flags. r[14] = rbp of the box's code, r[16] = the number of the place.
+ * Switch U3MP_LOADOUT_BOOSTER_ICON=0: no hooks (and eb[1] bit 30, byte rw2+0x4057 bit 6, makes kind 220 do nothing). With
+ * U3MP_BOOSTER_RING=0 the pictures show without the disc.
+ * Diagnostics e02_d: [0] pictures changed, [1] calls whose picture was not type 0x2e, [2] last place | level << 8, [3] bad
+ * frame pointer. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t e02_d[4] EXT_BSS __attribute__((used));
 static const int16_t e02_off[8]={-0x680,-0x6f0,-0x650,-0x6c0,-0x2a0,-0x2e0,-0x130,-0x2f0};
@@ -8328,69 +7614,33 @@ EXT static int e_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r){   /*
  (void)s;return 0;}
 #pragma clang section text="" rodata=""
 /* ===== end agent E e002 ===== */
-/* ===== agent E e003: lobby character switches to the hero / villain look when the player changes team (user item 3) =====
- * User decision: in the lobby the character takes the HERO or VILLAIN look as soon as the local player's team changes,
- * before Start Game, as PS3 1.19 does ONLINE. This is a deviation from PS3's LAN path, behind U3MP_LOBBY_SIDE_LIVE.
- * PS3 1.19 map:
- *  - placement f_24c05c (PS4 0x5b6640): online (net+60, PS4 net+0x40) it sets the custom manager's side from the local
- *    player's team, f_43a034(cm 0x127d6c0, f_367950(p)) (PS4 cm 0x17f9938, team 0x7927c0(p)), and takes that side's
- *    look; on LAN (net+60 == 0) it uses the side already in cm[0] (0x997a40: hero +0x620 / villain +0x648). The online net
- *    event 0x2f50c4 (PS4 0x6b17e9 / 0x6b1824) and the match setup 0x320c48 (PS4 0x73d4a7) make the same call. PS4 inlines
- *    f_43a034 (0x5b6826..0x5b686c): side <= 1 -> cm[0] = side; if the preview handle cm+0xf60 {ptr, id +0xf68} is live,
- *    0x995d50(cm) (= f_439eac, the preview refresh) and cm+0x104c = 1 (PS3 cm+3988). e03_43a034 is that inline.
- *  - f_43a174 (PS4 0x997230) keeps the packages of both sides wanted while the manager is active (loop over side 0 / 1),
- *    so the other side's look is resident and the new placement needs no load.
- *  - re-placement: the start of f_24c05c destroys a live character (f_249ec0 = 0x5b6c40); the MenuScene update f_24c52c
- *    (0x5b7240) places again in phase 2 whenever state is 2 and no character is live (0x24c82c = 0x5b77a8), with the
- *    entrance at menu-spawner-1. The exit is f_249cd0 (0x5b47c0, unless the exit anim 0xe4c14819 already plays), waited
- *    on through char+0x710 vt+0x60, exactly as the Start Game state 45 does (PS3 0x2bcff0 = PS4 0x6a7833).
- * Port (per NetUpdate frame, after k34_scene; only while the menu is up (f_267410), the scene is in state 2 / phase 2,
- * outside the match (0x17d1868 != 2) and outside the Start Game window (state machine 0x1b68810 in 0x2c..0x2e)):
- *  side = 0x7927c0(p) for p = NGM+0x370 (the f_367950 PS3's online placement uses). If side is 0 / 1 and differs from cm[0]:
- *  f_43a034(cm, side) (PS3's own call, in PS4's inline form); then, with a live character: exit (0x5b47c0, repeated each frame as
- *  state 45 does), wait until char+0x710 vt+0x60 reports the exit done (or 240 frames), destroy the character only
- *  (0x5b6c40; the scene stays in state 2 and keeps its props / camera), and the MenuScene's own phase-2 retry places the
- *  new look with its entrance. One exit and one entrance per change: no leave / enter of the scene, no second placement
- *  (the placement itself destroys any live character first). A team change while the character is exiting only
- *  updates cm[0]; the placement then takes the latest side. Leaving the scene (menu off, Start Game, match) cancels.
- * PS3's own online re-dress is in place: placement registers the lobby character as the custom manager's preview
- * (f_436170: cm+3756 = the character handle; PS4 cm+0xf60), so f_43a034's f_439eac (char vt+196 / f_959398 / vt+628)
- * swaps the live character's model and parts at once. As asked, the default here is the exit + entrance instead: in that
- * mode f_43a034 skips the in-place refresh when the preview is the lobby character (no pop before the exit); any other
- * live preview is refreshed as PS3 does. U3MP_LOBBY_SIDE_INPLACE=1 (eb[1] bit28, byte rw2+0x4057 bit4) gives PS3's
- * in-place re-dress instead (f_43a034 with the f_439eac refresh, no exit / entrance).
- * Switch U3MP_LOBBY_SIDE_LIVE=0 (eb[1] bit29, byte rw2+0x4057 bit5): PS3's LAN behaviour (look picked at placement only).
- * Diagnostics e03_d (EXT_BSS): [0] side changes applied (f_43a034 calls), [1] exits started, [2] characters re-placed
- * (destroyed after the exit), [3] exits ended by the 240-frame limit, [4] cancels (scene left during the exit),
- * [5] last {side | old cm[0] << 8 | team-function raw << 16}, [6] state (0 idle, 1 exiting), [7] exit frames. */
+/* ===== e003: the lobby character changes sides with the player's team (off by default, see f005) =====
+ * With U3MP_LOBBY_SIDE_LIVE the character takes the hero or villain look as soon as the player changes the team, before
+ * "Start Game". The character walks off, and the new look comes in: one exit and one entrance per change. The packages of both
+ * looks are loaded anyway, so nothing has to load.
+ * Only while the menu is open and the character stands on the stage, not during a match or the start of one (net state
+ * 0x1b68810 from 0x2c to 0x2e). The team is the one 0x7927c0 gives for the local player (0 or 1), the side is the first word
+ * of the look manager 0x17f9938. The character is taken away when its exit has ended, after 240 frames at the latest; the
+ * lobby then puts the new one there by itself. Another team change during the exit counts for that entrance. Leaving the lobby
+ * ends it all.
+ * The look manager would change a character on the spot (its preview, +0xf60). U3MP_LOBBY_SIDE_INPLACE=1 (eb[1] bit 28, byte
+ * rw2+0x4057 bit 4) uses that, without exit and entrance; other previews are always changed on the spot.
+ * Switch U3MP_LOBBY_SIDE_LIVE=0 (eb[1] bit 29, byte rw2+0x4057 bit 5): the look changes only when the character is placed.
+ * Diagnostics e03_d: [0] side changes, [1] exits started, [2] characters placed again, [3] exits ended by the 240 frames, [4]
+ * cancelled (lobby left during the exit), [5] last {side | old side << 8 | team as given << 16}, [6] state (0 idle, 1
+ * exiting), [7] exit frames. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static void e03_side(uintptr_t base,ProfileState *s){u3x_e03_side(base,s);}   /* v7.213 C++ (S03) */
 #pragma clang section text="" rodata=""
 /* ===== end agent E e003 ===== */
 /* ===== end agent E region ===== */
 /* ===== agent F region ===== */
-/* ===== agent F f005: hero / villain look changes only after Start Game, on the new stage (user correction to e003) =====
- * PS3 1.19 (the map): cm[0] (custom manager 0x127d6c0 = PS4 0x17f9938, side slot 0) is set from the local player's team in
- * the PLACEMENT itself, f_24c05c (PS4 0x5b6640), not in the lobby:
- *  - net+60 != 0 (online, PS4 net+0x40): 0x24c1dc..0x24c2f0, f_43a034(cm, f_367950(p)) with p = f_3025a0(mgr, 0);
- *  - net+60 == 0 (LAN): 0x24c4ec tests net+1016 (PS4 net 0x17d5c58 +0x408). If it is 0 (lobby) the placement keeps
- *    cm[0]; if it is not 0 (0x24c268..0x24c2f0) it makes the same f_43a034(cm, f_367950(p)) call, after f_309974(mgr), p
- *    and the f_3257ec / p+598 test.
- *  - net+1016 = 1 is written at the entry of state 45 NET_SM_CUSTOM_GAME_PRE_LOAD_SCREEN (PS3 0x2bcff4..0x2bd004 =
- *    PS4 0x6a7833 'mov dword [r15+0x408],1', r15 = 0x17d5c58), i.e. at Start Game, before the exit, the stage switch
- *    (f_31ef18 mode 1 = PS4 0x72b570) and the re-enter. The new-stage placement (b034 k34_scene re-enter, MenuScene
- *    phase 2) therefore takes the side of the team the player will play. Later writers: 2 / 3 at the following states
- *    (PS4 0x6a7a02 / 0x6a7ad6 / 0x6a7bfe), 4 for a client late join (0x74bdba), 0 at the reset points (PS3 0x28a088 /
- *    0x28cf1c = PS4 0x67092a / 0x677897).
- *  - The other candidates are later or unrelated: f_320b9c (PS4 0x73d330, inline 0x73d4a7) is the Enter of the net state
- *    "Playing" (vtable 0x167e700 slot 4 = 0x67e8b0 = PS3 f_287d24 -> 0x67e946), i.e. the match start; f_31ef18 makes no
- *    f_43a034 call; PS3 0x26aea4 is the character menu's hero / villain choice; 0x2f5194 is the online net event.
- * PS4 kept all of it: the placement's net+0x408 branch is at 0x5b687e..0x5b6962 (inline f_43a034 at 0x5b6924) and state 45
- * still writes +0x408 = 1. So with e003's lobby switch off, the PS4 code does exactly PS3's change after Start Game; no new
- * call is needed. f005 makes U3MP_LOBBY_SIDE_LIVE default OFF (eb[1] bit29 set by default) and adds placement diagnostics.
- * Diagnostics f05_d (EXT_BSS): [0] placements seen (scene+0x1468 changed to a live id), [1] of those with net+0x408 != 0
- * (PS3's team-side branch), [2] last placement {cm[0] after | net+0x408 << 8 | SM 0x1b68810 << 16 | (net+0x40 != 0) << 24},
- * [3] cm[0] in the frame before that placement, [4] last placement frame (eb[152]). */
+/* ===== f005: hero or villain look only after "Start Game", on the new stage (the owner's correction of e003) =====
+ * PS4's own code does this already: on LAN a character placed in the lobby keeps the side it has, and one placed after "Start
+ * Game" (net 0x17d5c58+0x408 is not 0 then) takes the side of the player's team. So this needs no code. It only turns e003's
+ * switch off by default (eb[1] bit 29) and counts:
+ * f05_d: [0] characters placed (scene+0x1468 changed), [1] of those after "Start Game", [2] last one {side | net+0x408 << 8 |
+ * net state 0x1b68810 << 16 | (net+0x40 != 0) << 24}, [3] side in the frame before it, [4] its frame (eb[152]). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t f05_d[6] EXT_BSS __attribute__((used));
 static uint32_t f05_cid EXT_BSS;
@@ -8409,29 +7659,18 @@ EXT static void f05_place(uintptr_t base){
 /* ===== end agent F f005 ===== */
 /* ===== end agent F region ===== */
 /* ===== agent G region ===== */
-/* ===== agent G g001: MP weapon art resident in the lobby (PS3 1.19 NetInit "multi-all"), so the weapon mods page shows its gun =====
- * The 3D gun on PAGE_COMP_WEAPON_MODS 0x35957e36 (ps3vid1 f071..f080, ps3-weapon-mods.png) is the MenuScene weapon preview.
- *  - Weapon list click: PS3 1.19 f_24bbb0(scene, 0, pistol, coop) = PS4 0x5b3e40 (called by the native weapon list
- *    0x766870 at 0x766e8c, then the page opens). It stores the weapon art id in scene+3292 (PS4 +0x15dc) and tail-calls
- *    the spawn f_24b2a8 = PS4 0x5b4010 (also run from the scene update 0x5b7fe9).
- *  - The spawn starts the lobby character's exit (f_249cd0 = 0x5b47c0), looks the art id up in weapon-art.bin symbol
- *    0x61d589d9 (f_6de6cc) and takes the art's actor name (+24 if not empty, else +20; PS4 +0x20 / +0x18). It spawns only
- *    if that actor is loaded: PS3 f_45f24(0x1352e20, name) at 0x24b36c, PS4 0x10eb380(0x1afcf10, sid) state 8 at
- *    0x5b4100..0x5b4112. Otherwise it returns: no gun, an empty banner (ps4-weapon-mods.png).
- *  - Every competitive long gun / pistol (net.bin 0xe77d8fba / 0xa94f33c0) and co-op weapon (0x556e3fb5) resolves to one
- *    of 10 actors.
- *  - Nothing in the menu wants those actors on PS3 either: they are actors of the level group "multi-all" (pak23.txt), which
- *    NetInit wants once (1.19 0x2962e0, f_8bafac(0x1352e20, "multi-all")) and only NetShutdown drops (f_280f68
- *    0x28132c..0x281370). PS4 has no multi-all level; b038 restored only its anim-proto-multiplayer actor.
- * Port: g01_keep (every LAN stage_tick, after k38_keep) wants multi-all's actors that PS4 ships (listed by a PS4 pak23
- * level), with the keep bit (flags 1 | 2) like b038, so the match setup's want-list clear 0x10ee740 keeps them; g01_drop
- * (NetShutdown level step, after k38_drop) clears the bit and unwants them, as f_280f68 drops the group.
- * Not wanted (no PS4 actor): all-pistols-mp, all-rifles-mp, m4-rifle; anim-proto-multiplayer stays b038's.
- * Switches: U3MP_MULTI_ALL=0 (eb[1] bit27) none of this; U3MP_MULTI_ALL=2 (eb[1] bit26) only the 10 gun actors and their two
- * bases (the weapon preview set: the first 12 of the list, u3h_multi_all_actor).
- * Diagnostics g01_d (EXT_BSS): [0] actors wanted, [1] keep bits set, [2] wants refused (actor list full / not ready),
- * [3] NetShutdown unwants, [4] actors of the set that are loaded (state 8) in the last pass, [5] set size of the last pass,
- * [6] sid of the first set actor not loaded in the last pass (0 when all are). */
+/* ===== g001: the weapon on the weapon mods page =====
+ * The page (0x35957e36) shows the picked weapon as a 3D model, but only when the actor with that model is loaded already;
+ * otherwise the place stays empty. Ten actors hold all weapons of the versus and co-op lists. PS3 keeps them loaded with the
+ * level multi-all; PS4 has no such level, and nothing in its menus asks for them.
+ * g01_keep (every stage_tick, after k38_keep) wants those actors of multi-all that PS4 has, with the "keep" mark (flags 1 |
+ * 2), so that the start of a match does not drop them. g01_drop takes them out when multiplayer ends.
+ * PS4 has no all-pistols-mp, all-rifles-mp and m4-rifle; anim-proto-multiplayer belongs to b038.
+ * Switches: U3MP_MULTI_ALL=0 (eb[1] bit 27) none of this; U3MP_MULTI_ALL=2 (eb[1] bit 26) only the ten weapon actors and their
+ * two bases (the first 12 of the list, u3h_multi_all_actor).
+ * Diagnostics g01_d: [0] actors wanted, [1] marks set, [2] wants refused (list full or not ready), [3] taken out at the end,
+ * [4] actors loaded (state 8) in the last pass, [5] their number in the last pass, [6] sid of the first one not loaded in the
+ * last pass (0 when all are). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 /* i004 diag g01_x: [0] actor want list count, [1] capacity, [2] first not-loaded actor's level entry {state byte | type << 8}
  * (0xffff = no level entry at all), [3] its want entry {flags | u16 +0xc << 8 | index << 16} (all ones = no want entry),
@@ -8441,24 +7680,15 @@ EXT static void g01_keep(uintptr_t base,ProfileState *s){u3x_multi_all_actors_ke
 EXT static void g01_drop(uintptr_t base){u3x_multi_all_actors_drop(base);}   /* v7.213 C++ (S02) */
 #pragma clang section text="" rodata=""
 /* ===== end agent G g001 ===== */
-/* ===== agent 1 v7.102: the level multi-all wanted for the whole MP session (PS3 1.19 Connecting f_28f800) =====
- * Airport co-op adventure kills had no kill chime. PS4 0x736a1b..0x736a3c / 0x736a78..0x736a8c (= PS3 1.19
- * 0x324088..0x3240b0 / 0x324160..0x32418c) play it on a kill: sound process 0x1007610(info, 0x845fa614, 0) + spawn
- * 0x119b250 (PS3 f_7cbb78 / f_958090); 0x845fa614 = sfx-kill-chime, the sound "kill-chime" of bank common-multi (the
- * only other copy, hud-big, is a single-player bank). common-multi is a sound bank of the level multi-all (PS3
- * dlc-patch18 pak23.txt and the overlay pak23_ps4.txt alike; also of menu-default, multi-menu and two versus Airport
- * paks). PS3 Connecting f_28f800 0x28fa34..0x28fad8 wants "net", "multi-all" and "multi-menu" as levels (f_8bb2a0 +
- * f_8b8afc, flags byte 0x50 = PS4 0x0a, keep bit set, so the match setup's want-list clear keeps them); 0x29c420 drops
- * multi-menu when the match starts, NetShutdown f_280f68 0x28132c..0x281378 drops multi-all. So on PS3 common-multi is
- * loaded in every match. PS4's Connecting page 0x672c30 is a RET stub and the eboot has no "multi-all" string; the
- * helper wanted "net" and (g001) multi-all's actors, not the level. 56 of the 57 co-op netgames (and the versus ones)
- * list multi-all in their own stage paks; the Airport co-op adventure 0x1c37ceb7 does not (same on PS3), so it alone
- * ran without common-multi (no kill chime, assist, hit markers ... of that bank) and without ss-icon-controller.
- * Port: m01_keep (every LAN/online stage_tick, outside a match) wants multi-all {hash, sid 0x240b27b8, 0, flags 0x0a}
- * as the helper wants "net", and puts the keep bit on an entry that lacks it; m01_drop (NetShutdown level step) clears
- * the bit and unwants it, as f_280f68 does. Switch: U3MP_MULTI_ALL=0 (eb[1] bit27, the g001 switch) leaves it out.
- * Diagnostics m01_d (EXT_BSS): [0] wants made, [1] keep bits set on an existing entry, [2] NetShutdown unwants,
- * [3] last want entry flags | level state << 8 (0xff.. = no level entry yet; state 8 = loaded). */
+/* ===== v7.102: the level multi-all is wanted as long as multiplayer is on =====
+ * Kills in the Airport co-op adventure had no sound: "kill-chime" (0x845fa614) and the hit and assist sounds are in the sound
+ * bank common-multi, which belongs to the level multi-all. Nearly every map lists that level itself; this adventure
+ * (0x1c37ceb7) does not.
+ * m01_keep (every stage_tick outside a match, LAN and online) wants multi-all (sid 0x240b27b8, flags 0x0a) with the "keep"
+ * mark, as the helper does with "net"; m01_drop takes it out when multiplayer ends.
+ * Switch: U3MP_MULTI_ALL=0 (eb[1] bit 27, the switch of g001).
+ * Diagnostics m01_d: [0] wants made, [1] marks set on an entry that was there, [2] taken out at the end, [3] last want entry's
+ * flags | level state << 8 (0xff.. = no level entry yet; state 8 = loaded). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static void m01_keep(uintptr_t base,ProfileState *s){u3x_multi_all_level_keep(base,s);}   /* v7.213 C++ (S02) */
 EXT static void m01_drop(uintptr_t base){u3x_multi_all_level_drop(base);}   /* v7.213 C++ (S02) */
@@ -8466,45 +7696,25 @@ EXT static void m01_drop(uintptr_t base){u3x_multi_all_level_drop(base);}   /* v
 /* ===== end agent 1 v7.102 ===== */
 /* ===== end agent G region ===== */
 /* ===== agent I region ===== */
-/* ===== agent I i001: LIST_PLAYERS (the PARTY box) ported from PS3 1.19 f_35350c, its row click f_2844fc, row model f_334838 =====
- * PS3 1.19 map (TOC r30 of f_35350c = 0x114735c):
- *  - datasource 1.19 enum 0xb2 = f_35350c (PS4 enum 0xad, a RET stub at 0x76c4c0; the helper retags it to 0x4c414ead).
- *  - row model: f_334838 (op 9) = f_380fc8(party session <PS3 party session> = PS4 0x17dc298, table 0x1243a34, 1), then one row
- *    {member index, guest 0} per member and a second {index, 1} when its member data byte +0x19 (the splitscreen guest
- *    NpId) is set: rows 0x1243aac (8 bytes each), count 0x1243aa8, selected row 0x1243b2c (op 5 / op 10).
- *  - f_380fc8(S, list, 1): the valid members (+0x670 + i*0x180, active +0xe0 = PS4 +0x680 + i*0x120, active +0x25), each keyed
- *    by its team (member data +9 from f_380eb0 = PS4 0x7a3400, or the net player's colour slot +0x124 = PS4 +0x21c from
- *    f_304160 = ec_find_np), then sorted by f_37f338: the host (S+0x16f8 = PS4 +0x12e8) first, then the host's team, then the
- *    rest in member order.
- *  - op 21 (focusable) and op 8 answer 1. op 11 query 0 answers 1, query 1 the connection state f_39f0c4(member +0xf0 = PS4
- *    +0x34) (PS3 ev[0xf] / ev[0xb] = PS4 ev[0x13] / ev[0xe]).
- *  - op 20 (0x353c28) row colour, selector ev+72 (PS4 ev[0x16]) == 2, colour ev+48 (PS4 ev[0xf]):
- *      net +980 (PS4 0x17d603c) != 2 -> text "" and value 0;
- *      co-op type (f_310c68) with fewer than 2 party members (f_3806c8 = PS4 0x7a2b10) -> no answer;
- *      md = f_380eb0(S, member); team = md[9]; colour = team ? (f_3133e0(team-1) & 0xffffff) | 0x80000000 : 0x80000000
- *        (f_3133e0 = PS4 0x7418e0(out, NGM, index, 0), colour at out+0xc; colour-blind aware through 0x17b6368+0x5244);
- *      guest rows of 2-member parties in 2-team games swap the index (team-1 == 0 ? 1 : 0) when f_31089c or the type is
- *        18 / 10 (dead on PS4: no second local user, so no guest rows);
- *      then the match member with the same name (f_37fb00 on g_matchSession <PS3 match session> = PS4 0x17d6420) -> its net player
- *        f_3097d0(NGM, id +0xe8 = PS4 +0x2c) (guest: f_30a148) -> colour slot +0x124 (PS4 +0x21c) >= 0 overrides the colour.
- *    PS4 reads the net game index NGM+0x661c in 0x7418e0 / 0x7210a0, unset in the LAN lobby (v5.43): it is substituted with
- *    the custom game's selection 0x17d167c for the call, as r2_team_source does.
- *  - row click 0x3406420c (PS3 registration 0x282120 -> f_2844fc; PS4 0x674120 -> 0x671d00). PS4's 0x671d00 reads the member
- *    table at 0x13a60e0, which no PS4 code writes (the filler went with the RET stub) and which the linker put in the read-only
- *    text segment, so a member row would read a null member. Replaced by i01_click (x-stub 0x16980, kind 221), the LAN branch of
- *    f_2844fc: the online branch (net +0x3c = PS4 +0x40) stays PS4's own 0x671b40 as in 0x671d00.
- * Team source: R2 Change Team (PS4 native 0x754d30 op 13) writes profile +0x77c and calls 0x74c980, which rebuilds the member
- * data (+9 = team) and stores it with 0x7a32d0 (session +0x12f0 / +0x12f4 for this PC): the next frame's op 20 reads it.
- * Focus (i01_focus, from op 6 every frame on the page that shows the box): PS4 pages activate (0x623520) before their own
- * list reports rows, so focus falls through to the box (the reason it was kept unfocusable since v4.48). For 120 frames after
- * a page activation or a popup closing (unless the box had focus before the popup), a focus that lands on the box moves to the
- * first focusable control before it in page order (PS3: the page's first control). The profile box (0x649e809a, focusable on
- * PS4 whenever it has a title) hands its focus on the same way (Left from the box), else to the box.
- * Switches: U3MP_PARTY119=0 (eb[1] bit16, and the builder leaves 0x671d00 alone): the old interim source and click;
- *           U3MP_PARTY_FOCUS=0 (eb[1] bit17): the box stays unfocusable (op 21 = 0, no focus guard);
- * Diagnostics i01_d (EXT_BSS): [0] row refreshes, [1] rows, [2] op 20 colour answers, [3] last {team | index << 8 | np slot << 16
- * (0xff none) | row << 24}, [4] clicks, [5] last click {row | items << 8 | self << 16 | lan << 24}, [6] focus moves off the box,
- * [7] profile-box hand-offs, [8] member data missing for a row, [9] last colour value. */
+/* ===== i001: the PARTY box: its rows, their colours and clicks =====
+ * PS4's own list for the box is empty, so it gets the tag 0x4c414ead and is answered here. One row per member of the party
+ * (session 0x17dc298: members from +0x680, 0x120 apart, valid at +0x25): the host first, then the host's team, then the
+ * others; a second local player has a row of his own (member data +0x19).
+ * Colour of a row: the member's team (member data +9) in PS4's team colours (0x7418e0, which respects the colour-blind
+ * setting), dark without a team. A member who is in the match already gets the team he plays in (net player +0x21c). Outside
+ * custom games (0x17d603c is not 2) a row has no text; co-op with one member has no colours. In the LAN lobby the game manager
+ * has no net game yet, so 0x17d167c is put in for the colour's lookup.
+ * Click (0x3406420c): PS4's own function reads a table that nobody fills and would crash, so the stub at x-stub 0x16980
+ * (kind 221) handles the LAN lobby; online it stays PS4's 0x671b40.
+ * The team comes from the R2 "Change Team" button, which stores it in the profile (+0x77c) and in the member data.
+ * Focus (i01_focus, every frame on the page): PS4 gives the focus to the first list with rows, and that would be this box. For
+ * 120 frames after a page opens or a popup closes, a focus that lands on the box goes to the first control of the page
+ * instead, unless it was on the box before the popup. The profile box (0x649e809a) passes its focus on in the same way.
+ * Switches: U3MP_PARTY119=0 (eb[1] bit 16; the builder leaves the click alone too): the old list and click;
+ *           U3MP_PARTY_FOCUS=0 (eb[1] bit 17): the box cannot get the focus.
+ * Diagnostics i01_d: [0] row refreshes, [1] rows, [2] colours given, [3] last {team | colour number << 8 | net player's team
+ * << 16 (0xff none) | row << 24}, [4] clicks, [5] last click {row | items << 8 | self << 16 | lan << 24}, [6] focus moved off
+ * the box, [7] focus passed on by the profile box, [8] member data missing for a row, [9] last colour. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 #define I01_ON() (!(X.eb[1]&0x10000u))
 #define I01_FOCUS() (!(X.eb[1]&0x20000u))
@@ -8536,10 +7746,7 @@ static I01State I01S EXT_BSS __attribute__((used));
 EXT static uint8_t *i01_md(uintptr_t base,uint8_t *m){return u3x_i01_md(base,m);}   /* v7.212 C++ */
 EXT static int16_t i01_ngi_push(uintptr_t base){return u3x_i01_ngi_push(base);}   /* v7.212 C++ */
 EXT static void i01_ngi_pop(uintptr_t base,int16_t keep){u3x_i01_ngi_pop(base,keep);}   /* v7.212 C++ */
-EXT static int32_t i01_type(uintptr_t base,ProfileState *s){return u3x_i01_type(base,(void*)s);}   /* v7.212 C++ */
 EXT static uint32_t i01_colour(uintptr_t base,int32_t idx){return u3x_i01_colour(base,idx);}   /* v7.212 C++ */
-EXT static uint8_t *i01_np_by_code(uintptr_t base,uint32_t id){return u3x_i01_np_by_code(base,id);}   /* v7.212 C++ */
-EXT static int i01_strcmp(const uint8_t *a,const uint8_t *b){return u3x_i01_strcmp(a,b);}   /* v7.212 C++ */
 EXT static void i01_row_colour(uintptr_t base,ProfileState *s,int32_t *event,uint8_t *m,int guest,uint32_t row){u3x_i01_row_colour(base,(void*)s,event,m,guest,row);}   /* v7.212 C++ */
 EXT static int i01_party(uintptr_t base,int32_t *event,ProfileState *s,const char *selfname){int r=u3x_i01_party(base,event,(void*)s,selfname);u3x_split_guest_badge(base,event,(void*)s);u3x_vc_party_image(base,event);return r;}   /* v7.212 C++; v7.233 #81: the speaker picture; 2026-12-10: a splitscreen guest row's badge */
 EXT static void i01_click(uintptr_t base,int32_t *ev){u3x_i01_click(base,ev);}   /* v7.212 C++ */
@@ -8547,23 +7754,14 @@ EXT static int i01_canfocus(uint8_t *c){return u3x_i01_canfocus(c);}   /* v7.212
 EXT static int i01_leftctl(uint32_t pid,uint32_t id){return u3x_i01_leftctl(pid,id);}   /* v7.212 C++ */
 EXT static void i01_focus(uintptr_t base,ProfileState *s){u3x_i01_focus(base,(void*)s);}   /* v7.212 C++ */
 EXT static int i01_user_party(void){return u3x_i01_user_party();}   /* v7.212 C++ */
-/* ===== agent I i005: Statistics from the party popup crashed (v6.08f: write to 0x7ae4 at 0x61ca30) =====
- * Cause: the stats page PAGE 0x83f24f04 (shown by the catch-all for action 0x089143ea, PS3 1.19 f_2902e8 case 0x89143ea:
- * show(menu, 0x83f24f04) and nothing else) shows a "viewed profile": a whole 0x7b00 profile object (PS3 0x7980) held by the
- * pointer 0x17c3568. On activation (page activate loop 0x623e30 -> control vt+0x70 = 0x61ca20) the page resets it
- * (+0x7ae4 publish state, +0x7ae8 load state, +0x7af0 thread, +0x7afc/+0x7afd = 0) and copies the selected NpId 0x17c3871
- * into its name (+0x7ac0); its draw (0x61ca90 / 0x61cc40) reads the record (+0x248) through the inline lazy-default getter
- * (0x781ea0) when the load state is 3. Nothing in the PS4 image ever writes 0x17c3568 (three readers: 0x61ca26, 0x61cb4a,
- * 0x61cc65; no store, no relocation): the online stats download that filled it is not in the PS4 build, so the pointer is
- * null and the first activation writes to 0 + 0x7ae4. Not the i004 focus code (frame 0x623e41 is the activate loop's
- * vt+0x70 call); the friends list's Statistics (agent A/F quick actions) took the same path.
- * Fix (U3MP_STATS_VIEW, default on): the helper owns the object (i05_vp, EXT_BSS, 0x7b00) and points 0x17c3568 at it
- * before the show (only while the pointer is null). After the show (activation is synchronous) the record is filled and
- * the load state set to 3: the own row (i01_click, or the selected name equals this PC's name) gets a copy of the player's
- * record (lg_rec = the same getter); anyone else gets the record defaults (the reset 0x61cb7e / 0x77ed80 writes: version
- * 0x56, zeros, default ids), since PS4 has no way to fetch another player's record on LAN.
- * Switch U3MP_STATS_VIEW=0 (eb[1] bit19): the old show only (crashes). Diagnostics i05_d: [0] pointer installed,
- * [1] own record shown, [2] defaults shown, [3] shows while the pointer was someone else's. */
+/* ===== i005: Statistics from the party popup (crash at 0x61ca30) =====
+ * The statistics page (0x83f24f04) shows the profile that 0x17c3568 points to, and nothing on PS4 ever sets that pointer, so
+ * opening the page crashed. The helper has a profile object of its own for it (i05_vp, 0x7b00 bytes) and puts it there
+ * before the page opens, when the pointer is empty. After that it fills in the record and sets the load state (+0x7ae8) to 3:
+ * the player's own record for the own row or name, for anybody else the empty default record (version 0x56), because there is
+ * no way to get another player's record on LAN.
+ * Switch U3MP_STATS_VIEW=0 (eb[1] bit 19): without this, so the page crashes. Diagnostics i05_d: [0] pointer set, [1] own
+ * record shown, [2] defaults shown, [3] page opened while the pointer was somebody else's. */
 typedef struct { uint8_t self,sel[0x24]; } I05State;
 static I05State I05S EXT_BSS;
 #define i05_self I05S.self
@@ -8581,23 +7779,15 @@ EXT static int i_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r){   /*
  (void)s;return 0;}
 #pragma clang section text="" rodata=""
 /* ===== end agent I i001 ===== */
-/* ===== agent I i002: list stat bars (Long Gun / Pistol pages; also the mods and co-op weapon pages), PS3 1.19 item case 42 =====
- * Why they looked empty: the bars are list content items of type 0x2a, pushed by the PS4 list drawer 0x5c0460 (long-gun
- * detail 0x5c1bad.., mods / co-op weapon panels) with value = base | bonus << 16 (base: the weapon's stat byte from table
- * 0xa72db503 via 0x767c60; bonus: the stat with the equipped mods, only for flags the mods touch). PS4's renderer case for 0x2a
- * (0x645c96, item draw switch 0x64205b) draws the track (colour 0xb9f73e49 via 0x5b9580 with the element alpha), insets the rect
- * by (2, 2, -4, -4) and then fills width = value * w / 100 with colour (0, 0, 0, alpha * 0.75): a black fill, and with a bonus
- * the full packed value as the width (the long black lines past the panel on Clip Size / Blindfire, ps4-loadout-longgun.png).
- * PS3 1.19 case 42 (0x25f79c..0x25f9c4, TOC r30 0x1144010):
- *   C = element colour (bytes A R G B / 255), track = f_205ce0(0xb9f73e49, A/255) over the whole rect, inset (2, 2, -4, -4);
- *   base = value & 0xffff, none -> done; k = w * 0.01; base fill {x, y, max(base * k, 1), h} in C;
- *   bonus = value >> 16, none -> done; segment {x + base width, y, (bonus - base) * k, h} when > 0, in C * (0.8, 0.8, 0.4, 1) (the
- *   yellow mod segment).
- * Port: kind 222 (x-stub 0x16a00 at 0x645c96) draws that, with PS4's own track colour call 0x5b9580(out, 0xb9f73e49, alpha) and
- * rect draw 0x647470(frame[-0x2060], frame[-0x2070], rect, colour); then the stub jumps to the merge point 0x645eea.
- * Colour channels at the site (as the type-0x1c case reads them): R = ebx >> 16, G = r14 >> 8, B = r12, A = r13 >> 8.
- * Switch: U3MP_STAT_BARS=0 (builder) leaves PS4's case. Diagnostics i02_d: [0] bars, [1] base fills, [2] bonus segments,
- * [3] last value, [4] last colour (A R G B). */
+/* ===== i002: the bars of the weapon pages (long guns, pistols, mods, co-op weapons) =====
+ * A bar has one number: the weapon's value, and in the upper 16 bits the value with its mods. PS4 fills the bar in black and
+ * takes the whole number as its length, so bars looked empty or ran far past the panel. Kind 222 (x-stub 0x16a00 at 0x645c96)
+ * draws them itself: the track in colour 0xb9f73e49 (0x5b9580), 2 pixels further in the value from 0 to 100 in the bar's own
+ * colour (at least 1 pixel), and after it what the mods add, in the same colour times (0.8, 0.8, 0.4), a yellow. Rectangles go
+ * through 0x647470(frame[-0x2060], frame[-0x2070], rectangle, colour); the game goes on at 0x645eea.
+ * The bar's colour at the hook: red ebx >> 16, green r14 >> 8, blue r12, alpha r13 >> 8.
+ * Switch: U3MP_STAT_BARS=0 (builder) leaves PS4's bars. Diagnostics i02_d: [0] bars, [1] values drawn, [2] parts for the mods,
+ * [3] last number, [4] last colour (A R G B). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t i02_d[8] EXT_BSS __attribute__((used));
 EXT static int i02_bar(uintptr_t base,uint64_t *r){return u3x_i02_bar(base,r,(uint32_t*)i02_d);}   /* r2 G28 */
@@ -8616,28 +7806,19 @@ EXT static int i02_bar(uintptr_t base,uint64_t *r){return u3x_i02_bar(base,r,(ui
  * context again. Diagnostics i03_d: [0] frames drawn with the deferred context. */
 /* ===== end agent I region ===== */
 /* ===== agent J region (helper / UI fixer J; kinds 223.., x-stub slots 0x16a80.., eb[1] bits 20..25 and 15) ===== */
-/* ===== agent J j001: Statistics card (PAGE 0x83f24f04) as PS3 1.19 f_20e450 draws it =====
- * Four causes; three are builder patches (see build_u3_profile_probe.py, agent J stubs), one is here.
- *  1. Name "garbage glyphs": PS3 f_20e450 fills its name buffer with f_364678(profile, buf) (0x20e578): the viewed NpId at
- *     profile +0x7940 (PS4 +0x7ac0), or the local user's NpId when that is empty. PS4's build 0x61cc40 lost that call: its
- *     name buffer [rbp-0x88] is never written (only strlen 0x61d4c0 and the copy 0x61da19 read it), so the card shows stack
- *     bytes. Builder: x-stub 0x16a80 at 0x61d4c0 copies the 0x24-byte NpId from +0x7ac0 (own name 0x17d6010 when empty).
- *     Switch U3MP_STATS_NAME=0.
- *  2. Values "missing": they are drawn, but off the panel. Every row is a horizontal layout node {label, value 100x30 aligned
- *     right}. In the layout engine's second pass (PS4 0x65c5f0 = PS3 f_270f20) PS3 lays each flexible child out with the
- *     share (W - fixed widths) / n, PS4 with child width + share, so a row is label-width too wide and the value lands at
- *     label end + W - 100 (the staggered "0"s right of the panel in g5i 031). The measure (0x61f7a0, width 700) grows the
- *     same way, which made the card wider than PS3's. Builder: PS3's rule at 0x65cb05 / 0x65cc5d (flexible -> share; fixed
- *     -> share, 0 when its width is 0) and 0x65ce3d / 0x65cf05 (no flexible child -> share). Switch U3MP_LAYOUT119=0.
- *  3. Rows: PS3 1.19 table 0xdb57b0 has 7 competitive rows (Objective Points 0xf84a8361 / stat 0x194 last) and 0xdb5780 5 co-op
- *     rows; PS4's 0x13a5e60 / 0x13a5e90 have 6 + 6 (Objective Points moved to the co-op list). Builder: PS3's 12 pairs
- *     written over PS4's 12, co-op base 0x13a5e98, loop limits 14 / 10. Switch U3MP_STATS_ROWS119=0.
- *  4. The rank badge (item 0x29) is drawn only while the load state is 3 (0x61d0b1, PS3 0x20e630). In g5i it was missing, so
- *     the state i05_stats set was gone by the time the card was drawn (a later activation 0x61ca20 resets it to 0, or the
- *     inline getter's offline reset sets 2). j01_tick (per frame, kind 16) puts the record back and the state to 3 while the
- *     card is up with i05_vp. Switch U3MP_STATS_KEEP=0 (eb[1] bit20).
- * Diagnostics j01_d: [0] state re-asserts, [1] last state seen before a re-assert (0 = re-activated, 2 = getter reset),
- * [2] frames the card was seen with state 3, [3] what the card holds (1 own record, 2 defaults), [4] last page seen while armed. */
+/* ===== j001: the statistics card (page 0x83f24f04) =====
+ * Four faults; the builder's patches solve three of them:
+ *  1. The name was garbage, because PS4 never writes it. x-stub 0x16a80 at 0x61d4c0 copies the name of the shown profile
+ *     (+0x7ac0; the own name 0x17d6010 when empty). Switch U3MP_STATS_NAME=0.
+ *  2. The values stood outside the panel: PS4 gives a stretching part of a row its own width and the free share. With the
+ *     patches at 0x65cb05, 0x65cc5d, 0x65ce3d and 0x65cf05 it gets the share alone. Switch U3MP_LAYOUT119=0.
+ *  3. The card has 7 rows for versus (Objective Points 0xf84a8361 with number 0x194 last) and 5 for co-op; PS4 has 6 and 6.
+ *     The 12 entries are written over PS4's, co-op starts at 0x13a5e98. Switch U3MP_STATS_ROWS119=0.
+ *  4. The rank badge shows only while the profile's load state is 3, and the page resets that state when it opens again.
+ *     j01_tick (every frame, kind 16) puts record and state back while the card shows i05_vp. Switch U3MP_STATS_KEEP=0 (eb[1]
+ *     bit 20).
+ * Diagnostics j01_d: [0] state put back, [1] the state before that (0 = page opened again, 2 = reset by the game), [2] frames
+ * the card was seen with state 3, [3] what the card holds (1 own record, 2 defaults), [4] last page seen while armed. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t j01_d[6] EXT_BSS __attribute__((used));
 static uint8_t j01_fill EXT_BSS,j01_seen EXT_BSS;
@@ -8672,20 +7853,14 @@ EXT static void rpt_pick(uintptr_t base,ProfileState *s,uint32_t k){
  rpt_queue((const char*)(base+0x17c3871u),why);u3x_svc_report_wait(base);}   /* v7.254: the report wait popup 0xceba0940 (builder sub 37) */
 #pragma clang section text="" rodata=""
 /* ===== end agent J j001 ===== */
-/* ===== agent J j002: Cinema film select crash (tester run baseline-1793258403535563800, v6.09 + FORCE_END=40) =====
- * Assert "index == -1 || netGame" in SetSelectedNetGameIdx (net-game-manager.cpp:8804 = PS4 0x720610), then int 0x41 at 0x7206ae;
- * stack 0x720610 <- cin_select+0x1aa <- cinema+0x185 <- u3_profile_event (lobby -> Cinema after two LAN TDM matches).
- * 0x720610 (= PS3 1.19 f_31103c) stores the index in NGM+0x661c and looks it up in the net game table DC 0x3b9a067d ({count,
- * entries of 0xd0}); an index that is not -1 and not in [0, count) asserts, on PS3 too (f_31103c 0x3110d8..0x311118: twu). So
- * PS3 never gets there with a bad index: its films hold the net game index of the match (lhz netmgr+0x5948 at record time),
- * always a valid slot online. On PS4 LAN NGM+0x661c is not kept up to date (v5.43; i001 substitutes the custom selection
- * 0x17d167c), so a film can hold a stale or unset index. cin_select reads it from the stream (word 1, (int16)) and selected it.
- * Fix (U3MP_CIN_GAME_GUARD, default on; =0 is eb[1] bit21): before the call the index is checked against the table. If it is bad,
- * the header copy (+8 of the 0x1c78 header, written by cin_record_header from the same NGM+0x661c) is tried, then the custom
- * game's selection 0x17d167c (the LAN custom game's net game); if none is valid the select is skipped (the button flags are
- * still set, as f_2b7654 does after the select), so the page opens instead of asserting.
- * Diagnostics j02_d: [0] bad indexes seen, [1] last bad value, [2] value used instead (0xffffffff: skipped), [3] header +8
- * value, [4] table count, [5] selects checked. */
+/* ===== j002: opening the cinema or picking a film stopped the game (net-game-manager.cpp:8804) =====
+ * A film remembers its net game by number, and the game stops when that number is not in its table (0x3b9a067d: count, entries
+ * of 0xd0 bytes; -1 is allowed). In LAN matches the number at NGM+0x661c is not kept up to date, so a film could have a wrong
+ * one. Before the film's net game is picked, the number is checked: the one from the film, else the one in its header (+8),
+ * else the custom game's selection 0x17d167c. When none is good nothing is picked, and the page opens anyway.
+ * Switch U3MP_CIN_GAME_GUARD=0 (eb[1] bit 21).
+ * Diagnostics j02_d: [0] bad numbers seen, [1] last bad one, [2] number used instead (0xffffffff: none), [3] number in the
+ * header, [4] table count, [5] checks. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t j02_d[6] EXT_BSS __attribute__((used));
 EXT static int j02_ok(uint8_t *t,int32_t g){return g==-1||(t&&g>=0&&(uint32_t)g<*(uint32_t*)t&&*(uint8_t**)(t+8));}
@@ -8712,7 +7887,7 @@ EXT static int j_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r){
  if(kind==230){if(r)h11_uv(r);return r?l01_draw(base,s,r):0;}   /* agent L l001: type-2 icon quad 0x64228e (rank badge layers); fixer H h011: map card uv */
  if(kind==231)return r?l02_draw(base,r):0;   /* agent L l002: UI immediate draw 0xe40f00 entry (menu textures raw) */
  if(kind==233)return s_kind(base,kind,s,r);   /* agent S */
- if(kind>=234&&kind<=239)return f4_kind(base,kind,s,r);   /* agent F4 */
+ if(kind==236)return r?gt_round_start(base,r):0;   /* v7.91 rf25: round start 0x6d85b4 (grenade lock) */
  return 0;}
 #pragma clang section text="" rodata=""
 /* ===== end agent J j002 ===== */
@@ -8841,20 +8016,14 @@ EXT static int j04_cell(uintptr_t base,uint64_t *r){   /* r = {r15,r14,r13,r12,r
  j04_d[30]++;return 1;}
 #pragma clang section text="" rodata=""
 /* ===== end agent J j004 ===== */
-/* ===== agent J j005: the grey "Choose LAN Profile" above BOOSTER SLOT n, second attempt (g6d: j05_d = [0, 0x10000, 1, 0]) =====
- * g6d proved the title does not come from PAGE_BOOSTERS' page source: its op 1 never reached boosters_source (j05_d[0] = [1] = 0),
- * and clearing the source descriptor's fallback id (page+0x50) changed nothing. PS4 menu.bin gives every page a title pair at
- * +0x10 / +0x18 {name, text id} (PAGE_LOADOUTS "MENU_TITLE_LOADOUTS" 0xf548515e, PAGE_NET_PROFILE 0x5a38bad5, PAGE_EMBLEM
- * 0x7a99e3d8); PAGE_BOOSTERS has none (0). Static texts are answered by the label adapter class 0x167d370, whose op 1 0x634f40
- * returns the text of its id (+0x10). In its normal (non debug-id) branch it looks the id up with no zero test (0x634fb2:
- * 0xf32ae0(0x17026b8, 0) -> null -> *(0x17026b8+0x10), the text db's first string), while its debug branch tests the id first
- * (0x634f63). So an id-0 label prints "Choose LAN Profile" (the same string a021 saw from the 0x28 fallback). This is the one
- * zero-id text path left that matches what TEST sees; PS3 shows no title there.
- * Fix (U3MP_TEXT_ID0, default on; =0 leaves the stub out): x-stub 0x16c00 at 0x634f4c (op 1
- * only, 'mov r14d,[rdi+0x10]; lea rax,[0x1b24b80]' replayed) calls kind 225; for id 0 the getter returns "" (0x634fa6 path),
- * except on PAGE_LAN_CHOOSE_PROFILE 0x4608c1ad (kept as is and counted: if that page's own title is an id-0 label it stays).
- * Diagnostics j06_d: [0] op-1 calls, [1] id-0 calls, [2] page of the last id-0 call, [3] id-0 calls on PAGE_LAN_CHOOSE_PROFILE,
- * [4] id-0 calls answered "", [5] last id-0 object (low 32), [6] id-0 calls while PAGE_BOOSTERS 0x554fbe06 was active. */
+/* ===== j005: the grey "Choose LAN Profile" above BOOSTER SLOT n =====
+ * A text without an id (0) shows the first text of the game's text table, which is "Choose LAN Profile". The boosters page has
+ * no title, so it showed that. x-stub 0x16c00 at 0x634f4c (kind 225) answers id 0 with an empty text, except on the page
+ * that asks for a LAN profile (0x4608c1ad), whose own title may be such a text. A first try at the page's own list had no
+ * effect.
+ * Switch U3MP_TEXT_ID0=0 leaves the stub out. Diagnostics j06_d: [0] asks, [1] asks with id 0, [2] page of the last of those,
+ * [3] asks with id 0 on the LAN profile page, [4] answered with "", [5] last asking object (low 32), [6] asks with id 0 while
+ * the boosters page 0x554fbe06 was open. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t j06_d[8] EXT_BSS __attribute__((used));
 EXT static int j06_text(uintptr_t base,uint64_t *r){   /* r = {r15,r14,r13,r12,rbx,r11,r10,r9,r8,rdi,rsi,rdx,rcx,rax,rbp} */
@@ -8866,23 +8035,16 @@ EXT static int j06_text(uintptr_t base,uint64_t *r){   /* r = {r15,r14,r13,r12,r
  r[13]=1;j06_d[4]++;return 0;}
 #pragma clang section text="" rodata=""
 /* ===== end agent J j005 ===== */
-/* ===== agent J j006: Start Cinema on a film whose stream does not start with format 14 (tester g6e crash) =====
- * g6e: after three LAN matches, Start Cinema asserted "Corrupted Replay?" (cinema.cpp:567) in the player's Enter 0x6699c0, then
- * int 0x41 at 0x669da5. Enter reads the stream's first word (MSB-first bit reader at 0x669b3b) and requires format 0xe (14,
- * the value PS4's recorder 0x6a2110 writes at bit 0 of every recording, 0x6a22bd); anything else lands on the assert at
- * 0x669d72 (PS3 does the same). j02_d of that run: the film's header copy of the net game index (+8) = 0x92, valid, but the
- * stream's word 1 = 0x...8eb7: the file's header (0x1c78 bytes, async-written at open, 0x6a2a65) is right while the stream
- * behind it does not start at the recording's beginning. PS4's writer (0x6a2ea8..0x6a2f74) flushes 0x8000-byte chunks
- * asynchronously to the film fd (F+8) and slides the buffer after each completed write; 0x6a2110 resets the bit position to 0
- * at record start. If the record start happens while a chunk of the previous recording is still being written (or before
- * the new file's open has completed), the slide and the reset collide and the new film's first chunk is lost or shifted;
- * the first film of a session (g5i) has nothing pending. That is the leading hypothesis; it is not proven statically.
- * Here: (1) Start Cinema 0x665060 (value stub, kind 226, x-stub 0x16c80) first re-reads the selected film's stream head
- * and refuses to start when its format word is not 14 (no assert, nothing happens, counted); (2) every record Open
- * (kind 70) logs the writer state so the next run shows what was pending. Switch U3MP_CIN_START_GUARD=0 (builder).
- * Diagnostics j07_d: [0] starts checked, [1] refused, [2] last stream word 0, [3] word 1, [4] word 2, [5] file size (entry
- * +0x210), [6] header +0x18 (duration), [7] selected index; [8..23] last 2 record Opens x 8 words: F+8 (fd), F+0xc, F+0x14
- * (write result / pending), F+0x18, F+0x9c | F+0xb8 << 8, stream 0x17c3838 +8 (bit position), +0x10 (bytes), count. */
+/* ===== j006: "Start Cinema" on a damaged film does nothing instead of stopping the game (cinema.cpp:567) =====
+ * A film's data must begin with format 14; the game stops at any other value ("Corrupted Replay?"). Films recorded after the
+ * first one of a session could begin with damaged data (j007 found the reason). Now "Start Cinema" (0x665060, kind 226, x-stub
+ * 0x16c80) reads the start of the picked film first and does nothing when the format is wrong. Each start of a recording (kind
+ * 70) also notes what the recorder was still doing.
+ * Switch U3MP_CIN_START_GUARD=0 (builder).
+ * Diagnostics j07_d: [0] starts checked, [1] refused, [2]..[4] the first three words of the film, [5] file size (entry
+ * +0x210), [6] duration (header +0x18), [7] number of the film; [8..23] the last two recording starts, 8 words each: film +8
+ * (file), +0xc, +0x14 (last write or waiting), +0x18, +0x9c | +0xb8 << 8, stream 0x17c3838 +8 (bit position), +0x10 (bytes),
+ * count. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t j07_d[24] EXT_BSS __attribute__((used));
 EXT static void j07_rec(uintptr_t base){
@@ -8904,25 +8066,16 @@ EXT static int j07_start(uintptr_t base,ProfileState *s){
 EXT static void j07_zeroed(void){j07_d[1]+=0x10000u;}
 #pragma clang section text="" rodata=""
 /* ===== end agent J j006 ===== */
-/* ===== agent J j007: the root cause of the corrupted films (g6e files, /mnt/user-data/outputs/shots-g6/films/g6e) =====
- * The three g6e films have correct headers (+8 = net game index 0x77 / 0x7d / 0x92 as cin_record_header wrote them). Their
- * streams at 0x1c78 (the recorder writes format 14, the net game index, then the header copy fields, MSB-first words):
- *   Train Wreck (1st of the session, plays): 0000000e 00000077 3ed6176a 0000013f 00000130 71000848 17f80000 ...
- *   Village (2nd):                           0000000e 0503627d 7ff29bee 4b871d73 ffb6bb7c 7d000848 17f80000 ...
- *   Dry Docks (3rd, asserted):               0000662e 20648eb7 fefcadc3 fd199b73 2372d5ff f9000848 17f80000 ...
- * Every value is right in its low bits and OR-ed with old bits above (0x7d -> 0x0503627d, 0x92 -> 0x20648eb7, the format 0xe ->
- * 0x662e): the bit writer ORs into stale buffer contents. PS3's writer f_a12834 builds its keep-mask as ~0 << (32 - bitoff)
- * with slw, which gives 0 at bit offset 0, so an aligned write replaces the whole word. PS4's inlined copies (e.g. 0x6a22ad:
- * 'mov ebx,-1; mov cl,dl; shl ebx,cl' with dl = 32 - bitoff) shift by 32, which x86 masks to 0: the mask stays ~0 and an aligned
- * write keeps every old bit of that word. That only hurts where the buffer still holds old data: a fresh buffer is zero (first
- * film of a session), but the recorder reuses the same 0x20000 buffer for the next recording (0x6a2110 only resets the bit
- * position), and after each 0x8000-byte flush the buffer slide (memcpy at 0x6a2ee5) leaves the moved bytes behind.
- * Fix (PS3's result without touching the many inlined writers): every byte ahead of the write position is kept zero, as on a
- * fresh buffer: (1) cinema_prepare (kind 54, the WaitReady record start, before 0x6a2110) zeroes the writer buffer
- * (0x17c3838 -> 0x20000 bytes); (2) x-stub 0x16d00 replaces the slide's memcpy call at 0x6a2ee5 with memcpy + zeroing of the
- * 0x8000 bytes the slide vacated. Films recorded before this stay corrupt (j006's Start guard refuses them). Switch
- * U3MP_CIN_ZERO=0 (eb[1] bit15, byte rw2+0x4055 bit7: the builder leaves the stub out and sets the bit, the helper then skips (1)).
- * j07_d[1] high 16 bits count zeroed record starts. */
+/* ===== j007: why films were damaged =====
+ * Films are written bit by bit into a 0x20000-byte buffer (0x17c3838). On PS4 a write that starts at a word's first bit keeps
+ * the old bits of that word instead of replacing them (it shifts by 32, which does nothing on x86). In an empty buffer that
+ * does not matter, so the first film of a session was good; later ones, and long ones after each flushed 0x8000 bytes, mixed
+ * with old data.
+ * So the buffer is always kept empty ahead of the write position: cinema_prepare (kind 54) clears it before a recording, and
+ * x-stub 0x16d00 at 0x6a2ee5 clears the 0x8000 bytes that become free when the buffer moves up. Films recorded before that
+ * stay damaged (j006 refuses them).
+ * Switch U3MP_CIN_ZERO=0 (eb[1] bit 15, byte rw2+0x4055 bit 7: the builder leaves the stub out, the helper does not clear).
+ * The high 16 bits of j07_d[1] count the cleared starts. */
 /* ===== agent J j008 (1): emblem picker cells bound like PS3 (g6g: EMBLEM_TEST=1 + the per-page j04_d) =====
  * g6g: on the picker each cell has its own handle (j04_d[3] = 0x17 distinct, every one loaded with a texture object, names
  * "emblems/fr…", "emblems/no…"), so the images are there; with b040's binding (second handle = the material's entry-1 default,
@@ -8959,21 +8112,15 @@ EXT static int j08_text0(uintptr_t base,uint64_t *r){   /* value stub: r = {r11,
  r[8]=(uint64_t)(base+0x13ac250u);j08_d[1]++;return 1;}
 #pragma clang section text="" rodata=""
 /* ===== end agent J j008 ===== */
-/* ===== agent J j009: film playback exit (g6l: "Circle does nothing" at the end of a film) =====
- * PS3 1.19 exit path, all native on PS4 and intact: Start/Options opens the pause menu; its root page (PS3 f_269a94 0x269b1c =
- * PS4 0x64c0a0 0x64c107) is PAGE_PAUSE_CINEMA 0x4a910ba1 while the net game manager's film flag (PS3 NGM +21812 / f_280df8,
- * PS4 0x17cb060+0x6a24 / getter 0x66e320) is set; the film loader's Enter 0x6699c0 sets it (0x66a3f2: 0x72ad80(mgr, .., 1),
- * PS3 0x27737c -> f_3208a4 0x320a30). Its 4th item BUTTON_MULTIPLAYER_LEAVEGAME_ASK 0xac851074 "Leave Cinema" (enum 0xd6, op
- * 0x16 = PS4 0x76f6e0) opens the 0x719e9fec dialog with yes-action 0xa7613ffe; that callback (PS4 0x671970, registered
- * 0x673e82) sets the abort byte 0x16e7170 (PS3 0x11cfc44) when the flag is set, and RePlaying::Update (b003, 1.19 0x27c3f0)
- * then exits through vt+0x1d8. Circle is the HUD toggle (or nothing, per the enter-button setting), as on PS3.
- * The one gate that depends on the film is in the menu update 0x6534e0 (PS3 f_26c33c..0x26c4ec): with multiplayer active the
- * Start press only counts while NGM state mgr+0x6808 (PS3 +21532) is 2 (round running) or 3 (round over) for a film, as on PS3.
- * Diagnostics only, no behaviour change. j09_d: [0] frames with the film flag set, [1] mgr+0x6808 now, [2] film flag | abort
- * byte << 8 | menu state (0x17bd080+8, low 8 bits) << 16 | MP byte 0x17d5c61 << 24, [3] active page, [4] 0x16f1c20,
- * [5] menu+0xdf4 | (menu+0x2690 != 0) << 8 | (menu+0xdbc != 0) << 16, [6] bit mask 1 << state seen while the flag is set,
- * [7] frames with Options held (pad 0x17b4a90 +0x718 / +0x874 bit 3) while the flag is set, [8] menu opens (state 0 -> non-0)
- * while the flag is set, [9] page at the last such open, [10] frames the abort byte read 1 while the flag is set. */
+/* ===== j009 (diagnostics only): leaving a film =====
+ * A film is left through the pause menu (Options): "Leave Cinema" there and a yes. PS4 has all of that. Circle only shows and
+ * hides the HUD, or does nothing, depending on the button setting; this is the same on PS3. Options works only while the game
+ * state (mgr+0x6808) is 2 or 3.
+ * j09_d: [0] frames with the film flag (0x17cb060+0x6a24) set, [1] mgr+0x6808 now, [2] film flag | abort byte << 8 | menu
+ * state (0x17bd080+8, low 8 bits) << 16 | multiplayer byte 0x17d5c61 << 24, [3] active page, [4] 0x16f1c20, [5] menu+0xdf4 |
+ * (menu+0x2690 != 0) << 8 | (menu+0xdbc != 0) << 16, [6] bit mask 1 << state, for every state seen in a film, [7] frames with
+ * Options held (pad 0x17b4a90 +0x718 / +0x874 bit 3) in a film, [8] times the menu opened in a film, [9] page at the last of
+ * those, [10] frames with the abort byte set in a film. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t j09_d[12] EXT_BSS __attribute__((used));
 static uint32_t j09_ms EXT_BSS;
@@ -9013,32 +8160,20 @@ EXT static int j09_text(uintptr_t base,uint64_t *r){   /* value stub: r = {r11,r
  r[8]=(uint64_t)(base+0x13ac250u);j09t_d[1]++;return 1;}
 #pragma clang section text="" rodata=""
 /* ===== end agent J j009 ===== */
-/* ===== agent J j010: in-match HUD too bright vs Uncharted 3 (user, v6.18): the PS4 UI has two passes with different gamma =====
- * Measured (user's Fort HUD vs PS3 ps3vid2 f085, whose levels match the direct PS3 captures: panel 44,18,1 vs 45,20,0):
- * every queued-UI element comes out as the sRGB encode of PS3's value: score plates PS3 59,84,26 / 109,33,37 -> encode
- * 131,154,90 / 173,100,106, ours 128,147,84 / 179,111,102; HUD text PS3 200 / 217 -> encode 228 / 237, ours 229 / 241. The
- * menu (immediate) pass has no encode: batch86 measured texels sRGB-decoded with no re-encode and constant colours unchanged
- * (panel 35,16,0 / ours 47,21,0 vs PS3 45,20,0). So:
- *  - queued UI pass (the null-context path 0xe42310 -> queue 0x18c8700; HUD sprites 0x11b8dd0 / hud-settings elements
- *    0x11b8af0, PS3 f_9936e0 / f_994a98): output is sRGB-encoded. PS3-correct inputs there are sRGB-flagged textures (decode
- *    then encode = PS3's raw texel) and sRGB-decoded constant colours.
- *  - immediate UI pass (menus, the UI quad 0x63dc40): no encode. PS3-correct inputs are raw (UNORM) textures and raw colours.
- * batch86 made the shared colour maps UNORM (hud.pak general/hud/guns/*, all of net.pak), right for menus, wrong for the HUD.
- * Fix (two parts, each switchable; meant to go with batch86 removed, i.e. the sRGB flags back in the paks):
- *  (1) HUD colours: value stub kind 229 at 0x11b8dd0 (sprite draw): with a null context (queued pass) and MP active, the
- *      colour argument (rcx -> float4) is replaced by a decoded copy (exact sRGB curve, 257-entry table, alpha unchanged).
- *      Switch U3MP_HUD_GAMMA=0 (eb[2] bit0).
- *  (2) Menu textures: in the UI quad's batch hook (kind 165, 0x63dcbb, before j004), with MP active and a draw context (rsi;
- *      0x63dcc3 sends context-less quads to the queued pass, left alone), an image handle whose
- *      texture object is type 3 (T# at [obj+8], copied by the resource writer 0xe66aa8 without the executor's type-2 mask)
- *      with num_format sRGB (T# word 1 bits 26..29 = 9) is replaced by a helper handle -> type-3 object -> a copy of that T#
- *      with num_format 0 (UNORM): menus sample raw texels as with batch86, the pak keeps sRGB for the HUD. 48 cached copies,
- *      refreshed every draw. Switch U3MP_MENU_UNORM=0 (eb[2] bit1).
- * Not covered: HUD text (font path 0xf1d9f0 with its own colour block) and HUD quads that push the queue inline (HUD code
- * 0xc3fb9d..0xc4838f); j10_d tells whether they matter.
- * j10_d: [0] sprite calls, [1] colours decoded, [2] sprite calls with a context (left), [3] UI-quad calls, [4] handles
- * replaced, [5] handles not sRGB (left), [6] handles not type 3 (left), [7] cache entries, [8] last replaced T# word 1,
- * [9] last left T# word 1, [10] cache evictions, [11] context-less UI quads (queued pass, left). */
+/* ===== j010: colours of the HUD and the menus in a match =====
+ * PS4 draws the HUD and the menus in two ways: what the HUD draws comes out brighter (its colours are converted to sRGB at the
+ * end), what the menus draw does not. PS3's colours were made for a screen without that step, so the HUD was too bright.
+ *  (1) HUD colours: kind 229 at the picture drawing 0x11b8dd0 converts the colour back first (exact curve, table of 257, alpha
+ *      stays), while multiplayer is on and for the HUD's way of drawing only (no drawing context). Switch U3MP_HUD_GAMMA=0
+ *      (eb[2] bit 0).
+ *  (2) Menu pictures: in the hook of kind 165 (0x63dcbb) a texture marked as sRGB (description word 1, bits 26..29 = 9) is
+ *      replaced by a copy of its description with format 0, so a menu shows it as it is. The import can then leave the mark
+ *      in the textures, which the HUD needs. 48 copies at most, written again with every draw. Switch U3MP_MENU_UNORM=0 (eb[2]
+ *      bit 1).
+ * Not covered: the HUD's texts and the HUD rectangles that are drawn without these functions.
+ * j10_d: [0] picture calls, [1] colours converted, [2] calls with a context (left alone), [3] menu picture calls, [4] textures
+ * replaced, [5] not sRGB (left), [6] not type 3 (left), [7] copies kept, [8] description word 1 of the last one replaced, [9]
+ * of the last one left, [10] copies thrown out, [11] menu pictures without a context (left). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static const uint32_t j10_lut[257]={0x00000000u,0x399e8391u,0x3a1e8391u,0x3a6dc55au,0x3a9e8391u,0x3ac62475u,0x3aedc55au,0x3b0ab31fu,0x3b1e8391u,0x3b325403u,0x3b462475u,0x3b5a6a76u,0x3b6fe742u,0x3b8349b8u,0x3b8f39ccu,0x3b9bc61eu,0x3ba8f0e2u,0x3bb6bc3fu,0x3bc52a54u,0x3bd43d33u,0x3be3f6e6u,0x3bf4596cu,0x3c02b35fu,0x3c0b9063u,0x3c14c4b8u,0x3c1e514bu,0x3c283708u,0x3c3276d7u,0x3c3d119du,0x3c48083au,0x3c535b8du,0x3c5f0c71u,0x3c6b1bbdu,0x3c778a46u,0x3c822c6fu,0x3c88c42bu,0x3c8f8cbeu,0x3c96868bu,0x3c9db1f8u,0x3ca50f68u,0x3cac9f3cu,0x3cb461d5u,0x3cbc5792u,0x3cc480d2u,0x3cccddf3u,0x3cd56f51u,0x3cde3548u,0x3ce73032u,0x3cf0606au,0x3cf9c648u,0x3d01b112u,0x3d069a2bu,0x3d0b9e9au,0x3d10be8au,0x3d15fa25u,0x3d1b5196u,0x3d20c505u,0x3d26549du,0x3d2c0086u,0x3d31c8e8u,0x3d37adeeu,0x3d3dafbdu,0x3d43ce7eu,0x3d4a0a58u,0x3d506372u,0x3d56d9f3u,0x3d5d6e01u,0x3d641fc3u,0x3d6aef5eu,0x3d71dcf7u,0x3d78e8b5u,0x3d80095eu,0x3d83ad98u,0x3d87611bu,0x3d8b23fau,0x3d8ef646u,0x3d92d811u,0x3d96c96du,0x3d9aca6cu,0x3d9edb1eu,0x3da2fb96u,0x3da72be5u,0x3dab6c1cu,0x3dafbc4cu,0x3db41c85u,0x3db88cdau,0x3dbd0d5au,0x3dc19e17u,0x3dc63f20u,0x3dcaf087u,0x3dcfb25bu,0x3dd484aeu,0x3dd9678eu,0x3dde5b0du,0x3de35f3au,0x3de87425u,0x3ded99deu,0x3df2d075u,0x3df817f9u,0x3dfd7079u,0x3e016d03u,0x3e042a58u,0x3e06f042u,0x3e09bec9u,0x3e0c95f5u,0x3e0f75cdu,0x3e125e59u,0x3e154fa0u,0x3e1849aau,0x3e1b4c7eu,0x3e1e5824u,0x3e216ca2u,0x3e248a00u,0x3e27b045u,0x3e2adf79u,0x3e2e17a3u,0x3e3158c9u,0x3e34a2f3u,0x3e37f629u,0x3e3b5270u,0x3e3eb7d0u,0x3e422651u,0x3e459df8u,0x3e491eceu,0x3e4ca8d8u,0x3e503c1eu,0x3e53d8a6u,0x3e577e78u,0x3e5b2d9au,0x3e5ee612u,0x3e62a7e9u,0x3e667323u,0x3e6a47c8u,0x3e6e25dfu,0x3e720d6eu,0x3e75fe7cu,0x3e79f90fu,0x3e7dfd2eu,0x3e810570u,0x3e831115u,0x3e852189u,0x3e8736d1u,0x3e8950eeu,0x3e8b6fe5u,0x3e8d93b8u,0x3e8fbc6au,0x3e91e9ffu,0x3e941c7bu,0x3e9653dfu,0x3e98902fu,0x3e9ad16eu,0x3e9d17a0u,0x3e9f62c7u,0x3ea1b2e6u,0x3ea40801u,0x3ea6621au,0x3ea8c135u,0x3eab2555u,0x3ead8e7cu,0x3eaffcaeu,0x3eb26feeu,0x3eb4e83eu,0x3eb765a1u,0x3eb9e81cu,0x3ebc6fafu,0x3ebefc5fu,0x3ec18e2fu,0x3ec42521u,0x3ec6c138u,0x3ec96277u,0x3ecc08e1u,0x3eceb479u,0x3ed16542u,0x3ed41b3eu,0x3ed6d671u,0x3ed996ddu,0x3edc5c86u,0x3edf276du,0x3ee1f797u,0x3ee4cd05u,0x3ee7a7bau,0x3eea87bau,0x3eed6d06u,0x3ef057a3u,0x3ef34792u,0x3ef63cd7u,0x3ef93773u,0x3efc376bu,0x3eff3cc0u,0x3f0123bau,0x3f02abc7u,0x3f043686u,0x3f05c3f9u,0x3f075422u,0x3f08e702u,0x3f0a7c9au,0x3f0c14ebu,0x3f0daff8u,0x3f0f4dc1u,0x3f10ee47u,0x3f12918cu,0x3f143792u,0x3f15e059u,0x3f178be3u,0x3f193a31u,0x3f1aeb44u,0x3f1c9f1eu,0x3f1e55c0u,0x3f200f2cu,0x3f21cb62u,0x3f238a64u,0x3f254c34u,0x3f2710d2u,0x3f28d83fu,0x3f2aa27eu,0x3f2c6f8fu,0x3f2e3f73u,0x3f30122cu,0x3f31e7bcu,0x3f33c022u,0x3f359b62u,0x3f37797bu,0x3f395a6fu,0x3f3b3e3fu,0x3f3d24edu,0x3f3f0e7au,0x3f40fae7u,0x3f42ea35u,0x3f44dc66u,0x3f46d17au,0x3f48c973u,0x3f4ac453u,0x3f4cc21au,0x3f4ec2c9u,0x3f50c662u,0x3f52cce6u,0x3f54d656u,0x3f56e2b4u,0x3f58f200u,0x3f5b043cu,0x3f5d1969u,0x3f5f3189u,0x3f614c9bu,0x3f636aa2u,0x3f658b9fu,0x3f67af93u,0x3f69d67eu,0x3f6c0063u,0x3f6e2d43u,0x3f705d1eu,0x3f728ff5u,0x3f74c5cbu,0x3f76fea0u,0x3f793a75u,0x3f7b794bu,0x3f7dbb24u,0x3f800000u};
 static volatile uint32_t j10_d[12] EXT_BSS __attribute__((used));
@@ -9080,19 +8215,13 @@ EXT static void j10_menu(uintptr_t base,uint64_t *r){    /* kind 165: r = {r15,r
  *h1=(uint64_t)(uintptr_t)&e->h;j10_d[4]++;j10_d[8]=w1;}
 #pragma clang section text="" rodata=""
 /* ===== end agent J j010 ===== */
-/* ===== agent J j011: Co-op Weapon Mods page (user, v6.18): no guns in the weapon rows; mod toggles do not change the gun model =====
- * (a) Row gun image. PS3 1.19 f_341b2c (LIST co-op weapon) op 4 with slot 0 (0x341d54..0x341dbc) answers item type 33 with
- *     the co-op entry's weapon id: [2] = 33, [3] = 0, [4] = id, [5] = [6] = 0, [7] = -1, [8] = 0, [9] = -1, [10] = 1.0. The helper's
- *     port (coop_weapon_source) had no slot-0 case, so the rows had no image. PS4's own weapon list 0x766870 answers the same
- *     type 0x21 (0x7671d4..0x767209) in PS4's layout: [2] = 0x21, [4..5] = 0, [6] = id, [7] = [8] = 0, [9] = -1, [10] = 0,
- *     [11] = -1, [12] = 1.0. j11_rowimg writes that.
- * (b) Model refresh. PS3 1.10 f_33a3b8 (co-op mods list) op 22 (0x33a488..0x33a4b8): after the toggle, f_253bdc(preview,
- *     f_355c54(profile, weapon) = the weapon's mod mask, 255). PS4 inlines f_253bdc in its own mods list 0x7680f0 (0x768686..
- *     0x7686cc, 0x768a70..0x768acd): preview handle 0x17bba90+0x1490 / id +0x1498 (process = *handle when process+0x7c == id),
- *     process+0x6f0 (u16) = mask, +0x6f2 = the byte unless it is 255, then 0xd49270(process) rebuilds the gun with its mods.
- *     The helper's co-op mods port (coop_mods_source) had left this out. j11_preview does it after every toggle.
- * Switch U3MP_COOP_MODS119=0 (eb[2] bit2) leaves both out. j11_d: [0] row images, [1] previews refreshed, [2] refresh
- * without a live preview, [3] last mask. */
+/* ===== j011: the co-op weapon mods page: weapon pictures and the model =====
+ * (a) The rows had no weapon picture. The answer has PS4's form for a weapon's picture: [2] = 0x21, [4..5] = 0, [6] = weapon
+ *     id, [7] = [8] = 0, [9] = -1, [10] = 0, [11] = -1, [12] = 1.0 (j11_rowimg).
+ * (b) Switching a mod on or off did not change the 3D weapon. After each switch j11_preview gives the shown weapon its new
+ *     mods: handle 0x17bba90+0x1490 / id +0x1498, u16 mods at process+0x6f0, then 0xd49270 builds the model again.
+ * Switch U3MP_COOP_MODS119=0 (eb[2] bit 2) leaves both out. j11_d: [0] row pictures, [1] models refreshed, [2] refresh without
+ * a model, [3] last mods. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t j11_d[4] EXT_BSS __attribute__((used));
 EXT static int j11_rowimg(int32_t *event,uint32_t wid){
@@ -9184,47 +8313,34 @@ EXT static int k01_play_online(uintptr_t base,ProfileState *s){
 EXT static uint32_t k01_back_page(void){return (k01_skip&&k01_origin)?k01_origin:0x4608c1adu;}
 EXT static void k01_lan(void){k01_skip=0;}
 #pragma clang section text="" rodata=""
-/* ===== agent K k001 (4): Custom Game > Settings (PAGE_CUSTOMRULES 0x86799eee) drawn as PS3 1.19 =====
- * The page data is PS3's (batch42d menu.bin = 1.19 menu.bin: 9 rows, Score Limit, Round, Time Limit, Friendly Fire, Difficulty,
- * Global Chat, Power Plays, Treasure Chests, Weapon Pickups). Three PS4 differences broke it:
- * (a) Rows that do not apply to the game type (Round outside round modes, Difficulty outside co-op) stayed as blank rows. Their
- *     sources answer every op with "" (PS3 f_33727c / f_336c64 = PS4 0x754440 / 0x7546d0: rule step 0 -> text ""), so the label
- *     is empty. PS3 builds widget styles 6 and 13 with one class (page builder 0x2683ac, both cases -> ctor 0x210c7c) whose
- *     measure f_212e38 gives size 0 x 0 when the label is empty (f_24d4a8: op 1 text null or ""), whose focus test (vtable slot 7
- *     0x206d54) is the same label test and whose draw f_230194 draws nothing then. PS4's style-6 class (ctor 0x5e2590, vtable
- *     0x1678ef0) lost all three: measure 0x5df5f0 measures "" at full row height, focusable 0x622ee0 returns +0xad (1), draw
- *     0x5e2ae0 draws the empty row and its arrows (PS4's own label test 0x623010 survives only in another class, vt 0x1679100).
- *     Value stubs at the three entries (kinds 240 / 241 / 242), only for objects whose vtable is 0x1678ef0: no label -> not
- *     focusable, size 0 x 0, no draw (PS3's second measure test, op 7 > op 6, is not ported: PS4 answers those ops differently).
- * (b) Friendly Fire is style 13 in both menu.bins. PS3 builds 13 like 6 (same class); PS4 builds 13 as another control (ctor
- *     0x5ea8a0, used by its SP PAGE_GAMEPLAY_INGAME difficulty row) that puts the value far right. The row is set to style 6 at
- *     menu load (PAGE_CUSTOMRULES only), so it is PS3's class.
- * (c) Time Limit printed "minutes" without the number. PS3 f_337658 op 2 formats text 0x38e8ba93 / 0x9d59ec8a (1 minute) with
- *     the value (f_7ab93c); PS4 0x753e40 does the same with the PS4 texts, which carry no number (as Score Limit, fixed in
- *     time_limit_source). The row (id 0, enum 0x2a) is retagged 0xcf / 0x4c414e2a and k_time_source runs the native, then puts
- *     the value (rule +0x10 + step +0x18 * [1], PS4 0x753f29) in front when the text has no digit.
- * Switch U3MP_SETTINGS119=0 (byte rw2+0x4059 bit1; the builder also leaves the stubs out). k04_d: [0] rows hidden by the
- * focus test, [1] measures answered 0 x 0, [2] draws skipped, [3] Friendly Fire rows restyled, [4] Time Limit rows
- * retagged, [5] Time Limit texts given a number. */
+/* ===== k001: Custom Game > Settings (page 0x86799eee) =====
+ * (a) Rows that have no meaning in a game type (Round, Difficulty) stayed as empty rows. A row without a name is now not
+ *     there at all: no focus, size 0 x 0, not drawn (kinds 240, 241 and 242, only for rows of the class with vtable
+ *     0x1678ef0).
+ * (b) The value of "Friendly Fire" stood far to the right, because the menu file gives that row style 13, which PS4 builds in
+ *     another way. The row gets style 6 when the menu is loaded, on this page only.
+ * (c) "Time Limit" said "minutes" without the number, because PS4's texts have no place for it. The row gets kind 0xcf with
+ *     tag 0x4c414e2a, and k_time_source puts the number (rule +0x10 + step +0x18 * value) in front when the text has none.
+ * Switch U3MP_SETTINGS119=0 (byte rw2+0x4059 bit 1; the builder also leaves the stubs out). k04_d: [0] rows without focus, [1]
+ * sizes answered 0 x 0, [2] rows not drawn, [3] Friendly Fire rows changed, [4] Time Limit rows retagged, [5] Time Limit texts
+ * given a number. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t k04_d[6] EXT_BSS __attribute__((used));
 EXT static void k04_retag(uint8_t *page){u3x_k04_retag(page,(uint32_t*)k04_d);}   /* v7.213 C++ (G38) */
 EXT static int k_time_source(uintptr_t base,int32_t *event,ProfileState *s){return u3x_k_time_source(base,event,s,(uint32_t*)k04_d);}   /* v7.213 C++ (G38) */
 EXT static int k04_blank(uintptr_t base,uint8_t *o){return u3x_k04_blank(base,o);}   /* v7.213 C++ (S03) */
-/* ===== fixer W w009: Co-op Adventure story heroes (PS3 1.19 1:1; switch U3MP_COOP_HERO119=0 -> byte rw2+0x405f bit7 = eb[3] bit31) =====
- * The net game table DC 0x3b9a067d ({count, 0xd0 entries}, PS3 1.19 0xe4) holds for each Co-op Adventure game (type +0xc == 11) a
- * pointer at +0x70 (PS3 +0x74) to three look descs (0x28 bytes = PS4 0x997a40's desc: byte 0 character type, byte 1 character,
- * parts, tints), one per co-op slot. PS4 0x727440 (match setup, PS3 1.19 0x3158xx) gives each active net player (NGM+0x390 +
- * i*0x9c0, i < 10, +0xe1 set, +0x5e4 clear) a slot +0x42c = 0, 1, 2 in table order (or the forced slot 0x17d7ae0 when >= 0) and
- * copies desc[slot] into the player's hero look +0x620..+0x647 (PS3 +1168..); 0x729d90 (PS3 0x311b94) redoes it when a player
- * leaves. The spawn's co-op look pick (0x7887d5) and PS3's online lobby placement (0x5b6640 -> 0x784b20) use +0x620.
- * kind 248 (fullsave stubs, r = the argument):
- *  - r odd: 0x5b69aa (lobby placement, after both online branches) with r = caller rbp | 1: in a type-11 game the placement desc
- *    [rbp-0x58] becomes desc[slot of the local player NGM+0x370]; slot = +0x42c when 0..2, else the table order 0x727440 uses;
- *  - r even: 0x7887df (spawn, co-op branch) with r = the net player: in a type-11 game +0x620 = desc[slot] unless already equal.
- * w09_d: [0] lobby calls, [1] lobby desc set, [2] spawn calls (type 11), [3] spawn: native copy already there, [4] spawn: copied,
- * [5] last {char type | slot << 8 | net game index << 16}, [6] calls outside type 11 (or no desc), [7] last native +0x620
- * byte 0 | desc byte 0 << 8 | 0x10000 lobby / 0x20000 spawn. */
+/* ===== w009: the story heroes in the co-op adventures =====
+ * Switch U3MP_COOP_HERO119=0 -> byte rw2+0x405f bit 7 = eb[3] bit 31.
+ * Each co-op adventure (net game type 11) names three heroes, one per player: pointer at +0x70 of its entry in 0x3b9a067d,
+ * three looks of 0x28 bytes (byte 0 kind of character, byte 1 character, then parts and tints). The game gives every player a
+ * number 0 to 2 (+0x42c) in the order of the player table and puts that look at +0x620 (0x727440).
+ * Kind 248 makes sure that this look is really used (r = the argument):
+ *  - r odd, the lobby (0x5b69aa, r = rbp | 1 of the caller): the look at [rbp-0x58] becomes the local player's hero; without a
+ *    valid number the player's place in the table counts;
+ *  - r even, the start in the map (0x7887df, r = the net player): +0x620 becomes the player's hero unless it already is.
+ * w09_d: [0] lobby calls, [1] lobby looks set, [2] map calls (type 11), [3] map: already right, [4] map: copied, [5] last
+ * {kind of character | number << 8 | net game << 16}, [6] calls outside type 11 or without a look, [7] last look before byte 0
+ * | hero's byte 0 << 8 | 0x10000 lobby / 0x20000 map. */
 static volatile uint32_t w09_d[8] __attribute__((section(".bss.u3ext.w09"),aligned(16),used));   /* own section, placed after .bss.u3ext: no existing EXT_BSS symbol moves */
 /* ===== fixer W w011: the co-op hero descs in PS4 net.bin are byte-reversed in their first word =====
  * PS3 1.19 net.bin desc (0x2c, BE): 03 00 00 00 | ... | ff212916 (tints, u32) | ... ; byte 0 = character type
@@ -9238,24 +8354,16 @@ static volatile uint32_t w09_d[8] __attribute__((section(".bss.u3ext.w09"),align
  * Tints (+0x14 / +0x1c) and the hash (+0x24) are real u32 and stay as they are. Switch: U3MP_COOP_HERO119=0 (w009's bit). */
 static volatile uint32_t w11_d[4] __attribute__((section(".bss.u3ext.w09"),aligned(16),used));   /* [0] descs fixed, [1] lobby desc not ready (native kept), [2] lobby desc ready, [3] last fixed {old word0} */
 /* ===== end fixer W w011 (helpers; the calls are in w09_desc / w09_kind) ===== */
-/* ===== fixer W w010: emblem editor layout (PAGE_EMBLEM 0x85d761b5), PS3 1.19 1:1 =====
- * (1) Row width (builder asm stub, x-stub 0x12d00 in the value-rect function 0x5df2a0; no helper code): a row's value width is
- *     frac * W, frac = 0.4 (0.25 with flag bit0, 0.75 with bit1), W = the widget's menu.bin width (+0x5a, 340 for the emblem
- *     sliders) or the row width. PS4's 0x5df2fa..0x5df30c drops frac when +0x5a is set (value width = 340), so the slider rows
- *     measured 214 + 340 = 554 (0x5df5f0: max(W, label + value)) and the whole page (tabs, rows, profile box) grew to 554
- *     (panel to x 990 of 1920). With frac: 214 + 136 = 350 = PS3's emblem rows (panel to x 685; slider bars 0.37 * 340 = 126
- *     centred in the 136 value rect: x 307..433 of 1280 = 461..648 of 1918, as the PS3 shot). Only the slider class
- *     (vtable 0x1678e30, menu.bin style 5) takes it: the emblem sliders are its only rows with +0x5a.
- * (2) Slider track: the item draw 0x641560 case 4 (0x6430b1) draws the bar's background through 0x63c730 as black with the item
- *     alpha (colour (0,0,0,a)), then the fill. On the PC port 0x63c730 shows the white fill but not the black background, so
- *     only the fill / Rotate's 1 px tick showed. The background is drawn here first as PS4's own box item (type 0x1b, the
- *     list-highlight box that h015's tab boxes use and that shows dark colours): a copy of the laid-out item with type 0x1b and
- *     item colour 0xff000000 goes through 0x63d6f0 (this same stub, which leaves type 0x1b to the native), same placement and
- *     size; then the native case 4 draws its fill on top (inset 2 px, as PS3: track 461..648, fill from 464).
- *     Pages: PAGE_EMBLEM; ec[3] bit1 (U3MP_BAR_TRACK_ALL=1) extends it to every MP type-4 bar.
- * Switch U3MP_EMBLEM_LAYOUT119=0: ec[3] bit0 (byte rw2+0x445c bit0): both off (the asm stub tests the same bit).
- * w10_d (section .bss.u3ext.w09 after w11_d): [0] type-4 items seen, [1] tracks drawn, [2] skipped (page / gate / pointers),
- * [3] last track w | h << 16 (ints, 1280x720 units). */
+/* ===== w010: the emblem editor's page (0x85d761b5) =====
+ * (1) Width of the rows (builder stub, x-stub 0x12d00 at 0x5df2a0; no helper code). PS4 gives a slider its full width (340) as
+ *     the width of its value, so the page was far too wide. The value now gets its share of it, 0.4 (0.25 or 0.75 for rows
+ *     with flag bit 0 or 1). Only for the sliders (vtable 0x1678e30), the only rows with a width of their own (+0x5a).
+ * (2) The sliders' track. On PC the black background of a bar does not show, only its fill. So the background is drawn here
+ *     first as the menu's own box (type 0x1b, colour 0xff000000) in the same place and size, and the game then draws the fill,
+ *     2 pixels further in. On this page only; ec[3] bit 1 (U3MP_BAR_TRACK_ALL=1) does it for every bar in multiplayer.
+ * Switch U3MP_EMBLEM_LAYOUT119=0: ec[3] bit 0 (byte rw2+0x445c bit 0), both off (the builder's stub tests the same bit).
+ * w10_d (section .bss.u3ext.w09 after w11_d): [0] bars seen, [1] tracks drawn, [2] skipped (page, switch or pointers), [3]
+ * last track width | height << 16 (in 1280 x 720 units). */
 static volatile uint32_t w10_d[4] __attribute__((section(".bss.u3ext.w09"),aligned(16),used));
 EXT static int w03_ok(const void *p);
 EXT static void w10_track(uintptr_t base,uint64_t *r){
@@ -9334,41 +8442,23 @@ EXT static int m02_lb_local(uintptr_t base,ProfileState *s,uint8_t *m,uint32_t b
 #pragma clang section text="" rodata=""
 /* ===== end agent M m002 ===== */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
-/* ===== agent M m003 (3): Find Game, spoofed matchmaking for testing (user request; U3MP_MM_SPOOF, default on) =====
- * With no community server (offline mode, b044) Find Game showed PS3's network-failure dialog. With U3MP_MM_SPOOF it runs PS3
- * 1.19's real flow and its real UI, and only the matchmaking data is faked. All of the fake part is in this block.
- *  1. Find Game: the b016 online branch (PS3 1.19 0x290a1c): net mode 1 (0x17d603c), menu user 0, PAGE_PLAYLISTS 0x0b7714b5.
- *     The playlist list is PS4's native enum 0x24 (0x752630 = 1.19 f_341570): DC 0xc1b0be0d, filtered as on PS3 (content
- *     flag; with the LAN flag set, the co-op byte must match, so competitive lists competitive playlists).
- *  2. BUTTON_MULTIPLAYER_STARTMATCH (kind 9 -> start_game) in net mode 1 = PS3 1.19 f_2986c0 0x29871c..0x2989bc: clear V[0..1]
- *     (0x1241d48 = PS4 0x17d7760), party unlock when leader (f_37f3a8(s,0)), party message 0x114 (backend; nothing offline), popup
- *     "Starting in [A]..." 0x73a73dd8 for 2 s with ok 0x4055f45f (PS4 named callback 0x66ed20: back history, net state 20,
- *     PAGE_MULTIPLAYER_MATCHMAKING 0xe35f0f1a, 0x751aa0(0xe35f0f1a, 0xea2119f2), 0x16e7171 = 0x101) and cancel 0xbbb649ef (0x66ed90).
- *     Not ported: the party-size / DLC dialogs (one player, every DLC owned) and f_37efec(match, playlist) - the real
- *     matchmaking request, which the spoof replaces.
- *  3. The spoof (m03_tick, per frame, from the popup's ok until the match starts or the player backs out) drives the variables
- *     PS4's own matchmaking UI reads, in PS3's order:
- *     - net +0x40 (0x17d5c98; PS3 net +0x3c, f_325584 = "matchmaking active") = status: 1 searching, 2 "Voting starts in [A]...",
- *       6 "GAME STARTING IN [A]...", deadline net +0x2c (0x17d5c84) on the net clock *(0x17c3580)+0xc, 300/s;
- *     - search phase index 0x17d79e8 into DC 0xb25ab071 ("Searching for Optimal Game" / "Close Game" / "Any Game") while net +0x18
- *       (0x17d5c70) is 0, then net +0x18 = 1: "Searching for players...". The texts come from PS4's status source 0x75c190
- *       (enum 0x4f = 1.19 f_352a94), which PS3 shows as the title of LIST_PLAYERS while matchmaking.
- *     - LIST_PLAYERS: PS3 1.19 f_35350c hands every op to f_352e58 while f_325584(net); f_352e58 lists the matchmaking slots
- *       (0x1241d88, 0x20 bytes each, count +0x140): kind 2 = a member (name, rank badge 0xf5a294f3 type 0x29, team colour),
- *       kind 1 = "Found Player" 0xa91680a8, kind 0 = "Finding Player..." 0xc0759450 with icon type 16. Ported as m03_players with
- *       the fake slots: row 0 = this profile, then "Player 2".. as they are "found" (one every 1.2 s, each shown 0.6 s as Found
- *       Player), up to the playlist's maximum (entry +0x1c, at most 10).
- *  4. When the countdown ends (U3MP_MM_SPOOF_START, default on) a local match starts like Custom Game: a net game of the playlist
- *     picked by its weights (entry +0x30: {n, ptr} of {net game id, weight}; record = DC 0x3b9a067d entry with that id at +0),
- *     SelectNetGame(mgr, idx, 0, 0xc), net mode 2, status 0, then start_game_now (session reset + countdown done 0x66e9b0) on the
- *     LAN backend that offline mode runs. With U3MP_MM_SPOOF_START=0 the page stays at "Waiting for players..." (status 5).
- *  Cancel: backing out (Circle) to PAGE_PLAYLISTS / PAGE_MULTIPLAYER stops the spoof: status 0, net +0x18 = 0, net state 3.
- *  Scope: offline mode only (onb_mode 2); a configured community server keeps the real path. On the PC (LAN flag set) PS4's
- *  tab bar / LIST_MATCHMAKING / tips sources find no tab config (DC 0xf1514340 has the matchmaking page only for LAN 0), so
- *  they stay empty; the title (playlist name), the status and the players list are shown.
- * Switches: U3MP_MM_SPOOF=0 (bit5): the failure dialog again; U3MP_MM_SPOOF_START=0 (bit6): no match at the end.
- * Diagnostics m03_d: [0] STARTMATCH presses, [1] spoof runs, [2] phase, [3] players found, [4] cancels, [5] matches started,
- * [6] picked net game index, [7] list asks. */
+/* ===== m003: Find Game without a server, for tests (the owner's wish; U3MP_MM_SPOOF) =====
+ * Without a community server (offline mode, b044) Find Game shows a message that the online service cannot be reached. With
+ * this switch it shows the real pages, and only the found players are made up. All of that is in this block:
+ *  1. Find Game opens the playlists (0x0b7714b5) in net mode 1 (0x17d603c).
+ *  2. "Start" shows "Starting in [A]..." (0x73a73dd8) for 2 s and opens the matchmaking page (0xe35f0f1a).
+ *  3. m03_tick writes what that page reads: the state at 0x17d5c98 (1 searching, 2 "Voting starts in [A]...", 5 "Waiting for
+ *     players...", 6 "GAME STARTING IN [A]...") and its end time at 0x17d5c84 (net clock, 300 a second), the search text's
+ *     number at 0x17d79e8 and 0x17d5c70 (1 = "Searching for players..."). m03_players fills the list: this profile, then
+ *     "Player 2" and so on, one every 1.2 s, shown 0.6 s as "Found Player", up to the playlist's limit (entry +0x1c, at most
+ *     10).
+ *  4. At the end of the countdown (U3MP_MM_SPOOF_START) a LAN match starts as from Custom Game, with a net game of the
+ *     playlist picked by its weights (entry +0x30). With U3MP_MM_SPOOF_START=0 the page stays at "Waiting for players...".
+ *  Circle goes back and ends it (state 0, net state 3).
+ *  Only in offline mode (onb_mode 2). On the page the tab bar and the tips stay empty: their settings exist only online.
+ * Switches: U3MP_MM_SPOOF=0 (bit 5): the message again; U3MP_MM_SPOOF_START=0 (bit 6): no match at the end.
+ * Diagnostics m03_d: [0] Start presses, [1] runs, [2] step, [3] players found, [4] cancelled, [5] matches started,
+ * [6] picked net game, [7] list asks. */
 #define M03_ON() (!(X.eb[2]&0x2000u))
 typedef struct { uint32_t armed,run,t0,phase,found,max,sel,tphase; uint8_t *pl; } M03;
 static M03 m03 EXT_BSS;
@@ -9503,17 +8593,12 @@ EXT static int onm_players(uintptr_t base,int32_t *event,ProfileState *s,const c
 #pragma clang section text="" rodata=""
 /* ===== end agent M m003 ===== */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
-/* ===== fixer H h005: Find Game playlist picture (user report v6.35, shots/v633/ours-v635-findgame-no-icon.png) =====
- * PS4's playlist source 0x752630 (1.19 f_341570) op 4 answers the picture widget 0x2138a9b2 as item type 0x26 with the playlist id
- * (0x7528f3..0x75293e), PS3's playlist-image type. PS4's item draw 0x641560 no longer draws a playlist image for 0x26 (its case
- * 0x26, 0x645c96, is an unrelated bar), so the box stayed empty; the description (+8 text) shows. PS4 draws every image it still
- * uses as type 2 with the texture: the map list 0x753330 op 4, the game-type picture (rules entry +0x40 via 0x1189430, cinema
- * port) and n006's vote card. The playlist entry (DC 0xc1b0be0d, PS4 0x68 bytes, via 0x73f990(row) exactly as the native) holds
- * the picture's vtex name at +0x10 (net-playlists/deathmatch, plunder, objective, 3team-deathmatch, ffa, classic,
- * gametype-elimination, survival, hunter, coop, shade-survival = PS3 1.19's names; all in overlay-mp vtex1/ps4/net-playlists).
- * So after the native op 4, a type-0x26 answer for 0x2138a9b2 becomes type 2 with that texture (0x1189430(0x1b31128, name)),
- * or type 0x10 (spinner) while it is not loaded, as n006 / the cinema list do.
- * Switch U3MP_PLAYLIST_IMG119=0 -> ExtState.ec[1] bit4. Diagnostics ec[210] pictures answered, ec[211] spinners (texture not
+/* ===== h005: the picture of a playlist on the Find Game page =====
+ * PS4's playlist list answers its picture box (0x2138a9b2) with a type (0x26) that its menus draw as something else, so the
+ * box stayed empty. After the game's own answer this puts the picture itself there: type 2 with the texture whose name is at
+ * +0x10 of the playlist's entry (net-playlists/deathmatch, plunder ...; the import brings them), or the spinner (type 0x10)
+ * while it is loading.
+ * Switch U3MP_PLAYLIST_IMG119=0 -> ExtState.ec[1] bit 4. Diagnostics ec[210] pictures answered, ec[211] spinners (texture not
  * loaded), ec[212] last name hash (h*31+c). */
 EXT static void h05_playlist_img(uintptr_t base,int32_t *ev,ProfileState *s){
  if((X.ec[1]&0x10u)||ev[0]!=4||(uint32_t)ev[0x14]!=0x2138a9b2u||ev[2]!=0x26)return;
@@ -9524,38 +8609,27 @@ EXT static void h05_playlist_img(uintptr_t base,int32_t *ev,ProfileState *s){
  if(name){uint32_t h=0;for(const char *q=name;*q&&q<name+64;q++)h=h*31+(uint8_t)*q;X.ec[212]=h;}
  u3x_image_answer(ev,t);X.ec[t?210:211]++;}   /* v7.135 C++ */
 /* ===== end fixer H h005 ===== */
-/* ===== agent M m004: the Game Type lists as PS3 1.19 (user report on v6.27) =====
- * (1) Find Game > PAGE_PLAYLISTS was empty. PS4's playlist source (enum 0x24, 0x752630 = 1.19 f_341570) counts DC 0xc1b0be0d
- *     entries whose content pack (+0x2c) is installed (0x17c3a40[pack], PS3 f_2a2adc(ent, pack)) and, when the LAN byte
- *     0x17d5c60 is set, whose co-op byte (+0x28) equals 0x17d6065. Every playlist is pack 1, the base multiplayer pack; PS3
- *     owns it on every retail disc, the Collection never sets it, so the list was empty.
- *     m04_tick marks pack 1 installed. And PS3 lists playlists only online (LAN byte 0: all 12, co-op included, see the user's
- *     PS3 1.19 shot); offline mode runs Play Online on the LAN backend with the LAN byte set, so m04_source answers the widget
- *     (BUTTON_MULTIPLAYER_STARTMATCH 0x70e80076 on PAGE_PLAYLISTS, retagged 0xcf / 0x4d4d0024 at menu load) by running the
- *     native with the LAN byte cleared for the call while the online lobby is up (onb_rows_online).
- * (2) Custom Game > Game Type: PS4's NetMenuHost Refresh 0x7503c0 / GameTypeInfo init 0x7505e0 are 1.10 code. PS3 1.19
- *     f_355ae0 (Refresh) / f_35593c (info) / f_355808 (map), ported 1:1 as m04_refresh (kind 243, value stub at 0x7503c0):
- *       - game types in net-game-record order, each once, never type 16;
- *       - LAN byte set: only types whose co-op class (11, 17 and, new in 1.19, 8) matches the co-op byte, and never type 10
- *         (Elimination is online only); PS4 tested 11 / 17 only, so LAN co-op lacked Shade Survival (8);
- *       - LAN byte clear (online, and here also offline mode's online lobby, as in (1)): every type;
- *       - up to 11 game types (PS3 traps at 12; PS4 asserts above 10 and its table 0x17d7b30 holds 10, the next global starts
- *         at 0x17d9988), so the table moves to the helper's data segment (the builder grows the data segment and points
- *         PS4's 11 'lea r,[0x17d7b30]' and the pointer at 0x16e3140 at it): rw2+0xed000 until v7.285, rw2+0x13c000 (0x4000,
- *         below the D segment) from v7.286 on;
- *       - per type, its maps in record order (map entry from DC 0xdec97a4 by id; 1.19 skips maps whose entry +0x54, PS4 +0x94,
- *         is set; at most 48 maps = PS3 1.19's room; until v7.285 32 = PS4's room, so the Lab maps 33 and 34 of Team
- *         Deathmatch were cut. v7.286: type slots of 0x488 bytes as on PS3, the builder changes every 0x308 stride of PS4's
- *         table code to 0x488), per map the records of that type and map (at most 8). v7.100: the
- *         record index is u16 (PS3 1.19 order has 271 records): low byte in PS4's slot (map +9+i), high byte in M04_HI;
- *         every PS4 reader of those bytes is replaced (kinds 256..260, see edits_v7100_u16_records.py).
- *     One deviation: 1.19's net.bin lists the Elimination netgames after the Classic (19) ones; batch95 appends them, so the
- *     port moves type 10 to just after 19 to keep 1.19's order: TDM, FFA, Team Objective, 3TDM, Plunder, Classic, Elimination,
- *     Co-op Arena, Co-op Hunter Arena, Co-op Adventure, Co-op Shade Survival (online); LAN competitive: the first six and Hunter.
- *     The names come from the rules table 0xf985c7b6 (type 19 = "Classic" with batch95).
- * Switch U3MP_GAMETYPES119=0 (byte rw2+0x4059 bit7): none of it (the builder leaves the stub and the lea patches out).
- * Diagnostics m04_d: [0] refreshes, [1] game types, [2] maps, [3] playlist asks with the LAN byte cleared, [4] widgets retagged,
- * [5] records >= 256 listed by the last refresh, [6] variations selected (kind 257), [7] variation rows named (kind 258). */
+/* ===== m004: the lists of game types (Find Game and Custom Game) =====
+ * (1) Find Game was empty: PS4 lists only playlists whose content pack is installed, and the base pack 1 is never marked as
+ *     installed on PS4. m04_tick marks it (0x17c3a40[1]). The list also hides co-op or versus while the LAN byte 0x17d5c60 is
+ *     set. Online all of them are shown, so m04_source (tag 0x4d4d0024) asks the game's list with that byte cleared while the
+ *     online lobby is up.
+ * (2) Custom Game > Game Type. PS4's own list (0x7503c0) follows older rules; m04_refresh (kind 243) replaces it:
+ *       - the game types in the order of the net games, each once, never type 16;
+ *       - on LAN only co-op types (8, 11, 17) or only versus types, as picked, and never type 10 (Elimination is online only);
+ *       - online every type;
+ *       - at most 11 types, each with at most 48 maps (maps with +0x94 set are left out) and 8 variations per map. PS4's own
+ *         table 0x17d7b30 is too small for that (10 types, 32 maps), so it lives in the helper: rw2+0x13c000, 0x488 bytes per
+ *         type (since v7.286). The builder points PS4's code there and changes its distances;
+ *       - a net game's number needs 16 bits (v7.100): the low byte stays in PS4's place (map +9 + i), the high byte is in
+ *         M04_HI. The kinds 256 to 260 replace every place where PS4 reads those bytes.
+ *     Type 10 is moved to right after 19, because the import adds Elimination at the end of the file. Order online: TDM, FFA,
+ *     Team Objective, 3TDM, Plunder, Classic, Elimination, Co-op Arena, Co-op Hunter Arena, Co-op Adventure, Co-op Shade
+ *     Survival; on LAN: the first six, and Hunter. Their names are in 0xf985c7b6.
+ * Switch U3MP_GAMETYPES119=0 (byte rw2+0x4059 bit 7): none of it (the builder leaves the stub and the patches out).
+ * Diagnostics m04_d: [0] refreshes, [1] game types, [2] maps, [3] playlist asks with the LAN byte cleared, [4] widgets
+ * retagged, [5] net games from number 256 on in the last refresh, [6] variations picked (kind 257), [7] variation rows named
+ * (kind 258). */
 #define M04_ON() (!(X.eb[2]&0x8000u))
 #define M04_NMH ((uint8_t*)&X+0x13c000u)   /* v7.286: 8 + 11 type slots of 0x488 bytes = 0x31e0, room to the D segment 0x140000 */
 #define M04_HI ((uint8_t*)&X+0xed000u)   /* v7.286: u8 [11][48][8] high bytes of the record indices (0x1080, in m004's old 0x3000) */
@@ -9609,40 +8683,26 @@ EXT static int m04_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r){
 #pragma clang section text="" rodata=""
 /* ===== end agent M m004 ===== */
 /* ===== end agent M region ===== */
-/* ===== agent L l001: everything unlocked from rank 1; LAN profiles at max prestige / level with the co-op star and the ND paw =====
- * Switch byte rw2+0x405a (= ExtState eb[2] bits 16..23, agent L). All parts default ON; a set bit turns that part off.
- *  bit16 U3MP_UNLOCK_ALL=0   unlock manager (PS3 1.19 f_39b238 = PS4 0x7bb5b0): every unlock condition passes, and the items are
- *                            owned (free). The builder's x-stub at the evaluator entry (slot 0x17280+0) answers 1 for every cond
- *                            type 1..7 and >= 8 (rank, rank<, trophy, treasure set, item, DLC pack incl. c012's 0x100..0x3ff, legacy)
- *                            while the bit is clear; with the bit set (or U3MP_UNLOCK_ALL=0 at build time) the native body runs,
- *                            c012's cond-6 stub included. The new-item marker callers (return address in 0x7bd0b0..0x7bde8f:
- *                            notify, is-new 0x7bd6f0, mark-seen 0x7bda50, has-new 0x7bdc70) get 0 instead, so the unlocked items
- *                            carry no "!" and no seen bit is written (bit21 U3MP_UNLOCK_NEW=1: they get 1 too). Ownership/price: l01_tick raises the game's own "Give all Store Items"
- *                            bool 0x17b2a94 (PS3 0x11ce9e4) every frame, the switch the unlock manager tests first: 0x7bba70
- *                            answers owned, so the item status 0x7bca00 is 0 (owned: no price, no "can't afford", nothing bought,
- *                            cash untouched, no owned bit written to the profile), the row filter 0x7be0b0 hides nothing (type-6
- *                            DLC rows included), booster tiers (0x6882b0/0x689088) and kickback levels (0x74eba0) are the maximum.
- *                            U3MP_UNLOCK_STORE (s010) raises the same bool; both must be 0 for PS3's rank/price progression.
- *  bit17 U3MP_MAX_RANK=0     on every LAN profile load (mp_profile_start, competitive and co-op files): legacy (record +0x1618) =
- *                            5 (1.19 cap, f_365674 / f_366b60; 3 when U3MP_LEGACY119=0) and XP (+0x4fc, +0x500) = the level-75
- *                            threshold of DC 0xc85e199d at that legacy (f_5c11c: x5.0 at legacy 5), so f_5c210 gives level index
- *                            74 = rank 75 everywhere the game computes the rank (profile box, party row, Statistics card, lobby,
- *                            HUD/scoreboard art ranks/prestige-75, records page prestige-back-5).
- *  bit18 U3MP_COOP_STAR=0    co-op adventure word +0x1624 |= 0x1f (all five adventures; PS3 f_320dxx sets 1 << map, star when
- *                            (w & 0x1f) == 0x1f: f_365500 0x3655e0, PS4 0x782091 / 0x6b8022 / 0x74cc5b). Also fixes a009's kind 64,
- *                            which read the big-endian byte +0x1627 (on PS4 the word is little-endian: the bits are at +0x1624).
- *  bit19 U3MP_ND_PAW=0       record +0x1f1c = 1 (1.19 f_365500: paw = +0x1f1c != 0 -> rank value bit 30, f_2590d4). PS4 never reads
- *                            or writes +0x1f1c (no disp 0x1f1c/0x2164 in the image), so the field is free.
- *  bit22 U3MP_MAX_RANK_ONLINE=1  bits 17..19 also for the profile Play Online loads (default: LAN Party only, 0x17d5c60 != 0 at
- *                            mp_profile_start, so the community server / leaderboards keep the real rank).
- *  bit20 U3MP_BADGE_LAYERS=0 menu rank badge drawn in PS3 1.19's layers (type-0x29 drawer around 0x263510..0x263890): prestige-back-
- *                            <legacy> behind the art (legacy 1..5), the art, the co-op star general/net/rank-badges/coop-star (sid
- *                            0x0242a063, UI texture table) in the bottom-right quarter, ranks/ndpaw-icon in the bottom-left quarter
- *                            (PS3 rects: k = -0.5 at r30-32684: star (x+w/2, y+h/2)-(x+w, y+h), paw (x, y+h/2)-(x+w/2, y+h)).
- *                            rank_icon_as_texture tags its type-2 answer (item +0x10 = 'B10L', +0x14 = rank value; type 2 never
- *                            reads them); the builder hooks the type-2 quad call 0x64228e (call 0x63dc40, only caller) -> slot 0x17280+0x40 -> kind 230.
- * Saved files: the record format is unchanged. mp_publish writes the profile's own values of the five fields (XP = own XP + XP earned
- * since the load), so switching l001 off brings the real rank back. Diagnostics l01_d (see NOTES-l001.md for the peek address). */
+/* ===== l001: everything is unlocked from rank 1; LAN profiles have the highest rank with the co-op star and the ND paw =====
+ * Switch byte rw2+0x405a (= ExtState eb[2] bits 16..23). All parts are on by default; a set bit turns its part off.
+ *  bit 16 U3MP_UNLOCK_ALL=0       every condition of the unlock manager (0x7bb5b0) passes, answered by the builder's stub at
+ *         slot 0x17280, and every item is owned: l01_tick sets the game's own "Give all Store Items" byte 0x17b2a94 every
+ *         frame. So nothing has a price or is hidden, nothing is bought, no cash is spent, and boosters and kickbacks have
+ *         their highest level. The places that look for new items (return address in 0x7bd0b0..0x7bde8f) get 0, so there is no
+ *         "!" on everything (bit 21 U3MP_UNLOCK_NEW=1: they get 1 too). U3MP_UNLOCK_STORE (s010) sets the same byte; for PS3's
+ *         way of unlocking by rank and cash both switches must be 0.
+ *  bit 17 U3MP_MAX_RANK=0         each LAN profile gets, when it is loaded, Legacy 5 (record +0x1618; 3 with U3MP_LEGACY119=0)
+ *         and the XP of level 75 (+0x4fc, +0x500, from the table 0xc85e199d), so every page shows rank 75.
+ *  bit 18 U3MP_COOP_STAR=0        all five co-op adventures count as finished (+0x1624 |= 0x1f), which gives the star.
+ *  bit 19 U3MP_ND_PAW=0           record +0x1f1c = 1 gives the paw. PS4 does not use that field.
+ *  bit 22 U3MP_MAX_RANK_ONLINE=1  bits 17 to 19 also for the profile that Play Online loads. By default only LAN Party
+ *         (0x17d5c60 is not 0 when the profile loads), so the real rank stays online.
+ *  bit 20 U3MP_BADGE_LAYERS=0     the rank badge in the menus is drawn in layers: prestige-back-<legacy> behind it (Legacy 1
+ *         to 5), the badge, the star (0x0242a063) in the lower right quarter and ranks/ndpaw-icon in the lower left one.
+ *         rank_icon_as_texture marks its answer ('B10L' at +0x10, the rank value at +0x14), and kind 230 at 0x64228e (slot
+ *         0x17280+0x40) draws the layers.
+ * Saved files: the format is the same. mp_publish writes the profile's own values of the five fields (its own XP plus what was
+ * earned since the load), so with l001 off the real rank is back. Diagnostics: l01_d. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 #define L01_ON(bit) (!(X.eb[2]&(1u<<(bit))))
 #define L01_MAGIC 0x4c303142u
@@ -9709,27 +8769,19 @@ EXT static int l01_draw(uintptr_t base,ProfileState *s,uint64_t *r){
  return u3x_rank_draw(base,s,r);}   /* v7.167 C++ */
 #pragma clang section text="" rodata=""
 /* ===== end agent L l001 ===== */
-/* ===== agent L l002: menu textures sampled raw on every immediate menu draw path (user: main menu still too dark on v6.19) =====
- * j010 (2) replaces sRGB-flagged type-3 texture handles only in the UI quad 0x63dc40 (hook 0x63dcbb, kind 165). 0x63dc40 has one
- * caller, the type-2 icon branch of the item draw 0x641560 (0x64228e), so it covers vtex icons (ranks, emblems, map cards) only.
- * Every other menu draw reaches the immediate UI draw 0xe40f00(ctx, batch {material, h0, h1, h2}, colour) another way and samples
- * net.pak / hud.pak colour maps sRGB-decoded since batch86 was removed (darker, more saturated):
- *  - type-3 icons (UI texture table *(0x1b24bc8)+0x28: lobby row icons, booster / kickback discs, mod icons, checks, the l001 star):
- *    0x642298 -> 0x63ca10 (ret 0x63cc0e) or 0xe42310 (0x64279f / 0x642b62 / 0x646892 / 0x646aa2 / 0x6473a2 -> ret 0xe42368);
- *  - type 0x21 weapon images (hud.pak general/hud/guns/*) and the other item types: 0x6446f5 / 0x646be8 / 0x63ca10;
- *  - widget frames / panels / list backs: 0x5db64f, 0x604bce, 0x63c90c, 0x63d001, 0x63d2d2, 0x63de50, 0x5f075d via 0xe42310.
- * 0xe40f00 itself only masks num_format for type-2 objects (0xe41ca4 / 0xe41cdd: and [T#+4],0xc3ffffff, in place); type-3 objects
- * keep sRGB. The HUD's queued pass also ends in 0xe40f00, from the queue executor 0xe3ffd0 (ret 0xe40045, called by DrawHud
- * 0xc1a8d0) and from HUD code 0xc3f840 / 0xc43080 / 0xc450e0: that pass encodes and must keep sRGB (j010).
- * Fix: value stub at 0xe40f00's entry (slot 0x17800, kind 231). When a batch handle h0..h2 is a type-3 object with an sRGB T#
- * (word 1 bits 26..29 = 9), the draw comes from menu code (return address in 0x5a0000..0x67ffff, or through 0xe42310 whose own
- * return address is there) and the MP front end is up (0x17d5c61, or the MP choice / co-op choice / LAN profile pages), the
- * batch is copied to a helper ring and the handle replaced by a type-3 object over a UNORM copy of the T# (j010's form; the
- * caller's batch is never written). Constant colours are untouched (the immediate pass takes them raw). Fonts (0xf1d9f0) and
- * type-2 objects are not touched. Switch U3MP_MENU_UNORM119=0 = byte rw2+0x405a bit7 (eb[2] bit23); the builder then also
- * leaves the stub out. l02_d: [0] calls, [1] batches redirected, [2] candidates from non-menu callers (HUD / queue, left),
- * [3] candidates outside the MP front end (left), [4] handles replaced, [5] cache entries, [6] evictions, [7] last T# word 1,
- * [8] last menu return address, [9] last non-menu return address, [10] calls through 0xe42310, [11] calls from 0x63ca10. */
+/* ===== l002: the other pictures of the menus were too dark as well =====
+ * j010 (2) covers only the pictures that go through 0x63dc40 (ranks, emblems, map cards). Icons of the UI table (0x1b24bc8),
+ * the weapon pictures (type 0x21) and the frames and boxes reach the menu drawing 0xe40f00(ctx, batch {material, h0, h1, h2},
+ * colour) in other ways and were still read as sRGB, so darker than on PS3.
+ * Kind 231 at the start of 0xe40f00 (x-stub slot 0x17800): when one of the three textures is a type 3 object marked as sRGB
+ * (word 1, bits 26..29 = 9), the draw comes from menu code (return address in 0x5a0000..0x67ffff, also through 0xe42310) and a
+ * multiplayer menu is up (0x17d5c61, or the pages that lead there), the batch is copied and gets a texture without the
+ * mark, in the form of j010. The caller's batch is never written. The HUD ends in the same function and must keep the mark,
+ * hence the check of the caller. Colours, fonts and type 2 objects stay as they are.
+ * Switch U3MP_MENU_UNORM119=0 (byte rw2+0x405a bit 7 = eb[2] bit 23; the builder also leaves the stub out).
+ * l02_d: [0] calls, [1] batches replaced, [2] candidates from other callers (HUD, left), [3] candidates outside multiplayer
+ * (left), [4] textures replaced, [5] copies kept, [6] copies thrown out, [7] last word 1, [8] last menu return address, [9]
+ * last other return address, [10] calls through 0xe42310, [11] calls from 0x63ca10. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t l02_d[12] EXT_BSS __attribute__((used));
 static J10C l02_c[64] EXT_BSS __attribute__((aligned(16)));static uint32_t l02_n EXT_BSS,l02_rr EXT_BSS;
@@ -9795,37 +8847,23 @@ EXT static void l03_item(uintptr_t base,uint64_t *r){   /* kind 168: r = {r15,r1
  e[3]=*(uint32_t*)(L+0x3c);e[4]=*(uint32_t*)(L+0x40);e[5]=*(uint32_t*)pos;e[6]=*(uint32_t*)(pos+4);}
 #pragma clang section text="" rodata=""
 /* ===== end agent L l003 ===== */
-/* ===== fixer W region (menu visuals): x-stub slots 0x17d00..0x17e80, switch byte rw2+0x405f (eb[3] bits 24..31) + ec[3],
- * asm-shared words ExtState.ea[240..247] =====
- * w001: gun / booster / kickback / mod images too dark in the menus. Those items draw their UI material with batch {material,0,0,0},
- * so the material's own textures are bound by the material apply 0xe90150 under End_Actual 0xe41a60; j010 (2) and l002 only swap
- * batch handles and never see them. The builder's asm stubs at the two T# copy sites (fast resource writer 0xe66acf, slow path
- * 0xe67263) clear num_format sRGB -> UNORM in the private copy when the bind belongs to a menu immediate draw (rbp chain: End_Actual's
- * apply ret 0xe41d59, then a caller in menu code 0x5a0000..0x67ffff; the HUD's encoding pass is never touched). w01_tick keeps
- * their gate word ea[240] = switch on (byte rw2+0x405f bit0 clear) and (MP active, or an MP front page as l002).
- * w002: all in-match medal icons (and the other type-2 vtex textures: ranks, emblems) were one sRGB encode too bright. The HUD
- * draws in the encoding pass (j010), and End_Actual masks every type-2 object to UNORM in place (0xe41ca4); the net-medals DDS are
- * UNORM anyway, so the screen showed encode(raw). The same stubs now classify a bind as HUD when the rbp chain above End_Actual
- * passes the queue executor (ret 0xe400a6) or HUD code 0xc00000..0xc5ffff, and give a type-2 object's UNORM T# copy the sRGB view
- * (8_8_8_8 / BC1..BC3 / BC7 only): decode then encode = PS3's raw texel. A HUD bind is never treated as a menu bind (w001 fix).
- * ea[240] gate: bit0 menu fix (switch rw2+0x405f bit0), bit1 HUD fix (bit1, MP active only). ea[241] menu copies made raw,
- * ea[243] HUD type-2 copies made sRGB, ea[244] last menu-side deciding return address, ea[245] last HUD deciding return address.
- * w007: w002 narrowed (v6.38 video: in-match medal popup still one encode too bright; w002 is off since v6.34). Gate ea[240]
- * bit4 (switch rw2+0x405f bit5, MP active): the walker's HUD branch makes a type-2 UNORM T# copy sRGB only when the object is
- * a vtex cache object (manager 0x1b31128, 32 entries of 0x140 at +0x2800: object pointer +0x10, name +0x30) whose name starts
- * with "net-medals/" (builder medal gate in the tail of slot 0x17d80). Ranks, emblems, playlists, map images and every menu
- * draw stay as they are. ea[242] counts medal objects seen. Full w002 (bit1) still takes every type-2 object when switched on.
- * w006: confirmation dialogs ("Leave Multiplayer?", "Leave the game?", every PAGE 0x719e9fec / menu.bin style-20 popup) too big.
- * One widget class draws them all on both platforms: PS3 1.19 ctor f_210e88 (vtable 0x10f3168), draw f_232914, layout f_20c7a4
- * = PS4 ctor 0x5e0330 (vtable 0x1678d70), draw 0x5e0de0, layout 0x5e0740. The layout code is the same on both (title at icon
- * w + 8, row h = max(icon h, text h) + 16, rows 40 + 2, box = last row + 10). The icon (item type 3, texture from the source's
- * vt+0x68: notification 0x576ed245 / question-mark 0xd75be949 / warning 0xe1e040aa / check-mark 0x1f621808) is laid out at
- * texture size x 0.8 x draw scale on both (PS3 f_25ce40 case 3 with the constant 0.8 at 0xdb5e10; PS4 0x640ac0 case 3, 0.8 at
- * 0x1443744). PS3 hud.pak has those icons as 128x128 textures, the PS4 hud.pak (Bluepoint) as 256x256, so the PS4 icon is
- * 204.8 units instead of 102.4 and everything to its right and below moves (title x, box height and top). The builder's asm
- * stub after the icon layout call (0x5e07d0) halves the laid-out icon w / h when the texture is wider than 150 px (w > 120 x
- * draw scale), gate ea[240] bit3 (switch rw2+0x405f bit4, MP active or an MP front page). The draw's own icon fit (0x5e0de0,
- * box = the layout's icon rect) then draws it at that size. ea[246] icons halved, ea[247] last w before (float bits). */
+/* ===== W region (looks of the menus): x-stub slots 0x17d00..0x17e80, switch byte rw2+0x405f (eb[3] bits 24..31) + ec[3],
+ * words shared with the stubs ExtState.ea[240..247] =====
+ * w001: the pictures of weapons, boosters, kickbacks and mods were too dark in the menus. Their textures belong to the
+ *   material, so j010 (2) and l002 never see them. The builder's stubs at the two places that copy a texture's description
+ *   (0xe66acf, 0xe67263) take the sRGB mark out of the copy when a menu draws; the HUD is never touched. w01_tick keeps the
+ *   gate word ea[240].
+ * w002 (off since v6.34) and w007: the medals shown during a match were too bright, because the HUD's colours are converted to
+ *   sRGB at the end (j010). The same stubs give a texture the sRGB mark (8_8_8_8, BC1..BC3 and BC7 only) when the HUD draws
+ *   it. w002 does that for every type 2 texture, w007 only for textures of the cache 0x1b31128 (32 entries of 0x140 at
+ *   +0x2800: object +0x10, name +0x30) whose name starts with "net-medals/".
+ * w006: the confirmation windows ("Leave Multiplayer?" and others) were too big. PS4's icons for them are 256 x 256, PS3's 128
+ *   x 128, and the window grows with the icon. The builder's stub after 0x5e07d0 halves the icon's size when it is wider than
+ *   150 pixels (w above 120 x the draw scale).
+ * Gate ea[240]: bit 0 w001 (switch rw2+0x405f bit 0), bit 1 w002 (bit 1, multiplayer on), bit 3 w006 (bit 4), bit 4 w007 (bit
+ * 5, multiplayer on). w001 and w006 also work on the pages in front of multiplayer.
+ * Diagnostics: ea[241] menu copies changed, [242] medal textures seen, [243] HUD copies changed, [244] last deciding return
+ * address for a menu, [245] for the HUD, [246] icons halved, [247] last width before that (float bits). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static void w01_tick(uintptr_t base){
  uint32_t on=0,mp=*(volatile uint8_t*)(base+0x17d5c61u)!=0;
@@ -9844,20 +8882,14 @@ EXT static void w01_tick(uintptr_t base){
   else{uint32_t pg=active_page(base);
    if(pg==0x1e66a744u||pg==0xb0e67b0eu||pg==0x4608c1adu||pg==0xd45dfccau||pg==0x37656388u)on|=8;}}
  X.ea[240]=on;X.ec[173]++;}
-/* w003: tab-bar boxes (TABS-MM-BRIEF A). On PS3 every tab strip (menu.bin style 32: TAB_MEDALS, TAB_NET_PROFILE, TAB_TIPS,
- * the Competitive Loadouts / Emblem tabs ...) draws a gradient box behind each tab (colour 0x80808080 for the selected tab,
- * 0xa0000000 for the others) and a 4 px rule under the bar: PS3 1.19 class ctor 0x21089c (vtable 0x10f2808), draw f_21f4d8, the
- * boxes as item type 0x2d through f_25a7bc. PS4 ported the class (ctor 0x609cf0, vtable 0x1679880, draw 0x609ff0) with the same
- * items and colours (0x60a664 / 0x60b1a2: 0xa0000000 / 0x80808080), but PS4's item draw 0x641560 lost the case 0x2d (switch ends
- * at 0x2a), so only the labels show. PS3 f_25d740 case 0x2d (0x263a7c..0x263cb4), 1:1: texture f_9938e4(f_9939ac(0x6e9d9193,
- * class 0)) = 0x11b89b0(0x6e9d9193, index in the class-0 table *(0x1b24bc8)+0x20) as PS4 inlines it at 0x5db618; colour = the
- * draw colour times the item colour per byte (>> 8, f_25d740 prologue) as (r,g,b,a)/255; quad (x, y, x+w, y+h) at the placed
- * position with the item's laid-out size (PS4 +0x3c / +0x40); corner k takes uv[(flags + k) & 3] of {(0,0),(1,0),(1,1),(0,1)}
- * (flags = PS3 item +8 = PS4 +0x10; PS4's tab draw stores the PS3 value 2 in the top byte, 0x2000000, so both bytes are read).
- * The placement / shadow part is PS4 0x63d6f0's own (= PS3 f_259b5c), done here because the stub replaces its entry. The quad
- * goes through 0xe42310 with the caller's draw context (k26_quad's form). Gate ea[240] bit2 (switch rw2+0x405f bit2).
- * w03_d (EXT_BSS): [0] type-0x2d items seen, [1] gate off (left to the native), [2] bad pointers, [3] boxes drawn, [4] no texture,
- * [5] last colour (ARGB after the item colour), [6] last rect x|y<<16 (ints), [7] last flags word. */
+/* w003: the boxes behind the tabs (TAB_MEDALS, TAB_NET_PROFILE, TAB_TIPS, the loadout and emblem tabs ...). PS4 still builds a
+ * box with a gradient for each tab (item type 0x2d, colour 0x80808080 for the selected tab, 0xa0000000 for the others), but
+ * its menus do not draw that type any more, so only the names showed. The helper draws it: texture 0x6e9d9193 (table
+ * *(0x1b24bc8)+0x20), colour = draw colour times item colour, at the item's place and size (+0x3c / +0x40), turned by the
+ * flags at +0x10 (also read from the top byte, where PS4 puts them). The stub replaces the start of 0x63d6f0, so placement and
+ * shadow are done here too. Gate ea[240] bit 2 (switch rw2+0x405f bit 2).
+ * w03_d: [0] boxes seen, [1] gate off (left to PS4), [2] bad pointers, [3] boxes drawn, [4] no texture, [5] last colour
+ * (ARGB), [6] last place x | y << 16, [7] last flags word. */
 static uint32_t w03_d[8] EXT_BSS;
 EXT static int w03_ok(const void *p){return u3x_w03_ok(p);}   /* v7.168 C++ */
 EXT static uint64_t w03_tex(uintptr_t b){
@@ -9868,37 +8900,19 @@ EXT static int w03_box(uintptr_t b,uint64_t *r){   /* value stub at 0x63d6f0: r 
  return u3x_box_item(b,r);}   /* v7.168 C++ */
 #pragma clang section text="" rodata=""
 /* ===== end fixer W region ===== */
-/* ===== agent S region (kinds 233..239, x-stub slots 0x17500..0x17780, switch byte rw2+0x405b = eb[2] bits 24..31) =====
- * s014: network heap alignment (builder only, slot 0x17500, byte bit0 = eb[2] bit24).
- * s016: lobby character preview while browsing the Character / Customise lists (user item, PS3 ps3vid6).
- * PS3 1.19 (the map):
- *  - PAGE_BODY_TYPE 0x81bfb972 page callback f_285134 (PS4 0x66f390, registered at 0x674f95): on activate f_437d60(cm, 1, ..)
- *    (preview mode, PS4 0x998d20 -> cm+0xfc8), f_4393b4(cm) (the preview look into the preview character, PS3 char+5008 =
- *    PS4 char+0x1c40), f_43a56c(cm); on leave the same with 0.
- *  - CHARACTER list f_348400 (PS4 0x755e10) op 10 (focus moved, ev[1] = row) 0x348924..0x348960: cm+3768 (PS4 +0xf74) =
- *    f_437104(cm, f_437194(cm, user, row)); f_43a56c(cm). The Customise part lists do the same for their part byte
- *    (PS4 0x756fb3 / 0x757954). PS4 kept all of these (0x7564d9..0x756526).
- *  - f_43a56c(cm) = if cm+3764 (PS4 +0xf70): f_439eac(cm), f_43a174(cm) (PS4 0x997230, wants the look's packages).
- *  - f_439eac(cm) 0x439eac..0x43a030: preview handle cm+3756/+3760 (PS4 +0xf60/+0xf68) live -> look = f_437f20(cm, user,
- *    f_438664(cm, user, cm[0]), cm[0]) (PS4 0x997a40 / 0x995ec0); if the character's model (vt+196 -> f_809edc) differs from
- *    the look's (+48 of its entry) -> f_959398(char) (PS4 0x11a6250: the character is killed, the MenuScene phase-2 retry
- *    re-places it with its entrance = the walk-in); then ALWAYS char vt+628 (PS4 vt+0x4f8 = Player 0x52e450, which applies
- *    the look at +0x1c40 in place: new costume / parts, skeleton placeholder while they stream in).
- * What PS4 lacks: its f_439eac 0x995d50 makes the model test and the kill only. The vt+628 call is gone, and the look is put
- * into the character only by the page callback (0x66f4c6), never by the list ops. So moving the cursor changed cm+0xf74 and
- * nothing else on screen.
- * Port: value stub kind 233 at the entry of 0x995d50 (x-stub 0x17580). For the custom manager 0x17f9938 with a live Player
- * preview character: compute the look exactly as 0x995d50 does; if it differs from char+0x1c40, store it there (f_4393b4,
- * as PS4's own page callback does); model test as 0x995d50 (same DC table 0xbd3bb3b9 and costume list 0x16e2f88 /
- * 0x18bed80): different model -> 0 (the native runs and kills; the re-place shows the new look with the walk-in);
- * same model -> char vt+0x4f8 (f_439eac's vt+628) when the look changed, then 1 (the native would do nothing more).
- * Deviation: the look store also happens on the op path (PS3 leaves it to vt+628's own look source; PS4's 0x52e450
- * reads +0x1c40 only). Not ported: the Customise colour picker camera zoom (MenuScene camera mode), see NOTES-s016.
- * Switch U3MP_PREVIEW119=0 (byte rw2+0x405b bit1 = eb[2] bit25): the stub runs the native at once.
- * Diagnostics s16_d (EXT_BSS): [0] f_439eac calls, [1] looks stored, [2] model changes (native kill), [3] in-place re-dresses
- * (vt+0x4f8), [4] calls without a live preview character, [5] cm+0xf74 at the last call, [6] cm[0] | +0xfc8 << 8 | +0xf70 << 16
- * at the last call, [7] look[0] | idx << 8, [8] frames on PAGE_BODY_TYPE (s16_tick), [9] cm+0xf74 changes seen there
- * (= list op 10 delivered), [10] last {+0xfc8 | +0xf70 << 8 | scene state << 16 | preview live << 24}, [11] non-Player preview. */
+/* ===== S region (kinds 233..239, x-stub slots 0x17500..0x17780, switch byte rw2+0x405b = eb[2] bits 24..31) =====
+ * s014: alignment of the network heap (builder only, slot 0x17500, bit 0 = eb[2] bit 24).
+ * s016: the character in the lobby shows the look under the cursor while the player goes through the Character and Customise
+ * lists. PS4's lists still note the look (custom manager 0x17f9938, called cm here: +0xf74 the row's look, +0xfc8 preview on,
+ * +0xf70 active, +0xf60 / +0xf68 the preview character), but nothing gave it to the character on the stage. Kind 233 at
+ * 0x995d50 (x-stub 0x17580) does: it writes the look to the character (+0x1c40). When the look needs another model, PS4 goes
+ * on, takes the character away and brings it in again; with the same model it is dressed on the spot (its vtable +0x4f8). The
+ * camera does not move closer for the colours.
+ * Switch U3MP_PREVIEW119=0 (byte rw2+0x405b bit 1 = eb[2] bit 25): PS4's function alone.
+ * Diagnostics s16_d: [0] calls, [1] looks written, [2] other model, [3] dressed on the spot, [4] calls without a character,
+ * [5] cm+0xf74 at the last call, [6] cm[0] | +0xfc8 << 8 | +0xf70 << 16 at the last call, [7] look[0] | number << 8, [8]
+ * frames on the page PAGE_BODY_TYPE (0x81bfb972), [9] changes of cm+0xf74 seen there, [10] last {+0xfc8 | +0xf70 << 8 | scene
+ * state << 16 | character there << 24}, [11] the character is no player. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t s16_d[16] EXT_BSS __attribute__((used));
 /* s017: the look application shared by the 0x995d50 stub (kind 233, s016) and the per-frame poll s17_tick.
@@ -9906,17 +8920,12 @@ static volatile uint32_t s16_d[16] EXT_BSS __attribute__((used));
  * f_959398, exactly what 0x995d50 does) and wants the look's packages (0x997230 = f_43a174). Returns 1 when handled. */
 EXT static int s16_refresh(uintptr_t base,uint64_t *r){   /* value stub at 0x995d50: r = {r11,r10,r9,r8,rdi,rsi,rdx,rcx,rax,rbp,ret}; 1 = done */
  return u3x_s16_refresh(base,r);}   /* v7.212 C++ */
-/* s017: per-frame poll while a Character / Customise page is up (v6.24 showed no preview with s016 alone).
- * PS3 has the custom manager active (+3764 = PS4 +0xf70) in the lobby menus: f_28f800 0x29026c calls f_43a538 (PS4 0x997670,
- * f_43a174 + active = 1, orphaned on PS4) when it opens the lobby, and f_31ef18 0x31fa9c on the stage set-up. Our LAN flow
- * requests the lobby stage itself (0x743420) and never reaches either, and the post-match stage logout (0x72b570 mode 3)
- * clears the flag (0x997690). With +0xf70 = 0 every PS4 refresh is skipped: the list op 10 (0x7564e8), the PAGE_BODY_TYPE /
- * customise page callbacks (0x66f4cd, 0x670be0) and 0x997230 itself (0x997259). So while one of those pages is up (and the
- * lobby scene is in state 2, MP active), the poll calls 0x997670 once if the flag is 0, then applies the look each frame it
- * changes (s17_apply with its own kill), and once more when the page is left (the page callbacks have cleared the preview
- * mode by then, so that is the chosen look). The list op 10 (0x5ead63 / 0x5eac5c call ds vt+8 on every cursor move) and the
- * page callbacks (0x66f390 sets +0xfc8, 0x670be0 sets +0xfc9) stay PS4's own. Switch U3MP_PREVIEW_POLL=0 (byte rw2+0x405b
- * bit2): no poll (s016 only). */
+/* s017: checks every frame while a Character or Customise page is up; s016 alone showed no preview. PS4's preview only works
+ * while the custom manager is active (+0xf70), and on the helper's way into the lobby nothing sets that; the return from a
+ * match clears it. So while one of those pages is up (lobby scene in state 2, multiplayer on), 0x997670 is called once when
+ * the flag is 0, and the look is given to the character whenever it changes, and once more when the page closes: then it is
+ * the look the player chose.
+ * Switch U3MP_PREVIEW_POLL=0 (byte rw2+0x405b bit 2): s016 only. */
 EXT static void s16_tick(uintptr_t base){
  u3x_s16_tick(base);}   /* v7.212 C++ */
 /* s019: loadout_tick package list counters, s16_d[15]: low 16 = entries dropped (0), high 16 = parts refused, list full (1);
@@ -9925,186 +8934,44 @@ EXT static void s19_count(int what,uint32_t v){
  if(what==2){s16_d[11]=(s16_d[11]&~0xff00u)|(v&0xffu)<<8;return;}   /* [11] bits 8..15: list entries in use */
  if(what){if((s16_d[15]>>16)!=0xffffu)s16_d[15]+=0x10000u;}
  else if((s16_d[15]&0xffffu)!=0xffffu)s16_d[15]++;}
-/* ===== fixer H h001: lobby character re-dress in place, PS3 1.19 f_439704 (second half) + f_4394c0 =====
- * Why every preview attempt (s016..s019) left the stage on the equipped look: PS4 has the look store (0x9964d0 = f_4393b4) and
- * the tint pass (0x9965e0 = f_438a90), both orphaned, and Player::SetModel (0xbcb7c0, = f_42e11c), but NOT f_4394c0 (the in-place
- * re-dress) nor the part of f_439704 that calls it. Cursor moves only update the look and the manager's part names (op 10 ->
- * 0x995d50 = f_439eac kills on a body change, 0x997230 = f_43a174 swaps the wanted part names); nothing ever put those parts on
- * the live character. vt+0x4f8 (f_439eac's vt+628, s016) only respawns the body type's attachments.
- * PS3 f_439704 (NetUpdate 0x292cc8, every frame), re-dress half:
- *   +3765 set -> clear, return | !+3764 (PS4 +0xf70) -> return | +3988 (PS4 +0x104c, set by every f_43a034 inline) -> f_4394c0
- *   ... package list (loadout_tick) ... | preview live && f_4362ac(cm, 0) (anim-proto-multiplayer + every list sid loaded):
- *   if sid(cm part[side][k]) != sid(char part k) for any k -> f_4394c0.   (f_31ef18(mgr,1,1,0,0,1) at the end: not ported.)
- * f_4394c0: +3988 = 0; look -> char (f_4393b4); names[k] = cm part[side][k] if its package is loaded (f_45f24) else "";
- *   SetModel(char, 11, names) (f_42e11c: f_423590(char, names[k] or "" for sid 0xf114b39d, k) per part, then the rebuild);
- *   char vt+248 -> o, o vt+28(o, 0x80e056d1) (PS4 vt+0x1f8 / +0x38, as the placement 0x5b6b36); f_438a90; +3765 = 1.
- * PS4 form: PS4's SetModel takes one (name, index): parts 0..9 go through 0xbc8630 (= f_423590), part 10 through 0xbcb7c0, which
- * sets it and rebuilds from all eleven, i.e. PS3's loop followed by its rebuild. Called directly, as PS3's frontend does.
- * PS3 builds the list before its compare in the same call; here the list is loadout_tick's, so the compare also waits until
- * every current part sid is in the list (the state PS3 guarantees by order).
- * Switch U3MP_REDRESS119=0 (ExtState.ec[1] bit0): no re-dress, s016/s017's preview path as before.
- * s16_d with h001 on: [1] forced re-dresses (+0x104c), [2] compare re-dresses, [3] SetModel calls, [4] frames waiting for the kit
- * (f_4362ac false or a part not in the list yet), [5] last differing-part mask | parts set to "" (not loaded) << 16, [6] skipped
- * frames after a re-dress (+3765), [7] re-dress without a live Player; [14] bit31 = the +3765 flag. [0], [8..13], [15] unchanged. */
+/* ===== h001: the lobby character is dressed again on the spot when its parts change =====
+ * With s016 to s019 the character still kept the look it had: PS4 updates the wanted part names, but nothing puts the parts on
+ * the character that is already there. The helper does it when the preview is active (cm+0xf70) and a part of the character
+ * differs from the wanted one, or when a new dressing was asked for (cm+0x104c). It waits until anim-proto-multiplayer and
+ * all wanted packages are loaded. A part that is not loaded becomes "". 11 parts: 0 to 9 through 0xbc8630, part 10 through
+ * 0xbcb7c0, which builds the character again from all of them. After that the tints are set, and the next frame is left out.
+ * Switch U3MP_REDRESS119=0 (ExtState.ec[1] bit 0): only s016 and s017.
+ * s16_d with h001 on: [1] dressings asked for, [2] dressings after a difference, [3] parts set, [4] frames waiting for
+ * packages, [5] last mask of different parts | parts set to "" << 16, [6] frames left out, [7] no player character; [14] bit
+ * 31 = the next frame is left out. The others as in s016. */
 EXT static int s_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r){
  (void)s;
  if(kind==233)return r?s16_refresh(base,r):0;   /* agent S s016: f_439eac 0x995d50 entry (lobby character preview) */
  return 0;}
 #pragma clang section text="" rodata=""
 /* ===== end agent S region ===== */
-/* ===== agent F4 region (Fort runtime visibility; kinds 234..239, x-stub slots 0x17600..0x17780,
- *       switch byte rw2+0x405c = eb[3] bits 0..7) =====
- * f4001: background-instance visibility diagnostics + one-candidate-per-build experiments for the Fort "see-through" scene.
- * PS4 background draw path (static, u3_ps4.elf):
- *  - runtime instance built by 0xe9a490 from the pak GEOMETRY_1 instance record (+0x120 = pak record, +0x118 = pak prototype):
- *    world matrix +0x50, sphere +0x90 (from pak +0x60/+0x70 local AABB x matrix), local AABB +0xa0/+0xb0, flags word +0xc0,
- *    vis id +0xd4 (= pak record +4), pass mask +0xd8 (prototype flags[2/6/7/9/10] AND pak flag bytes +0x18..+0x1c),
- *    LOD table +0x100, fade table +0x108, nsub +0x164, submesh array +0x168 (0x3a0 each).
- *  - per pass the background's list (bg+0x58[pass], count bg+0x18[pass]) is walked by 0xe93630 and others; each instance goes to
- *    0xea1680 (rdi inst, r9 frustum planes, stack: pass index, draw type, PVS bits, ..).
- *  - 0xea1680 -> 0xea1290 IsVisible: pass-mask bit, PVS (movbe BE test of the vis id, 0xea130a), frustum (sphere / AABB; skipped
- *    when planes are null or byte 0x18c6a2f is set); then per submesh: LOD gate (sub+0x328 index into the LOD result, -1 = always),
- *    per-submesh frustum (inst +0xc1 bit1), fade (pass >= 3 with a fade table), then 0xe99530.
- *  - 0xe99530 (submesh draw) skips: A no vertex/index buffers (sub+0x10/+0x18), Z draw type 0x1a, B submesh pass mask
- *    sub+0x240 bit, C sub+0x256 == 0, E draw type 0xe with sub+0x250 == 4, D no shader for the chosen variant (sub+0x40[v]).
- * Diagnostics f4_d (EXT_BSS, see NOTES f4001). Experiments (builder env -> eb[3] bits, MP only):
- *  bit0 U3MP_F4_PVSOFF: PVS bits pointer passed as null (no PVS test anywhere in 0xea1290).
- *  bit1 U3MP_F4_FRUSTOFF: planes passed as null (no instance or per-submesh frustum test).
- *  bit2 U3MP_F4_LODOFF: every submesh LOD index (sub+0x328) set to -1 (LOD gate always passes).
- *  bit3 U3MP_F4_FADEOFF: instance fade table (+0x108) cleared (no distance fade-out).
- *  bit4 U3MP_F4_SHADERFB: a submesh with no shader for the chosen variant gets the first present of variants 0,1,2,3,9.
- *  bit5 U3MP_F4_DRAWALL: 0xea1290 answers 'visible' whenever the pass-mask bit is set (PVS + frustum both off). */
-#pragma clang section text=".text.ext" rodata=".rodata.ext"
-typedef struct {
- volatile uint32_t hdr[16];      /* [0] magic 0xf4d00001 [1] ticks [2] eb[3] seen [3] inst calls [4] sub calls [5] sub calls not from a BG
-                                    instance [6] owners [7] D ring index [8..15] owner keys (pak record >> 20) */
- volatile uint32_t pp[16][8];    /* last frame, per pass index (&15): calls, mask ok, visible, PVS fail, frustum fail, submesh calls,
-                                    submesh drawn, skip D */
- volatile uint32_t ptype[16];    /* draw types seen per pass index (bit mask), last frame */
- volatile uint32_t why[8];       /* cumulative submesh skips: A, B, C, D, E, Z, unknown-variant path, LOD index >= 0 seen */
- volatile uint32_t site[8];      /* cumulative 0xea1680 calls by return address: e93d1c e93dbc f051dc f52cb6 f64b05 other */
- volatile uint32_t dring[32];    /* skip D: id | k << 10 | pass << 16 | variant << 20 | draw type << 26 */
- volatile uint32_t frg[16][6];   /* first 16 instances with a fade table (+0x108): id | pass << 16, table bytes 0..3, floats +4 / +8 /
-                                    +0xc / +0x10 (raw bits) */
- volatile uint32_t lodn[4];      /* instances with a LOD table (+0x100): calls, last group count, last id, fade tables seen */
- volatile uint8_t map[1024][8];  /* per vis id & 0x3ff: mask-ok passes, visible passes, reached-0xe99530 passes, drawn passes,
-                                    why bits, owner, nsub, flags (pass p -> bit p, p >= 7 -> bit 7) */
-} F4D;
-_Static_assert(__builtin_offsetof(F4D,pp)==0x40&&__builtin_offsetof(F4D,why)==0x280&&__builtin_offsetof(F4D,dring)==0x2c0&&__builtin_offsetof(F4D,frg)==0x340&&__builtin_offsetof(F4D,lodn)==0x4c0&&__builtin_offsetof(F4D,map)==0x4d0&&sizeof(F4D)==0x24d0,"f4_d layout (NOTES f4001)");
-static F4D f4_d EXT_BSS __attribute__((used));
-static uint32_t f4_cur[16][8] EXT_BSS;
-static uint32_t f4_curt[16] EXT_BSS;
-EXT static uint8_t f4_owner(uint64_t rec){
- uint32_t key=(uint32_t)(rec>>20),n=f4_d.hdr[6];
- for(uint32_t i=0;i<n&&i<8;i++)if(f4_d.hdr[8+i]==key)return (uint8_t)(i+1);
- if(n<8){f4_d.hdr[8+n]=key;f4_d.hdr[6]=n+1;return (uint8_t)(n+1);}
- return 8;}
-EXT static volatile uint8_t *f4_ent(uint8_t *in){
- uint32_t id=*(uint32_t*)(in+0xd4);uint64_t rec=*(uint64_t*)(in+0x120);
- volatile uint8_t *e=f4_d.map[id&0x3ff];uint8_t ow=f4_owner(rec);
- if(e[5]!=ow){for(int k=0;k<8;k++)e[k]=0;e[5]=ow;}
- return e;}
-#define F4OR(p,v) __atomic_fetch_or((uint8_t*)(p),(uint8_t)(v),__ATOMIC_RELAXED)
-#define F4INC(p) __atomic_fetch_add((uint32_t*)(p),1u,__ATOMIC_RELAXED)
-EXT static int f4_mp(uintptr_t base){return *(volatile uint8_t*)(base+0x17d5c61u)||*(volatile uint8_t*)(base+0x17d5c60u);}
-/* kind 234: value stub at 0xea1680 entry. r = {r11,r10,r9,r8,rdi,rsi,rdx,rcx,rax,rbp,ret, pass, draw type, pvs, ..} */
-EXT static int f4_inst(uintptr_t base,uint64_t *r){
- uint8_t *in=(uint8_t*)r[4];if(!stage_ptr_ok(in))return 0;
- uint32_t pass=(uint32_t)r[11],pt=(uint32_t)r[12],p=pass&15;uint64_t pvs=r[13];void *pl=(void*)r[2];
- uint32_t ex=f4_mp(base)?(X.eb[3]&0xffu):0;
- F4INC(&f4_d.hdr[3]);F4INC(&f4_cur[p][0]);f4_curt[p]|=pt<32?1u<<pt:0x80000000u;
- uintptr_t ra=(uintptr_t)r[10]-base;int si=ra==0xe93d1c?0:ra==0xe93dbc?1:ra==0xf051dc?2:ra==0xf52cb6?3:ra==0xf64b05?4:5;F4INC(&f4_d.site[si]);
- uint64_t mask=*(uint64_t*)(in+0xd8);int mok=pass<64&&((mask>>pass)&1);
- uint8_t pb=(uint8_t)(pass<7?1u<<pass:0x80u);
- volatile uint8_t *e=f4_ent(in);
- int32_t ns=*(int32_t*)(in+0x164);e[6]=(uint8_t)(ns<0?0:ns>255?255:ns);
- uint8_t fl=0x80;if(*(uint64_t*)(in+0x100))fl|=1;if(*(uint64_t*)(in+0x108))fl|=2;fl|=(uint8_t)((in[0xc1]&3)<<2);
- typedef uint8_t (*vis_t)(void*,void*,uint32_t,uint64_t);vis_t vis=(vis_t)(base+0xea1290u);
- if(mok){
-  F4OR(&e[0],pb);F4INC(&f4_cur[p][1]);
-  int full=vis(in,pl,pass,pvs)&1;
-  if(full){F4OR(&e[1],pb);F4INC(&f4_cur[p][2]);}
-  else if(pvs&&(vis(in,pl,pass,0)&1)){fl|=0x10;F4INC(&f4_cur[p][3]);}
-  else {fl|=0x20;F4INC(&f4_cur[p][4]);}
- }
- F4OR(&e[7],fl);
- if(fl&1){uint32_t *lt=*(uint32_t**)(in+0x100);F4INC(&f4_d.lodn[0]);if(stage_ptr_ok(lt)){f4_d.lodn[1]=lt[0];f4_d.lodn[2]=*(uint32_t*)(in+0xd4);}}
- if(fl&2){uint8_t *ft=*(uint8_t**)(in+0x108);uint32_t n=f4_d.lodn[3];
-  if(n<16&&stage_ptr_ok(ft)){uint32_t id=*(uint32_t*)(in+0xd4);int dup=0;for(uint32_t i=0;i<n;i++)if((f4_d.frg[i][0]&0xffff)==(id&0xffff))dup=1;
-   if(!dup){f4_d.lodn[3]=n+1;f4_d.frg[n][0]=(id&0xffff)|pass<<16;f4_d.frg[n][1]=*(uint32_t*)ft;for(int j=0;j<4;j++)f4_d.frg[n][2+j]=*(uint32_t*)(ft+4+4*j);}}}
- if(ex&0x04){uint8_t *a=*(uint8_t**)(in+0x168);if(stage_ptr_ok(a)&&ns>0&&ns<4096)for(int32_t k=0;k<ns;k++)*(int32_t*)(a+(size_t)k*0x3a0+0x328)=-1;}
- if(ex&0x08)*(uint64_t*)(in+0x108)=0;
- if(ex&0x01)r[13]=0;
- if(ex&0x02)r[2]=0;
- if(ex&0x20){r[13]=0;r[2]=0;}
- f4_d.hdr[2]=ex;
- return 0;}
-/* kind 235: value stub at 0xe99530 entry (submesh draw). rdi sub, edx pass index, ecx draw type, r8 = inst+0x170 when called by
- * 0xea1680; stack [rbp+0x28] = r[14] (variant selector), [rbp+0x30] = r[15]. Classifies the skip as 0xe99530 does. */
-EXT static int f4_sub(uintptr_t base,uint64_t *r){
- return u3x_f4_submesh(base,r);}   /* v7.152 C++ (the variant table is read from the game) */
-/* per-frame tick (kind 16 line): last-frame per-pass snapshot */
-EXT static void f4_tick(uintptr_t base){
- (void)base;
- f4_d.hdr[0]=0xf4d00001u;f4_d.hdr[1]++;
- for(int i=0;i<16;i++){for(int j=0;j<8;j++){f4_d.pp[i][j]=f4_cur[i][j];f4_cur[i][j]=0;}f4_d.ptype[i]=f4_curt[i];f4_curt[i]=0;}}
-EXT static int f4_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r){
- (void)s;
- if(kind==234)return r?f4_inst(base,r):0;   /* agent F4 f4001: 0xea1680 entry (background instance draw) */
- if(kind==235)return r?f4_sub(base,r):0;    /* agent F4 f4001: 0xe99530 entry (submesh draw) */
- if(kind==236)return r?gt_round_start(base,r):0;   /* v7.91 rf25: round start 0x6d85b4 (grenade lock); e_kind -> j_kind -> here */
- return 0;}
-#pragma clang section text="" rodata=""
-/* ===== end agent F4 region ===== */
-/* ===== fixer H h004: MP particle modules part-multiplayer + part-obj-shade-char (kickback activation glow, PS3 1.19 NetInit) =====
- * PS3 1.19 kickback activation f_36ae1c (PS4 0x791380.., ported 1:1 by Bluepoint): kickback entry (net.bin 0xd9f6ada2, +0x10
- * type) -> colour: weapon 0xd862a057 = (0.04, 1, 0.07) green (RPG!!!), standard 0x13a1c349 = (1, 0.65, 0.1) gold, grenade
- * 0x31f143bf = (1, 0.07, 0.04) red (Quick Boom, Mega Bomb, ...); type 0 = no glow; booster 0xa3ac029b forces gold. Then a
- * particle process "medal-streak-active-tier3" on joint spinec (0x119b250 with info {0x68a84033, 0x08556eeb, ... 0xabe8fb6b})
- * and the colour into its +0x50 (PS3 f_979334). Code and colours are identical on PS4 (0x1402810/20/30 = PS3 TOC consts).
- * The effect lives in the part module part-multiplayer (sid 0x666e04e1; PS4 dc2/part-module/part-multiplayer.bin has 173 of
- * PS3's 178 symbols, all but skelzor-eyes). PS3 only loads it from the net code: f_28f7.. (0x28fae0..0x28fb48) every update
- * "if (!requested) RequestModule" for part-multiplayer and part-obj-shade-char (0x4be4375d), and NetShutdown f_280f68
- * (0x28122c..0x281254) releases both. PS4 has no reference to either sid (no level, pak or DC module list names them), so
- * every part-multiplayer effect fails to spawn in MP: the kickback glow, grenade-quick-boom-indicator, marked-man-active,
- * mega-bomb / super-grenade indicators, kickback-healing / speedy / distruption / smoke-bomb / crawlies / skeleton-transition,
- * the nav-waypoint rings and pillars, treasure-capture bursts, kickback-chest-open, mod-laser, idol-curse ...
- * PS4 moved part modules out of the ScriptManager into the particle manager 0x1a4d910: its want map (+0x50, refcounted,
- * FNV-1a(sid) % [+0x4c] buckets at [+0x10], node {next, .., +0x10 sid, +0x18 refs}) is fed by the level loader (0x10f4322,
- * level info +0xc8 list) and fma-request-part-module (0xc6b2f7); 0xeb4110 = want (refs+1), 0xeb41e0 = unwant; the loaded
- * table is +0x298 (stride 0x30, count +0x8c8), read by part-module-loaded? (0xc6ae50).
- * h04_tick (per-frame tick, kind 16) = PS3's polls: while MP is active (0x17d5c61) each module not in the want map is wanted;
- * when MP ends (NetShutdown point clears 0x17d5c61) the modules the helper wanted are unwanted again.
- * Switch U3MP_PARTMP119=0 -> ExtState.ec[1] bit3. Diagnostics ec[204..209] (see NOTES-h004). */
+/* ===== h004: effects of the kickbacks and other multiplayer particles =====
+ * PS4 has the multiplayer effects (part-multiplayer 0x666e04e1 and part-obj-shade-char 0x4be4375d), but nothing loads them, so
+ * the glow of an activated kickback, the grenade and marked-man marks, the rings and pillars of the objectives, the treasure
+ * bursts and more never showed. h04_tick (kind 16, every frame) wants both modules from the particle manager 0x1a4d910 as long
+ * as multiplayer is on (0x17d5c61) and gives back the ones it wanted when multiplayer ends: 0xeb4110 wants, 0xeb41e0 gives
+ * back, +0x50 is the list of wanted modules, +0x298 the loaded ones.
+ * Switch U3MP_PARTMP119=0 -> ExtState.ec[1] bit 3. Diagnostics ec[204..209]. */
 EXT static void h04_tick(uintptr_t base){u3x_part_modules_tick(base);}   /* r2 G59 C++ */
 /* ===== end fixer H h004 ===== */
 /* ===== fixer L region (prefix n, kind 244, x-stub slots 0x17c00 / 0x17c80, switch bits ExtState.ec[2] = rw2+0x4458..0x445b) ===== */
-/* ===== fixer L n003: the "(Triangle) Friends" header above the party box (PS3 1.19 shots ps3-mm-searching / -game-starting) =====
- * PS3 1.19: menu widget class 0x2b (no name, no datasource) on PAGE_MULTIPLAYER (w1), PAGE_LOBBY (w6), PAGE_CUSTOM_LOAD (w3) and
- * PAGE_MULTIPLAYER_MATCHMAKING (w6). Same widgets in PS4's menu.bin and in the installed overlay-r3 menu.bin. Its class:
- *  - draw f_20a05c = PS4 0x61f830 (vtable 0x167a7b0 slot 3): only while net +4 (LAN byte; PS4 0x17d5c60) is 0, it draws
- *    "|T| %s%s" with text 0x6e83df53 "Friends" and the Facebook glyph " |FB|" (PS3 only when f_93a5e0, Facebook linked; PS4 always),
- *    or, with invites pending (0x123f3a8+4 = PS4 0x17d6088+4), "|T| %s%s / %s |@Cfffe7c66|(%d)" with "Invites" 0x885ef7e9;
- *  - update f_209fa4 = PS4 0x61fb00 (slot 2): LAN byte 0, no popup, menu state 12, Triangle pressed (pad 0x17b4a90+0x87d bit 4):
- *    ShowPage(PAGE_FRIENDS 0xc8d836e4).
- * PS4 kept both, so the code is native. Offline mode (b044, onb_mode 2) runs the online lobby with the LAN byte SET (LAN backend),
- * so both returned at their first test: no header and no Triangle. Real online (onb_mode 1) has the byte clear and works as is;
- * LAN Party has it set, as on PS3 (no header there, PS3 1.19 the same).
- * Fix: the two vtable slots (relocations 0x167a7d0 / 0x167a7d8) go to value stubs (kind 244, sub id in r11: 0 draw, 1 update). In
- * offline mode with multiplayer active, the helper runs the native method with the LAN byte cleared for the call only (as m005
- * does for the matchmaking sources). Otherwise the stub jumps to the native method.
- * The Facebook glyph: user decision (a018), no Facebook anywhere = PS3's f_93a5e0 == 0 path (""): the builder points the two
- * 'lea rcx,[0x145dadb]' (" |FB|") at 0x61f9a8 / 0x61fa01 to its terminating NUL 0x145dae0.
- * PAGE_FRIENDS in offline mode: its tab bar (TAB_FRIENDS 0x27b42cb6, native 0xc3 = 0x76bbf0) and the a018 / a020 lists find their
- * tab row in DC 0xf1514340 only for LAN byte 0, so the page would be blank. TAB_FRIENDS is retagged (0xcf / 0x4e4e00c3), and in
- * offline mode on PAGE_FRIENDS the tab, LIST_PSN_FRIENDS, LIST_FACEBOOK, LIST_PLAYERSMET and LIST_INVITES run with the LAN byte
- * cleared for the call: the PS3 online page with no friends / invites / players met (no server). Outside offline mode they are
- * unchanged (the tab goes straight to the native).
- * Switches (ec[2] = rw2+0x4458): bit0 U3MP_FRIENDS_HDR=0 (all of n003 off at runtime; the builder also leaves the retargets out),
- * bit1 U3MP_FRIENDS_FB=1 (keep PS4's " |FB|" glyph).
- * n03_d: [0] header draws run as online, [1] header updates run as online, [2] Triangle presses seen by those updates,
- * [3] PAGE_FRIENDS source calls run as online, [4] TAB_FRIENDS retags, [5] last LAN byte | onb_mode << 8 | MP byte << 16 seen by
- * the stub. */
+/* ===== n003: the "(Triangle) Friends" line above the party box =====
+ * PS4 has the line (0x61f830 draws it, 0x61fb00 opens PAGE_FRIENDS 0xc8d836e4 on Triangle), but only without the LAN byte
+ * 0x17d5c60. Offline mode (b044, onb_mode 2) runs the online lobby with that byte set, so the line and Triangle did not work
+ * there. The entries of both functions (0x167a7d0 / 0x167a7d8) now go to value stubs (kind 244, r11: 0 draw, 1 update), and in
+ * offline mode the helper runs them with the byte cleared for the call, as m005 does. LAN Party has no such line; online works
+ * by itself. There is no Facebook anywhere, so the builder makes the Facebook sign in that line empty (0x61f9a8, 0x61fa01).
+ * The friends page itself also needs the cleared byte in offline mode: TAB_FRIENDS (0x27b42cb6, tag 0x4e4e00c3) and the lists
+ * for friends, players met and invites are asked that way. Without a server they are empty.
+ * Switches (ec[2] = rw2+0x4458): bit 0 U3MP_FRIENDS_HDR=0 (none of this; the builder leaves the entries alone too), bit 1
+ * U3MP_FRIENDS_FB=1 (keeps the Facebook sign).
+ * n03_d: [0] line drawn that way, [1] updates run that way, [2] Triangle presses, [3] friends page asks run that way, [4] tabs
+ * retagged, [5] last LAN byte | onb_mode << 8 | multiplayer byte << 16. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 #define N03_ON() (!(X.ec[2]&1u))
 static volatile uint32_t n03_d[8] EXT_BSS __attribute__((used));
@@ -10158,30 +9025,16 @@ EXT static int n_kind(uintptr_t base,int kind,ProfileState *s,uint64_t *r){
  return n03_hdr(base,r);}
 #pragma clang section text="" rodata=""
 /* ===== end fixer L n003 ===== */
-/* ===== fixer L n004: the matchmaking end phase as PS3 1.19 (ps3-mm-game-starting: "GAME STARTING IN 29..." / "Last Chance to
- * Customize!", the winning map's card on the left, the lobby stage on the voted map) =====
- * PS3 1.19 host, map vote result f_32c620(net game index) (sent to the clients as message 265, handled the same way at
- * 0x32e1c4..0x32e29c):
- *   0x32c654 byte 0x1241f88 = 1; 0x32c67c f_31103c(mgr, idx, 0, f_3806c8(session)) = SelectNetGame (clients pass 12);
- *   0x32c69c deadline = net clock + 13500 (45 s at 300/s; f_3259c4 / PS4 0x75c190 show (deadline - now) / 300 + 1), status 6;
- *   0x32c6d0 V[1] = 1 (vote closed); 0x32c6d4 f_249ff8(scene 0x12259b0, 1) = PS4 0x5b7040(0x17bba90, 1) (leave the scene);
- *   0x32c6e0.. player info / team / net messages to the peers (no peers offline: not ported);
- *   0x32c770 f_31ef18(mgr, 1, 1, 1, 0, 0) = PS4 0x72b570 (match setup, mode 1: the lobby stage switches to the selected net
- *   game's stage; arg3 = 1 (mgr+0x6a25) skips the match level loads, which the start (state 45: 0x72b570(mgr, 1, 0, 1, 0, 0))
- *   does later);
- *   0x32c77c f_24a814(scene) = PS4 0x5b34f0 (line-up: the local player plus up to 3 team mates among the net players, placed
- *   next to each other; offline there are no other net players, so it is the local character alone).
- *   NetUpdate (b034 k34_scene, every frame) then enters the scene again and places the character on the new stage.
- *   (The other status-6 writer, f_32c4b0, closes the co-op difficulty vote W with 7500 = 25 s.)
- * m005 had status 6 for 5 s and selected the net game only at the start, so the left panel's VOTE card (b017 mmv_source op 11
- * reads mgr+0x661c, the selection) and the lobby stage did not follow the vote. Now (default) at the vote's end: the select,
- * status 6 with 13500, V[1] = 1, then the three scene / stage calls; the match starts at the deadline (net clock) and the
- * select is not repeated.
- * Switches (ec[2] = rw2+0x4458): bit2 U3MP_MM_END119=0 (m005's 5 s end, select at the start), bit3 U3MP_MM_STAGE119=0 (n004
- * timing and select, but no scene leave / stage switch / line-up).
- * n04_d: [0] vote closes, [1] winning net game index, [2] stage switches (0x72b570 calls), [3] starts at the deadline,
- * [4] net state 0x1b68810 after the stage switch, [5] lobby stage sid (mgr+0x74b8) after the stage switch, [6] scene state |
- * phase << 8 after the line-up. */
+/* ===== n004: the end of the matchmaking: "GAME STARTING IN ..." with the voted map's card and stage =====
+ * When the map vote ends, the winning net game is picked at once, so the card on the left and the lobby's stage show it while
+ * the countdown runs: 45 s (13500 on the net clock at 300 a second), status 6. The lobby scene is left (0x5b7040) and the
+ * stage of the picked net game is set up (0x72b570, with mgr+0x6a25 = 1 the map itself is not loaded yet); the players are
+ * lined up again (0x5b34f0). The match starts when the time is up. Before that, m005 waited only 5 s and picked the net game
+ * at the start.
+ * Switches (ec[2] = rw2+0x4458): bit 2 U3MP_MM_END119=0 (m005's way), bit 3 U3MP_MM_STAGE119=0 (the time and the pick, but the
+ * stage stays).
+ * n04_d: [0] votes closed, [1] winning net game, [2] stage changes, [3] starts, [4] net state 0x1b68810 after the stage
+ * change, [5] stage (mgr+0x74b8) after it, [6] scene state | phase << 8 after the line-up. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t n04_d[8] EXT_BSS __attribute__((used));
 static int32_t n04_idx EXT_BSS;
@@ -10221,20 +9074,15 @@ EXT static int n05_backout(uintptr_t base){
  return 1;}
 #pragma clang section text="" rodata=""
 /* ===== end fixer L n005 ===== */
-/* ===== fixer L n006 ===== (v6.35 report: matchmaking left panel at "GAME STARTING IN" vs ps3-mm-game-starting / -vote)
- * 1+2. W (PS3 0x1241d6c = PS4 0x17d7784) is the co-op DIFFICULTY vote: [0] open, [1] closed. PS3 1.19 VOTE_DIFF f_351c00
- *    (PS4 0x75c8a0) shows its "Difficulty" title for W[0] and its rows for W[0] && !W[1]; the map VOTE list f_352108 is hidden
- *    exactly while that vote runs (0x352548: W[0] == 0 -> list; W[0] && W[1] -> list; else nothing). b017 read the gate as
- *    W[0] || W[1], and m005 set W[0] = 1 to get the VOTE list shown, which also opened the Difficulty list (Easy / Normal / Hard /
- *    Crushing) under it for every playlist; the tip below then landed on the profile box. Now the gate is PS3's and the
- *    competitive vote leaves W alone.
- * 3. The vote card image: b017 answered icon type 36 (PS3's map image type), which PS4's icon drawer no longer has (no PS4 writer
- *    of type 36). PS4's own map images (Map list 0x753330 op 4 at 0x753548..0x75359d, pause / custom-game previews) are type 2
- *    with the map entry's (DC 0xdec97a4, +0x10) vtex from 0x1189430(0x1b31128, name); type 0x10 (spinner) until it is loaded.
- * 4. Row tint: PS3 f_352e58 op 20 (0x353358) colours a row by team only when the slot's team (+28) is set (at match start),
- *    else by party index for party members (f_32b794); the spoofed slots have neither, so no tint (m003 alternated red / green).
- * Switch: ec[2] bit4 (rw2+0x4458) U3MP_MM_N006=0 = n005 behaviour. Diagnostics n06_d (after n05_d): [0] map images answered,
- * [1] map image texture missing (spinner), [2] last vtex name hash. */
+/* ===== n006: the left side of the matchmaking page =====
+ * 1. The block W at 0x17d7784 is the vote for the co-op difficulty: [0] open, [1] closed. The map vote is hidden exactly while
+ *    that vote runs. b017 had asked for one of the two bytes and m005 opened the block for that, so every playlist also showed
+ *    the difficulty list.
+ * 2. The picture on the vote's card: type 2 with the texture named in the map's entry (0xdec97a4, +0x10), or the spinner (type
+ *    0x10) while it loads. The former answer, type 36, is not drawn on PS4.
+ * 3. A row of the player list has its team's colour only once the player has a team. The made-up players of m003 have none.
+ * Switch: ec[2] bit 4 (rw2+0x4458) U3MP_MM_N006=0. Diagnostics n06_d: [0] pictures answered, [1] spinners (texture not
+ * loaded), [2] last name hash. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static volatile uint32_t n06_d[8] EXT_BSS __attribute__((used));
 EXT static int n06_on(void){return !(X.ec[2]&0x10u);}
@@ -10245,32 +9093,19 @@ EXT static void n06_mapimg(uintptr_t base,ProfileState *s,int32_t *ev,uint8_t *m
  u3x_image_answer(ev,t);n06_d[t?0:1]++;}   /* v7.116 C++ */
 #pragma clang section text="" rodata=""
 /* ===== end fixer L n006 ===== */
-/* ===== fixer L n008: matchmaking vote (v6.36 report, shots/v636/ours-vote-phase.png vs ps3-vote-phase.png): during "Voting ends
- * in" the left panel showed only the first candidate's card (no "VOTE" title, no two-map list with counts), Left could not reach
- * it, so there was no way to vote.
- * LIST_MATCHMAKING_VOTE 0xdc6e89d8 is widget type 0x10 (PS3 menu.bin and PS4: class vtable 0x1679310, ctor 0x5f88f0, factory
- * 0x64a3b1). PS4's control asks its source (b017's mmv_source = PS3 1.19 f_352108) four named queries (op 11, id in ev[0x13]):
- *   0xbedebbb3 per row (votes) and 0x7bc431fb (my vote) - the same ids as PS3; but
- *   0x7754e7af (draw 0x5f90b5, layout 0x5f8f12 / 0x5fa24d: the winner row, -1 while the vote is open) and
- *   0x17809498 (focusable, vtable[8] 0x5fb26d: == 1)
- * where PS3's f_352108 answers 0x88abe7af and 0xe87f9498 (0x352498, 0x3524e8). PS4's own VOTE_DIFF source 0x75c8a0 answers the
- * PS4 ids for W with the same meaning (0x75d314: winner row or -1 while open; 0x75d30d: 0 when closed, else "not voted"), so they
- * are PS3's two queries under the PS4 build's ids. b017 answered only PS3's ids, the PS4 control got 0 for both: "winner = row 0"
- * (draw 0x5f90d4: winner <= 1 = the closed layout: the first candidate's card, no title, no rows) and "not focusable".
- * Now both ids get f_352108's answers:
- *   winner   = V[1] ? (mgr+0x661c != V+8) : -1                         (0x352498..0x3524dc)
- *   focus    = V[1] ? 0 : (V+4 > 1)        (V+4 = my vote, 2 = none)    (0x3524e8..0x352524)
- * With that the open layout draws (VOTE title, the selected candidate's card, the two maps with their counts), Left moves onto
- * the list, and X runs PS4's native widget callback for 0xdc6e89d8 (registered at 0x674768 -> 0x74d440, the PS3 vote handler):
- * when V+4 >= 2 it stores the vote in V+4 and counts it in V+0x10 / +0x14; the row then shows as voted and the list is no longer
- * focusable (one vote, as on PS3). m005's fake votes and n004's close read the same counts, so the vote decides the map.
- * Circle: PS3 1.19's matchmaking page handler f_32dc98 (registered for 0xe35f0f1a at 0x282378) answers op 5 ("can back") with
- * debug[0x68] || status in {0, 1} (0x32dec8..0x32df0c); PS4's 0x74e151 is the same test (status < 2). So PS3 also ignores Circle
- * from "Voting Starts in" on; that stays. U3MP_MM_BACK_ANY=1 (builder, off by default) patches PS4's test to status < 7, so Circle
- * opens "Leave "Find Game"?" in every phase (n005's back-out then stops the spoof).
- * Switch: U3MP_MM_VOTE119=0 -> ec[2] bit6: b017's answers only (v6.36).
- * n08_d = ec[232..239]: [0] winner asks, [1] focus asks, [2] last winner answer, [3] last focus answer, [4] V+4 (my vote, 2 = none) at the last
- * ask, [5] votes seen (V+4 left 2), [6] counts V+0x10 | V+0x14 << 16, [7] status net+0x40. */
+/* ===== n008: voting for the map =====
+ * During "Voting ends in" the page showed only the first map, and the vote could not be reached with Left. The list
+ * (0xdc6e89d8) asks four things by id: votes of a row (0xbedebbb3), the own vote (0x7bc431fb), the winning row (0x7754e7af)
+ * and whether it can have the focus (0x17809498). b017 did not know the last two. Now they are answered from the vote V:
+ *   winning row: -1 while the vote is open, then 0 or 1 (1 when mgr+0x661c is not the net game at V+8);
+ *   focus: only while the vote is open and the player has not voted yet (V+4 = 2).
+ * The rest is PS4's own: the VOTE title, the two maps with their votes, and X counts the vote (V+4, V+0x10 / +0x14), once per
+ * player. The vote decides the map.
+ * Circle does nothing from "Voting Starts in" on, as on PS3; U3MP_MM_BACK_ANY=1 (builder, off by default) allows it in every
+ * phase.
+ * Switch: U3MP_MM_VOTE119=0 -> ec[2] bit 6: b017's answers only.
+ * n08_d = ec[232..239]: [0] asks for the winner, [1] asks for the focus, [2] last winner, [3] last focus answer, [4] V+4 at
+ * the last ask, [5] votes seen, [6] votes V+0x10 | V+0x14 << 16, [7] status net+0x40. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 #define n08_d (X.ec+232)   /* n008 diagnostics in ExtState.ec[232..239] (rw2+0x4450+4*232 = rw2+0x47f0 = 0x20ec7f0), so no EXT_BSS symbol moves */
 EXT static int n08_on(void){return !(X.ec[2]&0x40u);}
@@ -10285,28 +9120,16 @@ EXT static int n08_vq(uintptr_t base,int32_t *ev){
  return 1;}
 #pragma clang section text="" rodata=""
 /* ===== end fixer L n008 ===== */
-/* ===== fixer L n009: co-op Find Game (Co-op Arena / Co-op Adventure / Co-op Shade Survival: the difficulty vote) =====
- * PS3 1.19 host flow (f_32df40, states 5 / 21 / 23 / 24; jump table at r30(-31380)-32568):
- *   state 5  (0x32f92c): "Voting Starts in" over -> f_32cc34(V) map vote (status 3, 10 s, V+4 = -1), map-chosen byte 0x1241f88 = 0, state 21;
- *   state 21 (0x330910): byte 0 -> 0x330adc: countdown over -> f_32c620(winner) (= n004: select, status 6 45 s, V[1] = 1, byte = 1);
- *            byte 1 -> 0x330a24: f_310c68(mgr) (type in {4,8,9,11,13,16,17,18}) and type != 18 (0x330a60): byte A = 0 and
- *            f_32c074(W) (0x32c074: status 4, deadline +3000 = 10 s, W+4 = -1, W[1] = 0, W[0] = 1, W+8..+0x14 = 0), state 23;
- *            not co-op (or type 18, Co-op Hunter Arena) -> 0x330aa8: state 24 with the 45 s of f_32c620 (n004's competitive end);
- *   state 23 (0x330b70 / 0x330c48): byte A == 0 and the countdown over -> f_32c4b0(argmax of W+8..+0x14; Crushing with exactly
- *            one vote counts as Hard; no votes = index 1, Normal): byte A = 1, status 6 deadline +7500 (25 s), difficulty
- *            f_301bc0(mgr, idx + 1) = mgr +0x555c (PS4 +0x6a48), W[1] = 1; then f_31ef18(mgr, 1, 0, 2, 0, 0), state 24 (start at the deadline).
- *   f_32d920 (new search) clears V[0..2] and W[0..1].
- * m005 / n004 closed the map vote and went straight to the 45 s "GAME STARTING IN" for every playlist, so the co-op playlists had
- * no difficulty vote and the difficulty byte stayed whatever it was. Now, after n004's close, a co-op net game of a difficulty type
- * opens W as f_32c074, the PS4 UI does the rest natively: LIST_MATCHMAKING_VOTE_DIFF (0x75c8a0, wrapped by m05_source) shows
- * "Difficulty" and Easy / Normal / Hard / Crushing with counts while W[0] && !W[1], the map VOTE list hides meanwhile (n006 gate =
- * PS3 0x352548), and X on a row is the native op 22 (0x75cb1e = PS3 0x351d70 -> f_32c7ac): when W+4 < 0 it stores the choice and
- * counts it (Crushing only when unlocked, as on PS3). The other players' votes are faked one a second, as m005 does for the map.
- * After 10 s (net deadline) the close is f_32c4b0's, then status 6 with 25 s and the match starts at that deadline (n004's start).
- * Switch: U3MP_MM_COOP119=0 -> ec[2] bit7 (no difficulty vote, n008's flow).
- * n09_d = ec[252..255] (0x20ec840; ec[240..251] are h009's): [0] difficulty votes opened | closes << 16, [1] last close: winner
- * idx | counts Easy, Normal, Hard, Crushing << 8, 12, 16, 20 (4 bits each) | difficulty byte written << 28, [2] net game type at
- * the last open | W+4 at the close << 8 (byte, 0xff = no vote), [3] fake votes | W resets << 16. */
+/* ===== n009: the vote for the difficulty in the co-op playlists (Arena, Adventure, Shade Survival) =====
+ * After the map vote (n004) a co-op net game opens a second vote W for 10 s: Easy, Normal, Hard or Crushing. PS4's own list
+ * shows it (LIST_MATCHMAKING_VOTE_DIFF, 0x75c8a0, wrapped by m05_source) and takes the player's vote (W+4, counts from W+8;
+ * Crushing only when unlocked); the map vote is hidden meanwhile (n006). The option with the most votes wins, Normal without
+ * any vote, and Crushing with a single vote counts as Hard. It goes to the game manager as 1 to 4 (+0x6a48), and the match
+ * starts 25 s later. Hunter Arena has no such vote. In the test mode m005 the other players' votes are made up, one a second.
+ * Switch: U3MP_MM_COOP119=0 -> ec[2] bit 7 (no such vote).
+ * n09_d = ec[252..255] (0x20ec840; ec[240..251] are h009's): [0] votes opened | closed << 16, [1] last close: winner | counts
+ * of Easy, Normal, Hard, Crushing << 8, 12, 16, 20 (4 bits each) | difficulty written << 28, [2] net game type at the last
+ * opening | W+4 at the close << 8 (0xff = no vote), [3] made-up votes | W resets << 16. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 #define n09_d (X.ec+252)   /* ExtState.ec[252..255] = rw2+0x4450+4*252 = rw2+0x4840 = 0x20ec840 */
 EXT static int n09_on(void){return !(X.ec[2]&0x80u);}
@@ -10341,25 +9164,20 @@ EXT static void n10_tick(uintptr_t base){
 #pragma clang section text="" rodata=""
 /* ===== end fixer L n010 ===== */
 /* ===== end fixer L region ===== */
-/* ===== fixer H h008 (from fixer L n008) ===== (v6.35 KOTH: the zone smoke stays white after my team captured, PS3 turns it green / red)
- * net-territory.cpp colours its zone particles from the owner +0x34c: -1 white (1.5,1.5,1.5), the local team (player +0x21c) green
- * (0.05,1.5,0.05; blue when colour-blind), else red (1.5,0.05,0.05) - 0x7b2040 (particle A at +0x3f0, line 0x1bf) and the update
- * 0x7b3840 (particle B at +0x3b0, line 0x1ee) = PS3 1.19 f_395a10 / f_396100 -> f_394a3c (owner +0x268). The owner only changes
- * through the owner event 0x0242cbf2 (handler 0x7b19d0 at 0x7b1a44..0x7b1e4a: kill particles +0x3b0/+0x3f0 x4, owner = arg0,
- * +0x374/+0x378 = 0, 0x7b2040). The HUD instead colours from +0x350, the capturing team of the capture event 0x63a87964 (+0x374 =
- * capture end time in 0x17b4a90+0x214 ticks, +0x37c = seconds), which is why the HUD showed our capture while the smoke stayed
- * white: the owner event apparently never reaches the territory in the offline session.
- * Fallback (ec[1] bit5 U3MP_KOTH_OWNER=0 turns it off; fixer H h008): a territory (vtable 0x167fe30, found by walking the process tree from
- * 0x1b37610+0x100 with 0x11a4580, every 16 frames while MP is active) whose capture finished more than 1.5 s ago (+0x374 != 0,
- * clock >= +0x374 + 450) by a team (+0x350 != -1) it is not owned by (+0x34c != +0x350) gets what the owner event does locally:
- * the 8 particle handles killed (as 0x7b1a5d..0x7b1bf7), owner = +0x350, +0x374 = +0x378 = 0, 0x7b2040. A real owner event clears
- * +0x374 itself, so the fallback never acts after it; it acts at most once per capture end time. The objective-manager calls of the
- * handler (0x77cd40 / 0x77cea0: scoring) are not repeated.
- * h08_d (see NOTES n008): [0] scans, [1] territories in the last scan, [2] owner changes seen that were not ours, [3] fallbacks,
- * [4] owner | capturing team << 8 | local team << 16 | MP << 24 (bytes, 0xff = -1) of the last territory, [5] its +0x374,
- * [6] the clock, [7] its +0x37c, [8] particle A set | B set << 1 | +0x438 set << 2, [9] its address (low 32), [10] last fallback
- * owner | previous owner << 8, [11] process nodes walked in the last scan (h010: whole tree), [12] particle refreshes after an owner change the handler
- * did not follow (h008), [13] last owner change: owner | handle-A generation unchanged at that scan << 8. */
+/* ===== h008: the smoke of a captured zone gets the team's colour (King of the Hill) =====
+ * A zone's smoke is white without an owner, green for the own team (blue for colour-blind players) and red for the other one.
+ * The owner (+0x34c) changes only with the event 0x0242cbf2, and without a server that event does not seem to arrive: the HUD
+ * showed the capture (+0x350 = capturing team, +0x374 = end of the capture on the clock 0x17b4a90+0x214, +0x37c = seconds),
+ * the smoke stayed white. Every 16 frames the zones (objects with the vtable 0x167fe30) are checked. When a capture ended more
+ * than 1.5 s ago (450 on the clock) and the zone still has another owner, the helper makes the capturing team the owner and
+ * builds the smoke again (0x7b2040). A real event clears +0x374, so both never act on the same capture. The points are not
+ * touched.
+ * Switch: U3MP_KOTH_OWNER=0 (ec[1] bit 5).
+ * h08_d: [0] scans, [1] zones in the last scan, [2] owner changes that were not made here, [3] owners set here, [4] owner |
+ * capturing team << 8 | own team << 16 | multiplayer << 24 of the last zone (0xff = -1), [5] its +0x374, [6] the clock, [7]
+ * its +0x37c, [8] smoke A there | B << 1 | +0x438 << 2, [9] its address (low 32), [10] last owner set | the one before << 8,
+ * [11] objects walked in the last scan, [12] smoke built again after an owner change that had left it, [13] last owner change:
+ * owner | same smoke as in that scan << 8. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 /* ===== fixer H h008 part 1: HUD progress rings drawn grey-white (V636 KOTH shots ours-koth-capturing) =====
  * n007 fixed the byte order, so the ring colour reaching t9_ring / k24_ring is PS3's (KOTH capture: 0x4080d030 = rgb 128,208,48 at
@@ -10405,21 +9223,15 @@ EXT static uint8_t *h10_root(uintptr_t base,uint8_t *pl){
  if(!st){st=pl;mask|=1u<<24;}
  uint32_t d=0;for(uint8_t *q;d<64&&(q=h10_up(st));d++)st=q;
  h08_d[14]=mask|d<<16;return st;}
-/* fixer L n023: h010's walk never found a territory. In every v6.39..v6.48 run with h02 peeks, h08_d[0] (scans) rises but
- * h08_d[1] (territories) = 0 and h08_d[11] (nodes) is only 26..350. The walker 0x11a4580 returns 0 at the first node whose +0x70
- * is 0 (0x11a45a1 / 0x11a45d8), so the whole-tree walk from the top stops early; the territories are never reached and neither
- * the owner fallback nor the re-make ever ran. Territories now register themselves: both territory states' per-frame updates
- * (0x7b5e00 / 0x7b64c0, vtables 0x16801d0 / 0x1680220, rdi = state, territory = state+8) begin with 'call 0x7b3840(territory)'
- * (0x7b5e2a / 0x7b64e7); the builder routes both calls through x-stub 0x13a00, which adds the territory to n23_tab = ExtState
- * ea[128..143] (8 pointers, deduplicated) and jumps on to 0x7b3840. h08_tick takes its candidates from that table (and still from
- * the walk), drops table entries whose vtable is no longer 0x167fe30, and frees h008 slots whose territory was not seen in a scan
- * (they held the previous match's territories for the whole MP session; 8 slots, Chain Reaction has 5 zones).
- * Opt-in test aid (U3MP_TERR_TEST=1 green / =2 red, rw2+0x405e bit3 / bit4): a registered territory that is still unowned (-1)
- * 10 s after it was first seen gets owner = local team (1) or the other team (2) once, done exactly as the owner event does
- * locally (8 particle handles killed, +0x34c, 0x7b2040), so the floor colour can be checked without a real capture.
- * n23 = ea[128..159] (0x20ebe50, peek `n23=20ebe50:0x80`): [0..15] table, [16] registrations (stub), [17] table entries dropped,
- * [18] valid table entries | candidates << 8 | slots freed << 16 (last scan), [19..26] first-seen clock per h008 slot,
- * [27] slots the test aid has acted on (bit k), [28] test-aid owner sets, [29] last test aid: new owner | slot << 8 | local team << 16. */
+/* n023: the search of h008 never found a zone, because the walk through the game's objects (0x11a4580) stops early. Now the
+ * zones register themselves: the builder leads the two calls in their update (0x7b5e2a, 0x7b64e7) through x-stub 0x13a00,
+ * which adds the zone to n23_tab (ea[128..143], 8 pointers, each once). h08_tick takes its zones from there, drops entries
+ * whose vtable is not 0x167fe30 any more, and frees the places of zones that were not seen in a scan (8 places; Chain Reaction
+ * has 5 zones). Test aid U3MP_TERR_TEST=1 (green) or 2 (red), rw2+0x405e bits 3 and 4: a zone that has no owner 10 s after it
+ * was first seen gets one, once, so the colour can be checked without a capture.
+ * ea[128..159] (0x20ebe50): [0..15] table, [16] registrations, [17] entries dropped, [18] good entries | zones << 8 | places
+ * freed << 16 (last scan), [19..26] when each place was first seen, [27] places the test aid has used (bits), [28] owners it
+ * set, [29] its last one: owner | place << 8 | own team << 16. */
 #define n23_tab ((uint64_t*)(X.ea+128))
 EXT static void h08_one(uintptr_t base,uint8_t *p,int32_t team,uint32_t now,uint32_t *seen){
  u3x_h08_one(base,p,team,now,seen);}   /* v7.164 C++ */
@@ -10458,51 +9270,32 @@ EXT static void h08_tick(uintptr_t base){
  h08_d[1]=nt;h08_d[11]=nw;}
 #pragma clang section text="" rodata=""
 /* ===== end fixer H h008 (from fixer L n008) ===== */
-/* ===== fixer H h009 ===== (empty-picture audit: item types PS4's item draw has no case for)
- * PS4's item draw 0x641560 (table 0x6473ac for 1..7, switch 0x6473c8 for 4..0x2a, 0x32..0x803 own path) has no case for 0x15,
- * 0x20, 0x24..0x27, 0x29 and 0x2b..0x31: such an item is laid out (0x640ac0, default size) and draws nothing. PS3 1.19 f_25d740 draws:
- *   47 (0x2f) "new": icon general/net/menu-icons/icon-new-glow (0x0af5f4e1, rotating) under icon-new (0x0c1070e4) (0x25e1c4..0x25e4cc);
- *   48 (0x30) icon by index + the same "new" glow; 49 (0x31) icon-check (0x08208d0a) + the "new" glow;
- *   36 (0x24) map image: the map entry's vtex (DC 0xdec97a4 by id, +0x10) in the frame 0x6927b434 (0x262788).
- * Who still answers them on PS4 (all visible list rows):
- *   0x2f = the item is new (UnlockMgr 0x7bdc70 / 0x7bd6f0 = 1.19 f_38ba84 / f_39c188, or the Profile flags word): weapon skins
- *          0x766870 (enum 0xa2), mods 0x7680f0 (0xa3), taunts 0x75a6d0 (0x48), emblem layers 0x7699e0 (0xb5), character parts
- *          0x7575d0 / 0x758400 (0x9b..0x9f / 0x95..0x99), NET_PROFILE 0x76d2d0 / 0x76e460 (0xc6 / 0xc7), progress 0x755ca0 (0x41),
- *          0x7632b0; the helper's own answers (a001 Profile row "!", a005 kickbacks, booster list, co-op weapons);
- *   0x31 = equipped AND new (0x76744f weapon list, 0x75678f progress): neither the check nor the "new" mark showed;
- *   0x30 = NET_PROFILE LIST_RECORDS (0x76e7cb, enum 0xc7) prestige badge (value 1..3 -> table 0x13a6670: rank-badges/prestige-1..3)
- *          while new;
- *   0x24 = map image: helper friends list (column 0x0a071025) and cinema list (slot 0x2138a9b2); n006's vote card and the playlist
- *          picture (h005) already answer type 2.
- * Not handled: 0x20 (profile box column "boosters" 0x2b38314f, 0x761ea0 at 0x761f73: two booster ids; PS3 f_25d740 has no case 32
- * either), 0x29 (rank: already type 2 via rank_icon_as_texture for every source on a menu page; native 0x760df0 is enum 0x4c, on no
- * page), 0x25 (0x761bd0, enum 0x59) and 0x26 (0x75b560, enum 0x4e): on no page of menu.bin.
- * Fix: value stub at 0x640ac0's entry ('push rbp; mov rbp,rsp; push r15; push r14', 8 bytes; x-stub 0x17980, kind 245) with an asm
- * pre-filter (type 0x24..0x31 only, the rest replays at once). The item (rsi, 0x2c bytes: +0 type, +8 texture, +0x10 value, +0x14
- * icon id, +0x18 class, +0x1c icon index, +0x24 -1, +0x28 1.0) is rewritten in place, as e002 rewrites type 0x2e at its draw sites
- * (callers pass a per-draw stack copy, e.g. 0x63d535 / 0x5dd5a7; a row's stored answer is answered again by its source anyway; a
- * ring of copies would move existing EXT_BSS symbols):
- *   0x2f -> type 3 icon-new; 0x31 -> type 3 icon-check; 0x30 -> type 3 prestige badge (icon-new if the value is not 1..3);
- *   0x24 -> type 2 + the map's vtex (0x1189430(0x1b31128, map +0x10)), type 0x10 (spinner) while not loaded, as n006 / h005.
- * An icon missing from the UI table (net.pak) leaves the item as it was. The rotating glow behind "new" is not drawn (one item).
- * Switch U3MP_NEW_ICON119=0 -> ExtState.ec[1] bit7 (the stub stays, answers nothing); U3MP_NEW_ICON119_STUB=0 leaves the stub out.
- * h09_d = ec[240..251] (rw2+0x4450+4*240 = rw2+0x4810 = 0x20ec810): [0] new -> icon-new, [1] equipped+new -> check,
- * [2] prestige+new -> badge, [3] map images (type 2), [4] map image not loaded (spinner), [5] icon missing (left as is),
- * [6] bit (type-0x24) of every type 0x24..0x31 laid out, [7] last map id, [8] other undrawn types laid out (0x25..0x27, 0x29,
- * 0x2b, 0x2c), [9] last of those, [10] calls past the pre-filter, [11] last map name hash (h*31+c). */
+/* ===== h009: pictures that PS4's menus do not draw (the "new" mark and others) =====
+ * PS4's lists still answer some picture types that its menus (0x641560) have no drawing for, so the place stayed empty:
+ *   0x2f  "new": new weapon skins, mods, taunts, emblem layers, character parts and rows of the profile
+ *   0x31  equipped and new (weapon list, progress)
+ *   0x30  the prestige badge of the records page while it is new (value 1 to 3, table 0x13a6670)
+ *   0x24  a map's picture in the friends list and the cinema list
+ * Kind 245 at the start of 0x640ac0 (x-stub 0x17980; the stub lets only types 0x24 to 0x31 through) changes the picture in
+ * place (0x2c bytes: +0 type, +8 texture, +0x10 value, +0x14 icon id, +0x18 class, +0x1c icon number, +0x24 -1, +0x28 1.0) to
+ * one that is drawn:
+ *   0x2f -> type 3 with icon-new (0x0c1070e4); 0x31 -> type 3 with icon-check (0x08208d0a); 0x30 -> type 3 with the badge, or
+ *   icon-new;
+ *   0x24 -> type 2 with the map's texture (map entry +0x10), or the spinner (type 0x10) while it loads.
+ * In place is safe, because the callers pass a copy made for the draw. An icon that is missing in the UI table leaves the
+ * picture as it was. The turning glow behind "new" is not drawn. The other types without a drawing are on no page, or have
+ * their own answer.
+ * Switch U3MP_NEW_ICON119=0 -> ExtState.ec[1] bit 7; U3MP_NEW_ICON119_STUB=0 leaves the stub out.
+ * h09_d = ec[240..251] (0x20ec810): [0] new, [1] equipped and new, [2] badge and new, [3] map pictures, [4] map picture not
+ * loaded, [5] icon missing, [6] one bit (type - 0x24) for every type seen, [7] last map id, [8] other types without a drawing
+ * (0x25..0x27, 0x29, 0x2b, 0x2c), [9] last of those, [10] calls past the stub's check, [11] last map name hash (h*31+c). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 #define h09_d (X.ec+240)
-/* fixer W w008 (switch U3MP_TAB_BOX_PS3COL=0 -> byte rw2+0x405f bit6 = eb[3] bit30): h015 draws the tab box as PS4's untextured box
- * item 0x1b. The tab draw (0x609ff0) lays the 0x2d item out with item colour +0x24 = 0xffffffff (0x60a324 / 0x60a9c6 / 0x60b2ef)
- * and passes PS3's colours as the draw colour: 0x80808080 for the selected tab, 0xa0000000 for the others (0x60a664 / 0x60b1a2).
- * On PS3 that colour multiplies the gradient-bar texture 0x6e9d9193 (f_25d740 case 0x2d), so the flat box came out grey (81,72,64)
- * for the selected tab and near black (14,7,1) behind the other labels (Profile / Medals / Tips / Emblem / Friends; PS3 1.19 shot
- * ps3-profile.png vs v6.43 tabs-profile-*). The item draw 0x641560 multiplies draw colour by item +0x24 per byte (>> 8,
- * 0x64162b..0x64166c) and the box blends over the panel (0x80808080 over (46,22,1) -> (87,75,65); measured (81..84,72..73,64)).
- * PS3 averages over the box rows (text rows left out): selected (56,41,28) (gradient 38,21,6 -> 75,62,52), others (28,12,0)
- * (33,15,0 -> 21,9,0), panel (44,20,1). Wanted: selected alpha 0x50 rgb (0x4e,0x52,0x57), others black alpha 0x64. One item colour
- * gives both: W08_ITEM = 0xa09ca4ae (0x80 x 0xa0 >> 8 = 0x50, 0x80 x 0x9c >> 8 = 0x4e ...; 0xa0 x 0xa0 >> 8 = 0x64, rgb 0 stays 0).
- * Only a white (0xffffffff) item colour is replaced. Deviation: no vertical gradient (one flat colour per box). */
+/* w008 (switch U3MP_TAB_BOX_PS3COL=0 -> byte rw2+0x405f bit 6 = eb[3] bit 30): the colour of the tab boxes that h015 draws as
+ * PS4's plain box (type 0x1b). PS3 multiplies the tab's colour with a gradient picture. Without that picture the box of the
+ * selected tab came out grey and the others nearly black. One item colour (+0x24), W08_ITEM = 0xa09ca4ae, brings both close to
+ * PS3's average: 0x80808080 (selected) becomes alpha 0x50 with rgb (0x4e, 0x52, 0x57), 0xa0000000 (the others) black with
+ * alpha 0x64. Only a white item colour is replaced. The box has one flat colour, without the gradient. */
 #define W08_ITEM 0xa09ca4aeu
 /* fixer L n028: the HUD popup 0xc22f70 draws a rank-up's badge as a layout item of type 0x29 (0xc24313: value = the entry word
  * +0x2c = rank | prestige << 16 | flag << 31) through 0x640ac0 / 0x63d6f0, PS3 f_25d740 case 41. PS4's item draw 0x641560 has no
@@ -10515,30 +9308,17 @@ EXT static void h08_tick(uintptr_t base){
 EXT static int h09_layout(uintptr_t base,ProfileState *s,uint64_t *r){return u3x_item_layout(base,(void*)s,r);}   /* r2 G61 */
 #pragma clang section text="" rodata=""
 /* ===== end fixer H h009 ===== */
-/* ===== fixer H h011 ===== (matchmaking map card: name and mode drawn above / below the picture, PS3 draws both inside it)
- * Shots: shots/v638/ours-mm-card.png ("Facility" over the picture's top edge, "Team Deathmatch" under it) vs ps3-mm-card.png
- * ("Molten Ruins" top-left and "Team Deathmatch" bottom-left inside the picture, which fills the card's picture box).
- * The card is LIST_MATCHMAKING_VOTE 0xdc6e89d8 (widget type 0x10, vtable 0x1679310, draw 0x5f8fc0 = PS3 1.19 0x228d00..): one code
- * path for the open vote (n008) and the winner at "GAME STARTING IN" (n006). PS4 and PS3 lay it out the same way:
- *   picture: item from vtable +0x68 (PS3 +44), layout 0x640ac0 with the box (rect w, 190) (PS3 f_25a7bc -> f_25ce40, lis 17214),
- *            drawn at the rect by 0x63d6f0 (PS3 f_259b5c);
- *   name (column 0x3cf3527a, scale 0.8) and mode (column 3, scale 0.6): text 0x63d3d0 into the same rect inset by 4 px
- *            (0x1400120), aligned top-left / bottom-left (PS3 0x229140.. li 7,0 li 8,0 / li 8,2).
- * So the texts sit at the rect's corners on both. The difference is the picture: the type-2 layout (PS4 0x640dd2, PS3 0x25d300)
- * fits the 512x256 texture (net-levels/<map>, 2:1, same on PS3 disc and our overlay) into the box keeping its aspect, which on PS4
- * gives a 2:1 picture shorter than the rect, centred, with the texts in the bands above and below it. PS3's frame shows the
- * picture filling the rect (355 x 206 px, aspect 1.72) and showing the centre of the texture: matched against the PS3 ruins.dds
- * (flipped as stored), the best fit is the full height and the middle ~82% of the width (correlation 0.74 vs 0.51 stretched).
- * Fix, only for the card picture (n006's type-2 answer from mmv_source case 4, tagged item +0x10 = 'H11C', +0x14 = 0; type 2 never
- * reads them, l001 uses 'B10L'):
- *   - at 0x63d6f0's entry (w003's kind-246 stub, r = {.., rcx = item layout, r8 = rect {x, y, w, h}}): the laid-out size +0x3c /
- *     +0x40 becomes the rect's w / h (so 0x63d6f0 places it at the rect and 0x641560 builds the quad over the whole rect), and +0x14
- *     gets the share of the texture to show (rect aspect / texture aspect, from the texture's +0x14 / +0x18 size);
- *   - at the type-2 quad 0x64228e (l001's kind-230 stub, r[3] = 4 vertices of 0x40: x +0, y +4, u +0xc, v +0x10): u 0 / 1 become
- *     0.5 -/+ share/2 (share <= 1; a taller rect crops v the same way).
- * Switch U3MP_MM_CARD119=0 -> ExtState.ec[1] bit8 (rw2+0x4455 bit0). Needs w003's stub (U3MP_TAB_BOX119_STUB) and l001's
- * (U3MP_BADGE_LAYERS), both on by default. h11_d = ec[160..163] (rw2+0x4450+4*160 = 0x20ec6d0): [0] cards sized to the rect,
- * [1] quads cropped, [2] last rect w | h << 16 (pixels, integer part), [3] last share (float bits). */
+/* ===== h011: the map's card on the matchmaking page: picture as large as the card, both texts inside it =====
+ * The name and the mode stand in the card's corners. PS4 kept the picture's shape (2:1), so it was lower than the card and the
+ * texts stood above and below it. On PS3 the picture fills the card and shows the middle of the texture.
+ * Only for this card's picture (answered by mmv_source, marked with 'H11C' at +0x10):
+ *   - kind 246 at the start of 0x63d6f0 (w003's stub) gives the picture (+0x3c / +0x40) the card's width and height and notes
+ *     at +0x14 which share of the texture to show (shape of the card / shape of the texture);
+ *   - kind 230 at 0x64228e (l001's stub) shows that share from the middle: u from 0.5 - share/2 to 0.5 + share/2, or v for a
+ *     taller card.
+ * Switch U3MP_MM_CARD119=0 -> ExtState.ec[1] bit 8 (rw2+0x4455 bit 0). Needs w003's stub (U3MP_TAB_BOX119_STUB) and l001's
+ * (U3MP_BADGE_LAYERS); both are on by default. h11_d = ec[160..163] (0x20ec6d0): [0] cards sized, [1] pictures cropped, [2]
+ * last card width | height << 16, [3] last share (float bits). */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 #define H11_MAGIC 0x43313148u   /* 'H11C' */
 #define h11_d (X.ec+160)
@@ -10622,17 +9402,13 @@ EXT static void n21_log(uintptr_t base,uint64_t *r){
  for(int k=0;k<8;k++)e[6+k]=*(uint32_t*)(env+0x50+k*4);
  e[14]=(uint32_t)r[2];e[15]=r[2]?*(uint32_t*)((uint8_t*)r[2]+0x30):0;
  n21_hdr[0]=i+1;n21_hdr[1]++;}
-/* fixer H h020 (opt-in diagnostic, U3MP_UI_BIND_DIAG=1 = ec[1] bit13; nothing is built by default): which UI pass binds the dark
- * menu icons (h016). Value stub kind 247 at the material apply's texture bind 0xe90050 (call 0xe66940; r8 = texture object array,
- * r9d = count), reached only when [rbp+8] = 0xe901c1 and [[rbp]+8] = End_Actual's 0xe41d59 (UI materials). The pass is the frame
- * above End_Actual: not the queue executor (ret != 0xe400a8) = immediate draw (menu with a context); the executor 0xe3ffd0 called
- * from 0xeef1c4 (ret 0xeef1c9) = UI packet list (packet +0x8a0), from 0xc1afeb / 0xc1b11a (ret 0xc1aff0 / 0xc1b11f) = HUD list
- * (packet +0x8a8); nested lists (0xe40393) are climbed (up to 6 frames). Per pass the T#s are counted by num_format (word1 bits
- * 26..29: 9 = sRGB) as they are in the object (w001 only edits its private copy). Read only; returns 0 (the native call runs).
- * ec[177] calls, [178] immediate calls, [179] UI-list calls, [180] HUD-list calls, [181] other queued calls, [182] last immediate
- * caller (image offset), [183] last unclassified executor caller, [184]/[185] immediate sRGB/UNORM T#s, [186]/[189] UI-list
- * sRGB/UNORM, [190]/[191] HUD-list sRGB/UNORM, [192]/[193] other sRGB/UNORM, [194] last UI-list sRGB word1, [195] last HUD-list
- * sRGB word1, [196] type-3 objects (helper / j010 copies). */
+/* h020 (diagnostics, U3MP_UI_BIND_DIAG=1 = ec[1] bit 13; not built by default): in which list the dark menu icons (h016) are
+ * drawn. Kind 247 at 0xe90050 looks at every texture that a UI material uses (r8 = textures, r9d = count) and finds out who
+ * draws: a menu directly, the list for the UI (packet +0x8a0), the list for the HUD (packet +0x8a8) or another one. It counts
+ * sRGB and other textures (word 1, bits 26..29: 9 = sRGB) for each and changes nothing.
+ * ec[177] calls, [178] direct, [179] UI list, [180] HUD list, [181] other lists, [182] last direct caller, [183] last unknown
+ * caller, [184]/[185] direct sRGB / other, [186]/[189] UI list sRGB / other, [190]/[191] HUD list, [192]/[193] other lists,
+ * [194] last sRGB word 1 of the UI list, [195] of the HUD list, [196] type 3 textures. */
 EXT static int h20_bind(uintptr_t base,uint64_t *r){
  if(!r||!(X.ec[1]&0x2000u))return 0;
  uintptr_t lo=(uintptr_t)r,hi=lo+0x40000u;
@@ -10686,26 +9462,18 @@ EXT static int h21_source(uintptr_t base,int32_t *event,ProfileState *s){
  else if(event[0]==1)set_text(event,hide?"":text(base,s,0x2a6891c3u));
  else if(event[0]==6)event[1]=-1;
  return 1;}
-/* fixer H h022 (h016): menu icons too dark (gun / booster / kickback / mod images = the sRGB decode of PS3's raw texels). The
- * h020 capture (v6.46, run baseline-1793331134254471100) showed every UI-material bind of the lobby screens (Profile, Competitive
- * Loadouts, Long Gun list, Mods, Booster 1, Options) going through the queued HUD list: queue executor 0xe3ffd0 called from
- * FUN_00c1a8d0 (0xc1afeb / 0xc1b11a, packet +0x8a8), ~72% of the bound textures sRGB (BC1 sRGB, word1 0x26300000). w001's
- * walker classes a frame in HUD code 0xc00000..0xc5ffff as HUD, so those binds kept sRGB (run B: ea[241] = 0). The pass does
- * not encode on output for menus (panel colours = PS3, icons = decode(PS3)), so the menu binds want the raw (UNORM) view, as
- * w001 does for immediate menu draws. The walker (builder) now checks the executor caller 0xc1aff0 / 0xc1b11f first: with this
- * gate (ec[1] bit15) set it takes w001's menu path (sRGB -> UNORM in the private T# copy, ea[241]++), else the HUD path as
- * before. Gate, per frame:
- *   A (default on; U3MP_MENU_HUDLIST_RAW=0 = ec[1] bit16 off): MP active (0x17d5c61) and no match running (0x17d1868 != 2);
- *   B (default on since v7.35; U3MP_MENU_HUDLIST_MATCH=0 = ec[1] bit17 off): in a match while a loadout page is on the page stack
- *     (PAGE_MULTIPLAYER_LOADOUT_SELECT_IN_GAME, PAGE_LOADOUTS, PAGE_COMP_WEAPON(_MODS), PAGE_COOP_LOADOUT, PAGE_COOP_WEAPON(_MODS),
- *     PAGE_BOOSTERS). The in-match HUD shares the list (w002 / w007 HUD icons), so B is limited to those pages.
- * v7.36: B is decided at bind time by the builder's gate stub (x-stub 0x13580, called from the 0x12b00 bind stub) walking the
- * page stack without active_page()'s state 7/8 filter: the tick's bit15 came one tick late and was off during the page's
- * slide-in (menu state 7/8), so the first ~5 frames of Pause > Loadout drew the icons dark. The tick now only sets bit15 for A.
- * The plain in-match HUD never sees the gate (no loadout page on the stack).
- * pause-flash: while leaving (menu state 8, set by the back path of 0x651940) the outgoing page sits at stack[depth+1] and is still
- * drawn (0x653745, 0x654ba5), so both the stub and this tick look one slot further in state 8; state 0 = menu off counts as no page.
- * The tick adds a tail: bit15 stays on for H22_TAIL ticks after B ended, for HUD-list jobs (0xc1a8d0) queued before the state changed. */
+/* h022 (h016): the weapon, booster, kickback and mod pictures of the lobby's pages were too dark. They are drawn with the
+ * HUD's list, so w001 took them for HUD pictures and left the sRGB mark in. The HUD's list has no conversion at the end for
+ * menus, so there the mark must go. While the gate bit (ec[1] bit 15) is set, the builder's stub treats that list as a menu
+ * (counted in ea[241]):
+ *   A (U3MP_MENU_HUDLIST_RAW=0 = ec[1] bit 16 turns it off): multiplayer is on (0x17d5c61) and no match runs (0x17d1868 is not
+ *   2);
+ *   B (U3MP_MENU_HUDLIST_MATCH=0 = ec[1] bit 17 turns it off): in a match while a loadout page is open. The HUD of the match
+ *     uses the same list, so B is only for those pages.
+ * Since v7.36 the builder's stub (x-stub 0x13580) decides B itself at the moment of drawing: the tick came one frame late, and
+ * the icons were dark for the first frames of Pause > Loadout. The tick sets the bit only for A.
+ * While a page is leaving (menu state 8) it is still drawn but one place further up the stack, so both look there too; in
+ * state 0 there is no page. The bit stays H22_TAIL ticks longer after B, for draws that were queued before. */
 #define H22_TAIL 3
 static uint8_t h22_tail EXT_BSS;
 EXT static void h22_tick(uintptr_t base){
@@ -10720,24 +9488,16 @@ EXT static void h22_tick(uintptr_t base){
  }else h22_tail=0;
  if(on)X.ec[1]|=0x8000u;else X.ec[1]&=~0x8000u;}
 #pragma clang section text="" rodata=""
-/* ===== fixer L n022: Find Game -> Co-op Arena (and Co-op Adventure / Co-op Shade Survival) crashed at the matchmaking page =====
- * v6.44..v6.47 fault "read access to 0x58 at 0x74dca4": the matchmaking page handler 0x74dd90 op 0 (page open, 0x74de86) calls
- * 0x74dbb0, which looks up the picked playlist (profile object *(0x17dd610) +0x774) with PS4's 0x73f7d0 (= PS3 1.19 f_304080 plus
- * an unlock test) and reads entry +0x58 without a NULL test (PS4 0x74dca4; PS3 behaves the same). 0x73f7d0 / f_304080 filter by
- * the co-op word (entry +0x28, PS3 +36) == co-op byte 0x17d6065 (PS3 net +0x3fd) only while the LAN byte 0x17d5c60 (PS3 net +4)
- * is set. PS3 has Find Game only online (LAN byte 0), so the lookup is unfiltered there. Offline mode (b044, onb_mode 2) runs the
- * online lobby on the LAN backend with the LAN byte SET and the co-op byte 0 (onb_play_online), so the three co-op playlists
- * (net.bin playlists 7 survival = Co-op Arena, 9 coop = Co-op Adventure, 10 shade-survival; co-op word 1) were never found and
- * the page open read NULL+0x58. TDM, the other competitive playlists and Co-op Hunter Arena (co-op word 0, h012) were found.
- * m004 / m005 / n003 already run their natives as online in offline mode (LAN byte cleared for the call); 0x73f7d0 has 36 call
- * sites (several without a NULL test: 0x64efca, 0x67b0d9, 0x67baea, 0x7636e1, 0x74d8ac, 0x74dc9f), so the builder patches the
- * filter test itself (0x73f813, x-stub 0x13a80): LAN byte set and ea[118] set -> PS3's online path (no co-op filter; the PS4
- * unlock test stays, pack 1 is marked installed by m004). ea[118] = offline mode and the switch on, mirrored here every frame.
- * Real LAN (onb_mode 0) and online (LAN byte 0) are unchanged. Key 0 (no playlist picked) still answers the first entry, TDM in
- * both cases (co-op word 0).
- * Switch: U3MP_MM_COOPLIST119=0 -> byte rw2+0x405e bit2 (eb[3] 0x40000): no stub, flag never set (v6.47 behaviour).
- * Diagnostics (peek `n22=20ebe28:0x10`): ea[118] flag, ea[119] lookups that took the online path (builder stub), ea[120] playlist
- * id at profile +0x774, ea[121] LAN byte | co-op byte << 8 | onb_mode << 16 | MP byte << 24. */
+/* ===== n022: Find Game crashed with the co-op playlists (read of 0x58 at 0x74dca4) =====
+ * The matchmaking page looks up the picked playlist with 0x73f7d0 and does not test whether it found one. While the LAN byte
+ * 0x17d5c60 is set, that lookup only finds playlists whose co-op word (+0x28) equals the co-op byte 0x17d6065. Offline mode
+ * runs with the LAN byte set and the co-op byte 0, so Co-op Arena, Adventure and Shade Survival (playlists 7, 9 and 10) were
+ * not found. 0x73f7d0 is used in 36 places, so the builder changes the test itself (0x73f813, x-stub 0x13a80): while ea[118]
+ * is set, the co-op word does not count, as online. n22_tick sets ea[118] every frame: offline mode and the switch on. LAN
+ * Party and online stay as they are.
+ * Switch: U3MP_MM_COOPLIST119=0 -> byte rw2+0x405e bit 2 (eb[3] 0x40000): no stub, flag never set.
+ * Diagnostics (0x20ebe28): ea[118] flag, ea[119] lookups that did not count the co-op word, ea[120] playlist (profile +0x774),
+ * ea[121] LAN byte | co-op byte << 8 | onb_mode << 16 | multiplayer byte << 24. */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 EXT static void n22_tick(uintptr_t base){
  X.ea[118]=(!(X.eb[3]&0x40000u)&&onb_mode==2)?1u:0u;
@@ -10816,8 +9576,8 @@ EXT static void x45_level_tick(uintptr_t base){
 /* x061: PS3 0x322408: an Elimination restart moves the net clock (0x17d5c58+0xc, read by the HUD 0xc3ac17) to the new round start (+0x66ec, stamped by 0x73b86c); PS4 dropped it. */
 EXT static void x61_round_clock(uintptr_t base){   /* v7.114 C++ */
  u3x_round_clock((const uint8_t*)(base+0x17cb060u),(void**(*)(uint32_t))(base+0x11f2bf0u),(uint32_t*)(base+0x17d5c58u+0xc));}
-/* x072: PS3 f_3080d8 (called from f_292b98): every pending weapon in mgr+0x74e0 (64 {handle,id}, filled by 0xd48d00/0xd49270 = f_30801c) gets
- * its skin applied by f_6e3638 = PS4 0xd4c510. PS4 kept the list and the apply function but dropped this loop, so no skin ever showed. */
+/* x072: gives the weapons their skins. PS4 still lists every weapon that waits for one (mgr+0x74e0, 64 {handle, id}, filled by
+ * 0xd48d00 and 0xd49270) and can apply it (0xd4c510), but nothing went through the list, so no skin ever showed. */
 static ProfileState *x72_s EXT_BSS;static uint32_t x72_done EXT_BSS;
 EXT static void x72_set(ProfileState *s){x72_s=s;}
 EXT static void x87_apply(uintptr_t base,uint8_t *o){u3x_skin_material_apply(base,o);}   /* x087; r2 S08 C++ */
@@ -10919,35 +9679,20 @@ EXT static void h24_tick(uintptr_t base){
  *(volatile uint32_t*)(tm+0x214)=fbits(ev);tm[0x218]=1;X.ea[183]=fbits(ev);X.ea[180]++;}
 #pragma clang section text="" rodata=""
 /* ===== end fixer H h024 ===== */
-/* ===== fixer L n032: Profile > Records rows and the player card's Competitive / Co-op tabs while the LAN byte is set =====
- * (1) Records. PS3 1.19 LIST_RECORDS f_34f074 (enum 0xcc) picks its rows by the LAN byte (1.19 [0x123ef88]+4 = PS4 0x17d5c60):
- *     set -> table 0xdb9bc4, 3 rows (Medals 0x44834c35, Tips 0x675b2d54, Legacy 0x2b9634d5); clear (online) -> table 0xdb9bf4,
- *     8 rows: Missions 0xcb925f92 (button 0xe4794ab9 -> PAGE_MISSIONS 0xdfdb36fa), Treasures 0x87007e8a (0xe9bce205 ->
- *     PAGE_NET_TREASURE_SETS), Medals, Trophies 0xf1b9728c (0x7a95893b), Tips (page 0x7fe5986f), Message of the Day 0xa6694384
- *     (page 0x2f2041a5), Tournament 0xc3d9ca3f (page 0xe34c6094), Legacy (0xa0bacf62). The user's PS3 shot is the online list.
- *     PS4 0x76e460 keeps the same choice (0x76e50f: LAN -> 0x13a65f0, 3 rows; else 0x13a6620, 5 rows = PS3's online table
- *     without Trophies / Message of the Day / Tournament: PS4 has no handler or page for them (no 0x7a95893b anywhere, pages
- *     0x2f2041a5 / 0xe34c6094 are in neither the retail nor the installed menu.bin; Tournament is also a user "no").
- *     LAN Party and offline mode run with the LAN byte set, so the list had only Medals / Tips / Legacy. While n32_records
- *     holds, records_source answers the online 5 rows: Missions, Treasures, Medals, Tips, Legacy. Rows 2..4 are the LAN
- *     table's rows 0..2 (same entries), so the native answers them with the index moved by 2; rows 0 / 1 are answered here as
- *     the native answers its online rows (op 2 text, no op 4 icon: mask 0, op 21 text id, op 22 button 0x64ce90(menu, +8, 0)).
- *     op 6 = native + 2 (it already drops Legacy when the profile cannot legacy). The native's page/tab check
- *     (DC 0xf1514340, Records tab 0x5ed0426e) keeps reading the real LAN byte, so the tab state is untouched.
- *     The click targets are already ported: catch_all 0xe4794ab9 -> PAGE_MISSIONS (LIST_MISSIONS = missions_source),
- *     0xe9bce205 -> PAGE_NET_TREASURE_SETS (menu.bin button / catch_all); both pages have their LAN tab rows in the DC.
- * (2) Player card PAGE_PLAYER_PROFILE 0x83f24f04 (party row > Statistics; card build 0x61cc40 = PS3 1.19 f_20e450). Its tab
- *     bar (0xaec943f5, enum 0xc3 = 0x76bbf0, param 0x83f24f04: Competitive 0xc5a3c7e3 / Co-op 0x5ca3366e) and the card body
- *     (0xbe8cdd10, enum 0xde = 0x76fa00: page count = tab rows, op 5 = the selected tab) find their row in DC 0xf1514340 by
- *     {page, LAN byte}; net.bin has only the LAN-byte-0 entry for 0x83f24f04 (retail PS4 and the installed e8524231 alike),
- *     so with the byte set there were no tabs and the body never switched. Both widgets are retagged (0xcf / 0x4e4e32c3,
- *     0x4e4e32de) and run their natives with the LAN byte cleared for the call (n003 / m005 pattern). Both use the same
- *     DC entry, so the selected tab (entry +0x18) is shared as on PS3 online. 0x61cc40 reads the tab from the body control
- *     (vcalls 0 / 0x38 / 0x40): 0 = Competitive (Time Played rec+0x5b8 + 7 rows), 1 = Co-op (rec+0x5c0 + 5 rows) = f_20e450.
- * Switch word ExtState ea[122] (builder): bit0 U3MP_RECORDS119=0 (3 LAN rows), bit1 U3MP_CARD_TABS=0 (no retag, native),
- * bit2 U3MP_N032_OFFLINE_ONLY=1 (both parts only in offline mode; LAN Party then as PS3 1.19 LAN).
- * Diagnostics: ea[125] Records count answers (low 16) | rows 0/1 clicks << 16; ea[127] card tab / body calls run as online
- * (low 24) | retags << 24. Peek n32=20ebe38:0x18 (ea[122..127]; ea[123] / ea[124] are n024's). */
+/* ===== n032: Profile > Records and the tabs of the player card while the LAN byte is set =====
+ * (1) Records. With the LAN byte 0x17d5c60 set, PS4 shows 3 rows (Medals, Tips, Legacy), online 5: Missions, Treasures and
+ *     those three. LAN Party and offline mode run with the byte set; there records_source answers the 5 rows. Rows 0 and 1 are
+ *     answered here (text, no picture, the buttons 0xe4794ab9 -> PAGE_MISSIONS and 0xe9bce205 -> PAGE_NET_TREASURE_SETS), rows
+ *     2 to 4 are PS4's rows 0 to 2. PS3 also has rows for Trophies, Message of the Day and Tournament; PS4 has no page for
+ *     them.
+ * (2) Player card (PAGE_PLAYER_PROFILE 0x83f24f04, party row > Statistics). net.bin has its tabs (Competitive 0xc5a3c7e3,
+ *     Co-op 0x5ca3366e) only for a clear LAN byte, so there were no tabs and only one side of the card. The tab bar
+ *     (0xaec943f5) and the card (0xbe8cdd10) are retagged (0x4e4e32c3, 0x4e4e32de) and asked with the byte cleared for the
+ *     call.
+ * Switches in ea[122] (builder): bit 0 U3MP_RECORDS119=0 (3 rows), bit 1 U3MP_CARD_TABS=0 (no tabs), bit 2
+ * U3MP_N032_OFFLINE_ONLY=1 (both only in offline mode).
+ * Diagnostics: ea[125] count answers (low 16) | clicks on rows 0 and 1 << 16; ea[127] card calls made that way (low 24) |
+ * retags << 24. (0x20ebe38: ea[122..127]; ea[123] and ea[124] are n024's.) */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 #define N32_SW (X.ea[122])
 EXT static int n32_mode(uintptr_t base){
@@ -10960,57 +9705,37 @@ EXT static int n32_source(uintptr_t base,int32_t *event,ProfileState *s){
 /* ===== end fixer L n032 ===== */
 /* fixer L n033 / ring r01 (zone and co-op checkpoint ring colour): C++ since v7.218, u3x_fixes.cpp "ring tint" */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
-/* ===== agent 3 g003 (mp-visual-fixes issue 3): co-op grabbed player, the fist icon in the blue ring =====
- * PS3 1.19 element draw f_672404 (PS4 0xc2fd10): after the progress ring (0x673774..0x6737e0, b032's k32_ring) PS3 draws the
- * element's icon (0x6737e8..0x673f5c, by mode +80): mode 1 knocked-down (+3952) or triangle (+3940), mode 5 up-button (+4060)
- * or buddy-alert (+4048), mode 2 grapple (+3964), mode 6 stealth-drop (+4072), mode 3 marked-man-target (+3976), mode 4
- * marked-man-defend (+3988). PS4 compiled the ring call as 'cmp [r12+0x50],3; je; int 0x41' (0xc3106c) and the whole icon
- * block after it is gone (it never reads the module's knocked-down / grapple slots +0x10b0 / +0x10bc; only init 0xc2b065 /
- * 0xc2b116 writes them). The per-player update 0xc2c6ad (= PS3 0x6750e0) still finds the grabbed player in the
- * net-hud-set-grapple-indicator list (module +0x1044/+0x1048 = PS3 +3844/+3848) and gives its element mode 2 (0xc2d11f, blue
- * (0.125,0.502,0.941) at 0xc30e38), so PC drew the blue ring (b032) without the icon.
- * Module icon slots (PS3 init 0x6719e8..0x671cac stores each lookup after the next call's arguments; PS4 init 0xc2a870 stores
- * right after): PS3 3964 "general/net/coop-icons/grapple" (sid 0x76d3d726, class 1) = PS4 +0x10bc {sid | 1 << 32, index}.
- * Mode-2 icon, PS3 0x673b9c..0x673c70 1:1: h = elem+8 * 0.5 * 60 (f24, 0x6727a0: s * [-32668] 0.5 * [-32444] 60), quad
- * f_98e110 from (x-h, y-h) to (x+h, y+h), uv (0,0)..(1,1), both colours (1,1,1,a), a = elem+60 * screen alpha (0x673808..
- * 0x673860: [0x11d6670 + 4 * screen] = PS4 0x16eafe0 indexed by hud(0x1806480)+0x1d0, as 0xc2fdeb), depth elem+16 at
- * vertex +0xc0 (PS4 +0x100), drawn by f_98e090 with the slot = 0xe42310(ctx 0, {0x11b89b0(slot qword, index)}, verts) as
- * k24_ring / t9_ring do. PS4 element: +8 scale, +0x10 depth, +0x3c alpha, position [rbp-0x160] / [rbp-0x15c] (b032).
- * Only mode 2 is ported (issue 3); modes 1 / 5 need PS3 player bytes (+288 -> +2796 / +2798) not mapped here.
- * Name colour (TEAM LIVES row, PS3 f_665adc = PS4 inline 0xc3488f..0xc34bc2): blue 0xff0000f0 + grapple icon when the
- * tracker's player has the grappled bit (PS3 f_368da8: +664 bit 5; PS4 player +0x39c bit 2), set only by the DC native
- * set-focusable-grappled (PS3 0x8120c, PS4 0xc71650, both intact). g3_d[5..14] record each tracker's player flag byte while
- * a mode-2 ring is up, so a peek shows whether that bit is ever set on PC.
- * g3_d: [0] mode-2 icon calls, [1] icons drawn, [2] refused (index -1 / no material / bad pointer), [3] last index,
- * [4] last slot sid, [5..14] tracker i: 0x100 | player+0x39c byte (0 = empty slot / no live player), [15] frames with a
- * grappled (bit 2) player while a mode-2 ring was drawn. */
+/* ===== g003: a grabbed player in co-op: the fist in the blue ring =====
+ * PS4 finds the grabbed player and gives his mark mode 2 with a blue ring (b032), but it does not draw the icons inside the
+ * rings any more. This draws the one for mode 2: "general/net/coop-icons/grapple" (0x76d3d726, slot at +0x10bc of the HUD
+ * module), a square around the mark's place ([rbp-0x160] / [rbp-0x15c]) with half its side = scale (+8) * 0.5 * 60, white,
+ * alpha = the mark's (+0x3c) times the screen's (table 0x16eafe0, picked by 0x1806480+0x1d0), depth +0x10, through 0xe42310 as
+ * k24_ring does. The other modes (1 and 3 to 6) have no icon. The player's name in the TEAM LIVES row turns blue (0xff0000f0)
+ * when bit 2 of his +0x39c is set; only the script's set-focusable-grappled (0xc71650) sets it. g3_d[5..14] note that byte for
+ * each player, to see whether it ever happens.
+ * g3_d: [0] calls for mode 2, [1] icons drawn, [2] refused (no icon number, material or pointer), [3] last icon number, [4]
+ * last icon id, [5..14] player i: 0x100 | +0x39c (0 = none), [15] frames with a grabbed player (bit 2) while a ring was drawn. */
 static volatile uint32_t g3_d[16] __attribute__((section(".bss.u3ext.g03"),aligned(16),used));
 EXT static void g6_icon(uintptr_t b,const uint8_t *slot,uint32_t idx,uint64_t mat);   /* grab g006, defined below */
 EXT static void g6_drawn(uintptr_t b,uint32_t h,uint32_t a);   /* own section after .bss.u3ext (as w09 / x33): no existing EXT_BSS symbol moves */
 EXT static void g3_icon(uintptr_t b,const uint8_t *el,const uint8_t *mod,uint32_t x,uint32_t y){u3x_grapple_icon(b,el,mod,x,y,(uint32_t*)g3_d,g6_icon,g6_drawn);}   /* r2 G47 */
 /* ===== end agent 3 g003 ===== */
-/* ===== coop-visual-v7106 grab g006: grabbed player, fist icon and blue HUD name, boot.log lines =====
- * Script (PS3 1.19 DC = recipe overlay-r3 dc1/ps4/ss-multiplayer/ss-npc-grapple.bin, same on both): state "grappling",
- * entry track 3: animate(player, 0xa5a9314a, ap-ref), wait-animate(self = the grabber, 0xbcf6378a, get-grapple-ap-ref),
- * THEN set-focusable-grappled(player, #t) (the only writer of player +0x39c bit 2 = PS3 +664 bit 5, PS4 0xc71702, PS3
- * 0x812c0; not carried by the net player update on either: PS3 0x2d5d68 / PS4 0x718953 copy bits 0, 1, 3 only) and
- * set-boolean 0xff6b803a; the update track calls net-hud-set-grapple-indicator(net-id, t) every frame (-> HUD element
- * mode 2, blue ring + PS3's fist, PS4 0xc2c6ad / 0xc2d11f) independently of that wait. The TEAM LIVES name turns blue
- * (0xff0000f0, grapple icon) only from bit 2 (PS4 0xc3488f, PS3 f_665adc): so the ring can be up while the name stays
- * green when the script never gets past the wait-animate on that machine, or sets the bit on another object.
- * Lines (all "U3MP grab:", at most 80 in all, frame = 0x17b4a90+0x214):
- *   wrappers N/4               natives_link re-pointed N of the 4 records (4 = all logging in place)
- *   indicator net-id I trk T   net-hud-set-grapple-indicator ran (start of a grab on this machine), T = tracker or -1
- *   ap-ref ret R trk T         get-grapple-ap-ref(grabber, player) answered R (0 = no ap: the anims have no anchor)
- *   wait-animate ret R         the grabber's wait-animate 0xbcf6378a was called (again = still waiting, if it polls)
- *   set-focusable-grappled .. the native ran: obj, value (1 on / 0 off), tracker of that obj (-1 = not a HUD tracker
- *                              player: the name cannot turn blue), the player's +0x39c byte after it (bit 0x04 = blue)
- *   ring up: slot sid S idx I  first mode-2 icon call of a grab: S should be 0x76d3d726 (coop-icons/grapple); I = -1
- *                              means the init cached no index (the v7.101 refusal case, now looked up by sid)
- *   material M                 0 = the grapple texture is not in the class-1 dictionary (net.pak not loaded / missing)
- *   icon drawn h H a A         first fist drawn in that grab, half size and alpha as float bits (a 0 = invisible)
- *   tracker T flags F          a tracker player's +0x39c byte changed while a mode-2 ring is up (0x04 set = blue name)
- *   ring gone after N calls, D drawn   printed at the next grab's start for the previous one */
+/* ===== g006: the fist and the blue name of a grabbed player, lines in boot.log =====
+ * The script of a grab shows the ring every frame (net-hud-set-grapple-indicator), but it sets the bit for the blue name
+ * (set-focusable-grappled) only after the grabber's animation has come far enough. So the ring can be up while the name stays
+ * green, when the script waits for that animation on this computer or sets the bit on another object. That bit is not sent to
+ * other players. Lines (all "U3MP grab:", at most 80, frame = 0x17b4a90+0x214):
+ *   wrappers N/4               natives_link took over N of the 4 script functions (4 = every line can appear)
+ *   indicator net-id I trk T   a grab began on this computer; T = the player's place in the HUD or -1
+ *   ap-ref ret R trk T         the place for the animations was asked; R = 0: there is none
+ *   wait-animate ret R         the script asked for the grabber's animation 0xbcf6378a (again = it still waits)
+ *   set-focusable-grappled ..  the bit was set: object, value (1 on, 0 off), its place in the HUD (-1 = no player shown there:
+ *                              the name cannot turn blue), the player's +0x39c after it (0x04 = blue)
+ *   ring up: slot sid S idx I  first icon of a grab; S should be 0x76d3d726; I = -1: no number was kept, it is now looked up
+ *   material M                 0 = the icon's texture is not loaded (net.pak missing or not loaded)
+ *   icon drawn h H a A         first fist drawn in that grab: half its side and alpha as float bits (0 = invisible)
+ *   tracker T flags F          a player's +0x39c changed while a ring is up (0x04 set = blue name)
+ *   ring gone after N calls, D drawn   the grab before, written when the next one begins */
 #pragma clang section text=".text.ext" rodata=".rodata.ext"
 static uint32_t g6_s[32] __attribute__((section(".bss.u3ext.g06"),aligned(16),used));
 /* g6_s: [0] lines, [1] frame of the last icon call, [2] grab seen, [3] material logged, [4] drawn logged, [5..14] tracker
@@ -11263,7 +9988,7 @@ U3H int u3h_j11_rowimg(int32_t *ev,uint32_t weapon){return j11_rowimg(ev,weapon)
 _Static_assert(offsetof(ProfileState,lookup)==656&&offsetof(ProfileState,profile_base)==760&&offsetof(ProfileState,show_page)==648&&NATIVE_LOOKUP_SYMBOL==13&&NATIVE_UNLOCK_FIND==24&&NATIVE_UNLOCK_STATUS==35&&NATIVE_UNLOCK_NEW==37&&offsetof(ExtState,ea)==0x3c50,"co-op weapon state as u3x_fixes.cpp uses it");
 U3H int u3h_register_lobby_click(uintptr_t base){return register_lobby_click(base);}
 U3H int u3h_onb_signin_wait(uintptr_t base,void *s){return onb_signin_wait(base,(ProfileState*)s);}
-U3H void u3h_ngm_init(uintptr_t base){ngm_init_305d2c(base);}
+U3H void u3h_ngm_init(uintptr_t base){match_defaults_init(base);}
 U3H void u3h_netinit_services(uintptr_t base,void *s){u3x_netinit_services(base,s);}   /* v7.213 C++ (G39) */
 U3H void u3h_lnb_netinit(uintptr_t base,void *s){lnb_netinit(base,(ProfileState*)s);}
 U3H int u3h_onb_netinit(uintptr_t base,void *s){return onb_netinit(base,(ProfileState*)s);}
@@ -11447,9 +10172,6 @@ U3H char *u3h_fr_buffer(void){return fr_buf[fr_bufi++&3];}
 U3H uint64_t u3h_fi_time(int32_t i){return fi_time[i];}
 U3H int32_t *u3h_fi_list_selection(void){return &fi_lsel;}
 U3H const char *u3h_fi_ago(uintptr_t base,void *s,uint32_t sec){return fi_ago(base,(ProfileState*)s,sec);}
-U3H uint8_t *u3h_f4_state(void){return (uint8_t*)&f4_d;}
-U3H uint32_t *u3h_f4_current(void){return &f4_cur[0][0];}
-U3H volatile uint8_t *u3h_f4_entry(uint8_t *in){return f4_ent(in);}
 U3H uint8_t *u3h_spot_flags(void){return spot1_119;}
 U3H uint8_t *u3h_netgame(uintptr_t base,void *s){return netgame_cur(base,(ProfileState*)s);}
 U3H int64_t u3h_lnb_call(void *o,int slot){return lnb_call(o,slot);}

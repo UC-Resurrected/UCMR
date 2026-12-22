@@ -364,19 +364,7 @@ After a kick the caller's loop goes on with whatever is still in the buffer.
 
 ### 4.4 `u3x_lan_netinit(base, s)`
 
-1. Backend setup (4.5) gives the backend object.
-2. Call the backend's Init (entry 0). Store the low 32 bits of the result in eb[66]. If the result is not 0 and
-   U3MP_LAN_SOLO is off (eb[0] bit 1 set): stop here.
-3. Call the game's session initialisation (image offset 0x7a2360) with the party session. Then zero the seven party
-   state fields of 3.2 (each with its own width).
-4. Call the backend's AttachSession (entry 3) with the match session, then with the party session.
-5. If the LAN flag (u8 at image offset 0x17d5c60) is non-zero: if the party's u32 at 0x1338 is 0, set it to 1; set
-   the party's u8 at 0x1374 to 0.
-6. Call the backend's entry 8 with the party session and the s32 value 1.
-7. `u3h_gt_open(base)`. If its result is not 0 and U3MP_LAN_SOLO is off: stop here.
-8. `u3h_cm_init_lan(base)`.
-
-The result of the calls in steps 4 and 6 is ignored.
+Described in `S18_small_rest.md`, 1 (written again in December 2026).
 
 ### 4.5 Backend setup: `u3x_lan_setup(base, s, vtable, storage, slot0)` (old `u3h_lnb_setup(base, s)`)
 

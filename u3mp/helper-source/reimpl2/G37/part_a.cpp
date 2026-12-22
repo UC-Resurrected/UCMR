@@ -33,7 +33,7 @@ constexpr uintptr_t IMG_COOP_BYTE = 0x17d6065;           // u8
 constexpr uintptr_t IMG_SELECT_BY_KEY = 0x7511f0;        // game function: select net game by type, map and name
 
 // diagnostic words
-constexpr int M_BUILDS = 0, M_TYPES = 1, M_MAPS = 2, M_BIG_RECORDS = 5, M_VARIATIONS = 6;
+constexpr int M_BUILDS = 0, M_TYPES = 1, M_BIG_RECORDS = 5, M_VARIATIONS = 6;
 
 template <typename T> [[gnu::always_inline]] inline void wr(uint8_t *p, uintptr_t off, T v) {
     *reinterpret_cast<T *>(p + off) = v;
@@ -97,51 +97,6 @@ extern "C" U3X_FN uint8_t *u3x_m04_map(void *s, uint32_t id) {
     return nullptr;
 }
 
-// 4.2: one game type slot: its maps, and for each map its records (variations)
-extern "C" U3X_FN void u3x_m04_info(void *s, uint8_t *info, uint32_t type, const uint8_t *rec, int32_t n, uint8_t *hi) {
-    using namespace g37a;
-    uint32_t maps = 0;
-    wr<uint32_t>(info, 0, type);
-    wr<uint8_t>(info, 4, 0);
-
-    for (int32_t i = 0; i < n; i++) {
-        const uint8_t *r = record(rec, i);
-        if (rec_type(r) != type) continue;
-        const uint32_t map_id = rec_map(r);
-
-        // each map is listed once
-        bool listed = false;
-        for (uint32_t j = 0; j < maps && !listed; j++)
-            listed = rd<uint32_t>(rd<const uint8_t *>(info, 8 + MAP_SLOT_SIZE * j), 0) == map_id;
-        if (listed) continue;
-
-        uint8_t *entry = u3x_m04_map(s, map_id);
-        if (entry && rd<uint32_t>(entry, 0x94) != 0) continue;   // a hidden map (tested before the "full" test)
-        if (maps == MAX_MAPS) break;
-
-        // the slot is written even for an unknown map; it is counted only for a known one
-        uint8_t *slot = info + 8 + MAP_SLOT_SIZE * maps;
-        wr<uint8_t *>(slot, 0, entry);
-        wr<uint8_t>(slot, 8, 0);
-        if (!entry) continue;
-
-        // collect the records of this type and map over the whole table (16-bit record numbers, at most 8)
-        uint32_t held = 0;
-        for (int32_t x = 0; x < n && x <= 0xffff && held < MAX_RECORDS; x++) {
-            const uint8_t *o = record(rec, x);
-            if (rec_type(o) != type || rec_map(o) != map_id) continue;
-            wr<uint8_t>(slot, 9 + held, static_cast<uint8_t>(x));
-            hi[8 * maps + held] = static_cast<uint8_t>(x >> 8);
-            held++;
-            wr<uint8_t>(slot, 8, static_cast<uint8_t>(held));
-            if (x >= 256) count_up(M_BIG_RECORDS);
-        }
-
-        maps++;
-        wr<uint8_t>(info, 4, static_cast<uint8_t>(maps));
-        count_up(M_MAPS);
-    }
-}
 
 // 4.3: build the helper's table (whatever the switch says)
 extern "C" U3X_FN void u3x_m04_refresh(uintptr_t base, void *s) {

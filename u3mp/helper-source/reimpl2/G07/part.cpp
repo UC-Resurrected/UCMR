@@ -1,4 +1,4 @@
-// G07. LAN backend: socket class, byte stream, connection table, session member slots, join message, backend slot 0.
+// G07. LAN backend: socket class, byte stream, connection table, join message, backend slot 0.
 // Written from spec/G07_lan_sockets.md (section numbers in the comments are that document's).
 
 // ---- neighbours (spec 2.3): the C part and other groups
@@ -12,7 +12,6 @@ int32_t u3x_sock_bind(int fd, uint32_t port);
 uint32_t u3x_sock_local_ip(void);
 void u3x_sock_local(void *s, uint32_t port);
 int32_t u3x_sock_send(const void *s, const void *b, uint32_t n, int block);
-int u3x_party_players(const uint8_t *session);
 uint8_t u3x_member_status(int custom_game, int guest_waiting, int host_playing);
 uint8_t u3x_member_start(int at_start, uint64_t followed, uint64_t room);
 uint8_t *u3h_player_profile(uintptr_t base);
@@ -20,8 +19,6 @@ uint64_t *u3h_lnb_match_room(void);
 void u3h_lnb_marks(uint8_t *guest_wait, uint8_t *host_playing, uint8_t *at_start, uint64_t *followed);
 void u3h_ng_stamp(uintptr_t base, void *s, uint8_t *md);
 void u3h_gt_entry_reset(uint8_t *entry);
-void u3h_onb_cm_np(uintptr_t base, uint8_t *entry, const char *name);
-void u3h_pl_drop(const char *name);
 
 // ---- this group (spec 2.1, 2.2)
 int32_t u3x_sock_udp(void *s, uint32_t port, int broadcast, int32_t receive_buffer);
@@ -34,14 +31,13 @@ void u3x_stream_put(void *w, uint64_t v, int bytes);
 uint64_t u3x_stream_get(void *r, int bytes);
 void u3x_cm_reset_entry(uint8_t *entry);
 void u3x_cm_init_lan(uintptr_t base);
-int32_t u3x_cm_get(uintptr_t base, const char *name);
 int32_t u3x_cm_release(uintptr_t base, int32_t id);
 void u3x_cm_shutdown(uintptr_t base);
 void u3x_lnb_rank_stamp(void *be, uint8_t *md, uint32_t len);
 void u3x_lnb_send_join(void *be, void *bind, uint8_t *ss, int host, int32_t *res);
 int64_t u3x_lnb_s0(void *be);
-int32_t u3x_add_member(uintptr_t base, uint8_t *session, const void *info, int you, int host);
 int32_t u3x_remove_member(uintptr_t base, uint8_t *session, const char *name);
+void u3x_v52_member_left(uintptr_t base, uint8_t *session, const uint8_t *member);   // v7.252 block
 }
 
 namespace g07 {
@@ -125,11 +121,10 @@ struct Stream { uint8_t *buffer; uint32_t position; uint32_t limit; };
 
 // ---- the connection table (3.5)
 constexpr uintptr_t CM_TABLE = 0x17f31b0, OWN_NAME = 0x17d6010, PACKET_RESET = 0x6aa150;
-constexpr uintptr_t CM_NEXT_ID = 0, CM_ENTRIES = 8, CM_ENTRY_SIZE = 0x220, CM_BLOCKED_COUNT = 0x4408, CM_BLOCKED = 0x440c,
-                    CM_LAN_RECORDS = 0x4890, CM_LAN_RECORD_SIZE = 0x28, CM_OWN_NAME = 0x4d90, CM_LAN_MODE = 0x4db4;
+constexpr uintptr_t CM_NEXT_ID = 0, CM_ENTRIES = 8, CM_ENTRY_SIZE = 0x220, CM_BLOCKED_COUNT = 0x4408, 
+                    CM_OWN_NAME = 0x4d90, CM_LAN_MODE = 0x4db4;
 constexpr uint32_t CM_COUNT = 32;
-constexpr uintptr_t CE_ID = 0, CE_USED = 4, CE_NAME = 7, CE_IP = 0x2c, CE_PORT = 0x30, CE_HANDLE = 0x34, CE_REFS = 0x38, CE_PACKET = 0x40;
-constexpr uint16_t GAME_PORT = 3233;
+constexpr uintptr_t CE_NAME = 7, CE_PORT = 0x30, CE_HANDLE = 0x34, CE_REFS = 0x38, CE_PACKET = 0x40;
 
 [[gnu::always_inline]] inline uint8_t *cm_table(uintptr_t base) { return reinterpret_cast<uint8_t *>(base + CM_TABLE); }
 [[gnu::always_inline]] inline uint8_t *cm_entry(uint8_t *table, uint32_t i) { return table + CM_ENTRIES + i * CM_ENTRY_SIZE; }
@@ -137,22 +132,11 @@ constexpr uint16_t GAME_PORT = 3233;
 
 U3X_FN void packet_reset(uintptr_t base, uint8_t *entry) { game_call<void, uint8_t *>(base + PACKET_RESET, entry + CE_PACKET); }
 
-// address of a LAN peer from the address records, 0 when there is none
-U3X_FN bool lan_address(const uint8_t *table, const char *name, uint32_t *ip) {
-    for (uint32_t k = 0; k < CM_COUNT; k++) {
-        const uint8_t *record = table + CM_LAN_RECORDS + k * CM_LAN_RECORD_SIZE;
-        if (same_name(name, text(record))) { *ip = get<uint32_t>(record, NAME); return true; }
-    }
-    *ip = 0;
-    return false;
-}
-
 // ---- the session object (3.6), the member description (3.7)
-constexpr uintptr_t S_BACKEND = 8, S_ROOM = 0x18, S_CAPACITY = 0x20c, S_SLOTS = 0x680, S_SLOT_SIZE = 0x120, S_NEXT_INDEX = 0x12e0,
-                    S_OWN_ID = 0x12e4, S_HOST_ID = 0x12e8, S_DATA_LENGTH = 0x12f0, S_DATA = 0x12f4;
+constexpr uintptr_t S_SLOTS = 0x680, S_SLOT_SIZE = 0x120, 
+                    S_DATA_LENGTH = 0x12f0, S_DATA = 0x12f4;
 constexpr uint32_t S_SLOT_COUNT = 10, DATA_MAX = 0x40;
-constexpr uintptr_t M_USED = 0x25, M_INDEX = 0x28, M_ID = 0x2c, M_NAT = 0x30, M_CONNECTION = 0x34, M_DATA_LENGTH = 0x3c, M_DATA = 0x40;
-constexpr uintptr_t SECOND_PLAYER_FLAG = 0x17d7b06, SECOND_PLAYER_MODE = 0x17f2fc0;
+constexpr uintptr_t M_USED = 0x25, M_CONNECTION = 0x34;
 enum : int { SESSION_JOINED = 3, SESSION_LEFT = 4, BACKEND_KICK = 9 };
 
 [[gnu::always_inline]] inline uint8_t *slot_at(uint8_t *session, uint32_t i) { return session + S_SLOTS + i * S_SLOT_SIZE; }
@@ -167,13 +151,6 @@ U3X_FN uint8_t *member_named(uint8_t *session, const char *name) {
         if (slot[M_USED] && same_name(name, text(slot))) return slot;
     }
     return nullptr;
-}
-
-// players the session holds now (4.17)
-U3X_FN uint32_t player_count(uintptr_t base, const uint8_t *session) {
-    if (get<uint64_t>(session, S_ROOM)) return static_cast<uint32_t>(u3x_party_players(session));
-    const bool second = at<uint8_t>(base + SECOND_PLAYER_FLAG) || at<int32_t>(base + SECOND_PLAYER_MODE) == 3;
-    return second ? 2 : 1;
 }
 
 // ---- the backend object, the binding, the state object, the join message (3.8, 3.9)
@@ -359,76 +336,6 @@ U3X_FN void u3x_cm_init_lan(uintptr_t base) {
     put<int32_t>(table, CM_NEXT_ID, 0x1234);
 }
 
-// 4.11: the connection id for a name (one more reference, or a new entry), -1 = blocked or table full
-U3X_FN int32_t u3x_cm_get(uintptr_t base, const char *name) {
-    using namespace g07;
-    uint8_t *table = cm_table(base);
-
-    uint32_t blocked = get<uint32_t>(table, CM_BLOCKED_COUNT);
-    if (blocked > CM_COUNT) blocked = CM_COUNT;
-    for (uint32_t i = 0; i < blocked; i++)
-        if (same_name(name, text(table + CM_BLOCKED + i * NAME))) return -1;
-
-    uint8_t *unused = nullptr;
-    for (uint32_t i = 0; i < CM_COUNT; i++) {
-        uint8_t *entry = cm_entry(table, i);
-        if (!entry[CE_USED]) {
-            if (!unused) unused = entry;
-        } else if (same_name(name, text(entry + CE_NAME))) {
-            put<int32_t>(entry, CE_REFS, get<int32_t>(entry, CE_REFS) + 1);
-            return get<int32_t>(entry, CE_ID);
-        }
-    }
-    if (!unused) return -1;
-
-    uint8_t *entry = unused;
-    u3x_cm_reset_entry(entry);
-    const int32_t id = get<int32_t>(table, CM_NEXT_ID);
-    put<int32_t>(entry, CE_ID, id);
-    put<int32_t>(table, CM_NEXT_ID, static_cast<int32_t>(static_cast<uint32_t>(id) + 1));
-    entry[CE_USED] = 1;
-    put<int32_t>(entry, CE_REFS, 1);
-    copy_bytes(entry + CE_NAME, reinterpret_cast<const uint8_t *>(name), NAME);
-    put<uint32_t>(entry, CE_HANDLE, 0);
-    put<uint16_t>(entry, CE_PORT, 0);
-    packet_reset(base, entry);
-    ext_eb()[EB_CONNECTIONS]++;
-
-    // the peer's address; this machine's own entry gets none
-    if (same_name(name, text(table + CM_OWN_NAME))) return id;
-    if (!table[CM_LAN_MODE]) {
-        u3h_onb_cm_np(base, entry, name);
-        return id;
-    }
-    uint32_t ip;
-    const bool known = lan_address(table, name, &ip);
-    put<uint32_t>(entry, CE_IP, ip);
-    put<uint16_t>(entry, CE_PORT, known ? GAME_PORT : 0);
-    put<uint32_t>(entry, CE_HANDLE, 1);
-    return id;
-}
-
-// 4.12: one reference less; the last one frees the entry (id, name, address and port stay in it)
-U3X_FN int32_t u3x_cm_release(uintptr_t base, int32_t id) {
-    using namespace g07;
-    uint8_t *table = cm_table(base);
-    for (uint32_t i = 0; i < CM_COUNT; i++) {
-        uint8_t *entry = cm_entry(table, i);
-        if (get<int32_t>(entry, CE_ID) != id) continue;
-        if (!entry[CE_USED]) return -1;   // the search ends at the first entry with this id
-        const int32_t before = get<int32_t>(entry, CE_REFS);
-        put<int32_t>(entry, CE_REFS, static_cast<int32_t>(static_cast<uint32_t>(before) - 1));
-        if (before < 2) {
-            packet_reset(base, entry);
-            entry[CE_USED] = 0;
-            if (table[CM_LAN_MODE]) put<uint32_t>(entry, CE_HANDLE, 0);
-            else u3h_pl_drop(text(entry + CE_NAME));
-        }
-        return 0;
-    }
-    return -1;
-}
-
 // 4.13
 U3X_FN void u3x_cm_shutdown(uintptr_t base) {
     uint8_t *table = g07::cm_table(base);
@@ -491,52 +398,6 @@ U3X_FN int64_t u3x_lnb_s0(void *be) {
 
 // ================================================================ D. session member slots
 
-// 4.17: the member's index (the one it already has, or a new slot), -1 = no slot free
-U3X_FN int32_t u3x_add_member(uintptr_t base, uint8_t *session, const void *info, int you, int host) {
-    using namespace g07;
-    const char *name = get<const char *>(info, 0);
-    if (const uint8_t *member = member_named(session, name)) return get<int32_t>(member, M_INDEX);
-
-    uint8_t *slot = nullptr;
-    for (uint32_t i = 0; i < S_SLOT_COUNT && !slot; i++)
-        if (!slot_at(session, i)[M_USED]) slot = slot_at(session, i);
-    if (!slot) return -1;
-
-    ext_eb()[EB_ADDED]++;
-    const int32_t connection = u3x_cm_get(base, name);   // before anything is written to the slot
-
-    const uint32_t id = get<uint32_t>(info, 8) & 0xffff;
-    const int32_t index = get<int32_t>(session, S_NEXT_INDEX);
-    put<int32_t>(session, S_NEXT_INDEX, static_cast<int32_t>(static_cast<uint32_t>(index) + 1));
-    put<int32_t>(slot, M_CONNECTION, connection);
-    put<uint32_t>(slot, M_ID, id);
-    put<uint32_t>(slot, M_NAT, get<uint32_t>(info, 0xc) & 0xff);
-    copy_bytes(slot, reinterpret_cast<const uint8_t *>(name), NAME);
-    put<int32_t>(slot, M_INDEX, index);
-    slot[M_USED] = 1;
-    uint32_t data_length = 0;
-    if (get<uint32_t>(info, 0x20) == 1) {
-        data_length = get<uint32_t>(info, 0x10);
-        if (data_length > DATA_MAX) data_length = DATA_MAX;
-        copy_bytes(slot + M_DATA, get<const uint8_t *>(info, 0x18), data_length);
-    }
-    put<uint32_t>(slot, M_DATA_LENGTH, data_length);
-
-    if (you) put<uint32_t>(session, S_OWN_ID, id);
-    if (host) put<uint32_t>(session, S_HOST_ID, id);
-
-    const uint32_t players = player_count(base, session);
-    const uint32_t capacity = get<uint32_t>(session, S_CAPACITY);
-    if (capacity && capacity < players) {
-        // over capacity: the member stays, the backend is asked to kick it
-        void *backend = get<void *>(session, S_BACKEND);
-        if (backend) game_call<void, void *, uint8_t *, uint32_t, uint32_t>(method(backend, BACKEND_KICK), backend, session, id, 0u);
-    } else if (capacity) {
-        game_call<void, uint8_t *, uint8_t *>(method(session, SESSION_JOINED), session, slot);
-    }
-    return get<int32_t>(slot, M_INDEX);   // as it stands now: the call above may have changed it
-}
-
 // 4.18
 U3X_FN int32_t u3x_remove_member(uintptr_t base, uint8_t *session, const char *name) {
     using namespace g07;
@@ -544,6 +405,7 @@ U3X_FN int32_t u3x_remove_member(uintptr_t base, uint8_t *session, const char *n
     if (!slot) return -1;
     ext_eb()[EB_REMOVED]++;
     game_call<void, uint8_t *, uint8_t *>(method(session, SESSION_LEFT), session, slot);
+    u3x_v52_member_left(base, session, slot);   // v7.252 (SPEC-host-leaves C1): PS3's member-left of the match room
     u3x_cm_release(base, get<int32_t>(slot, M_CONNECTION));
     slot[M_USED] = 0;
     put<int32_t>(slot, M_CONNECTION, -1);

@@ -71,7 +71,7 @@ not the code that calls them. The helper supplies the callers.
 **Part 3.**
 
 - `u3x_s16_tick(base)`: once per frame. Called through the C wrapper `s16_tick(base)` by `u3_profile_event` for
-  hook kind 16, only when the image base is not null, after `m04_tick` and before `f4_tick`.
+  hook kind 16, only when the image base is not null, after `m04_tick`.
 - `u3x_s16_refresh(base, r)`: the hook at the entry of the game's own preview refresh (function at image offset
   0x995d50). Called through the C wrappers `s16_refresh` / `s_kind` by the dispatcher for hook kind 233, only when
   the register block `r` is not null. Result 1 = the helper handled the call (the game function is skipped),
@@ -459,23 +459,7 @@ edited look on the character itself.)
 
 #### 4.11 `u3x_h01_redress(base, cm)`
 
-1. u8 at `cm` + 0x104c = 0 (always, first).
-2. CH = `u3x_s16_char(base, cm)`. Null, or its type id (+0x30) is not `Player`: D[7] plus 1, return.
-3. SIDE = s32 at `cm` + 0. Not 0 or 1: return.
-4. Only when eb[2] bit 27 is set: I = game 0x995ec0(`cm`, menu user (3.4), SIDE); when I as unsigned is 64 or
-   more: return.
-5. Game 0x9964d0(`cm`).
-6. **Choose the eleven names**, k = 0 .. 10 in order. W = wanted part k of SIDE (3.5). When W is a usable name and
-   `u3x_h01_loaded(base, u3h_crc_sid(W))` is 1 the name is W; otherwise it is the game's empty string (image
-   offset 0x13ac250), and when W was a usable name bit k of a mask U is set. (`u3h_crc_sid` and the package lookup
-   happen only for usable names; all eleven lookups come before step 8.)
-7. D[5] = its low 16 bits kept, U in bits 16 and up.
-8. For k = 0 .. 9 in order: first, when the chosen name is not empty, the name id function is called once with
-   (0, chosen name, 1) and its result is ignored (see section 6, item 1); then game 0xbc8630(CH, chosen name, k).
-9. Game 0xbcb7c0(CH, chosen name of part 10, 10). D[3] plus 1.
-10. O = CH's method at table offset 0x1f8. When O is not null and is an aligned pointer: O's method at table
-    offset 0x38 with the argument 0x80e056d1.
-11. Game 0x9965e0(`cm`). D[14] bit 31 set (other bits kept).
+Described in `S16_emblem_look.md`, 7 (written again in December 2026).
 
 #### 4.12 `u3x_h01_tick(base, cm)`
 

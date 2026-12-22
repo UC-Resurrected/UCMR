@@ -1,4 +1,4 @@
-# G61. Territory re-make, item layout rewrite, slider track, submesh diagnostic, net anim groups
+# G61. Territory re-make, item layout rewrite, slider track, net anim groups
 
 Behaviour description for a reimplementation (reimpl2 pipeline, describer's document). It says what the functions
 do, not how the old ones were written. Offsets are hexadecimal when prefixed with 0x. "Image offset X" means the
@@ -17,13 +17,12 @@ instructions on the pattern: the two truncations of B.4.4 step 8 and the truncat
 B.4.3. They are `f_to_int` and `f_less` of CONVENTIONS.h, so every result must match the old code bit for bit. No
 float is passed or returned by value.
 
-The group is four unrelated pieces. They share no code and no state and are written by different implementers:
+The group is three unrelated pieces. They share no code and no state and are written by different implementers:
 
 | Part | Content | Old lines (about) | Float | Needs |
 |---|---|---|---|---|
 | A | Territory particle re-make (King of the Hill / Chain Reaction zones) | 105 | none | game function 0x7b2040 |
 | B | Menu item rewrite at the item layout, rank badge item, image item, tab icon item, slider track | 115 | `f_to_int`, `f_less` | game functions 0x63d6f0, 0x11b89b0, native 20 |
-| C | Submesh draw diagnostic | 86 | none | none (reads, counters, one optional write) |
 | D | Net anim groups: art group by name id / by name, the Player's eight groups | 45 | none | the game's name-id function |
 
 Part B may be given to two implementers: B1 = `u3x_item_layout`, `u3x_rank_item`, `u3x_image_item`,
@@ -453,132 +452,9 @@ old against new. The look itself (does the track show, is the badge right) needs
 
 ---
 
-# Part C. Submesh draw diagnostic
+# Part C
 
-## C.1 Purpose and callers
-
-A diagnostic for missing background geometry. The game draws a background instance submesh by submesh through its
-function at image 0xe99530, which silently skips a submesh for several reasons. `u3x_f4_submesh` repeats the
-function's decision without drawing, and counts, per reason, why submeshes are skipped. It changes nothing in the
-game, with one opt-in experiment (a submesh that has no shader for the chosen variant borrows another variant's).
-
-Caller (stays): C wrapper `f4_sub`, called by the dispatcher for stub kind 235 = a value stub at the entry of
-0xe99530, only with a non-null block. **It runs on the game's render threads, several at once**: every counter
-update marked "atomic" must be one atomic operation (relaxed ordering is enough). The result goes back to the
-stub: 0 = the game's function runs (always).
-
-## C.2 Interface
-
-`int u3x_f4_submesh(uintptr_t base, uint64_t *r)`: existing name, new body. The C wrapper passes `(base, r)`.
-
-| Name | Signature | Effect |
-|---|---|---|
-| `u3h_ext` | CONVENTIONS.h | `eb[3]` bit 4 = the shader borrow experiment |
-| `u3h_f4_state` | `uint8_t *u3h_f4_state(void)` | C part: the diagnostic record S. Used here: u32 array HDR at S + 0 (16 words), u32 array WHY at S + 0x280 (8 words), u32 array RING at S + 0x2c0 (32 words) |
-| `u3h_f4_current` | `uint32_t *u3h_f4_current(void)` | C part: the current frame's counters CUR, 16 rows of 8 u32 (row = pass index AND 15) |
-| `u3h_f4_entry` | `volatile uint8_t *u3h_f4_entry(uint8_t *instance)` | C part: the 8-byte record E of this instance in the diagnostic map (it reads the instance's id at +0xd4 and its owner record at +0x120, and may reset the record when the id now belongs to another owner). Called exactly once per accepted call, at the place C.4 says |
-
-## C.3 Game facts
-
-Stub block: `r[4]` (rdi) = the submesh; `r[6]` (edx, low 32 bits) = the pass index; `r[7]` (ecx, low 32 bits) = the
-draw type; `r[3]` (r8) = the instance + 0x170; `r[14]` (the 4th stack argument, low 32 bits, signed) = the variant
-selector.
-
-Instance: s32 at +0x164 = submesh count; pointer at +0x168 = submesh array (elements of 0x3a0 bytes); u32 at
-+0xd4 = id.
-
-Submesh:
-
-| Offset | Type | Meaning |
-|---|---|---|
-| +0x10, +0x18 | u64 each | vertex and index buffers (0 = none) |
-| +0x40 + 8 v | u64 | shader of variant v, v = 0 .. 0x1f (0 = none) |
-| +0x240 | bit array of u64 words | pass mask: bit number = pass index (word = pass / 64, bit = pass mod 64) |
-| +0x250 | s32 | a mode value |
-| +0x255 | u8 | "has override variant" flag |
-| +0x256 | u8 | visible flag |
-| +0x328 | s32 | LOD index (negative = none) |
-
-Game data: **the variant table at image 0x13a7bf0: 27 entries of 4 bytes (u32), index = draw type**; it is read
-from the running game, never copied. u8 at image 0x18c6994 = "no override" switch of the game. u8 at image
-0x17d5c61 and 0x17d5c60 = multiplayer active / LAN (either non-zero = multiplayer).
-
-The per-type rules of C.4 step 7 are facts of how 0xe99530 chooses a variant (which submesh fields it tests for
-which draw type); the diagnostic is only right when it tests the same fields.
-
-Reason bits: 1 = A no geometry, 2 = B pass not in the mask, 4 = C not visible, 8 = D no shader for the variant,
-0x10 = E draw type 0xe in mode 4, 0x20 = Z draw type 0x1a, 0x40 = variant out of range.
-
-## C.4 Behaviour
-
-pass = low 32 bits of `r[6]`; type = low 32 bits of `r[7]`; selector = `r[14]` as s32; P = pass AND 15.
-
-1. HDR[4] += 1 (atomic).
-2. sub = `r[4]`; inst = `r[3]` − 0x170. If either fails `ptr_ok`: HDR[5] += 1 (atomic), return 0.
-3. array = pointer at inst + 0x168; count = s32 at inst + 0x164. If array fails `ptr_ok`, or count ≤ 0, or
-   count > 4096, or sub lies before the array, at or after its end (array + count x 0x3a0), or not on an element
-   boundary: HDR[5] += 1 (atomic), return 0.
-4. K = the submesh's index in the array. bit = 1 << pass when pass < 7, else 0x80.
-5. E = `u3h_f4_entry(inst)`; E[2] |= bit (atomic); CUR[P][5] += 1 (atomic); when the LOD index is ≥ 0:
-   WHY[7] += 1 (atomic).
-6. Reason w, first rule that holds:
-   - either buffer is 0 → 1;
-   - type = 0x1a → 0x20;
-   - the pass's bit in the pass mask is clear → 2;
-   - the visible flag is 0 → 4;
-   - otherwise step 7.
-7. Variant: v = table[type] when type < 27, else 0. "sel" = selector equals 1. "ovr" = the submesh's override flag
-   is non-zero and the game's "no override" byte is 0. S(n) = the shader of variant n is non-zero.
-
-   | Draw type | Rule |
-   |---|---|
-   | 0 | sel and S(0x1b): v = 8 |
-   | 1 | sel and S(0x1b): v = 0x1b |
-   | 3 | ovr: v = 2, and with sel and S(3): v = 3. Not ovr: sel and S(1): v = 1. Then, if S(0x1f) and v ≠ 1: v = 0x1f. This type allows the borrow of variant 9 below |
-   | 4, 5 | sel and S(0x1c): v = 0x1c |
-   | 9 | v = 0x11; with sel and S(0x12): v = 0x12 |
-   | 0xe | when the mode value is 4: w = 0x10. v = 0xe |
-   | 0xf | ovr: v = 0x14 |
-   | any other | v stays |
-
-   Then, when w is still 0:
-   - v < 0x20 (v taken as a signed 32-bit number): if S(v) is 0, the type is 3 and S(9): v = 9. If S(v) is
-     (still) 0: w = 8; i = the old value of HDR[7], which is incremented atomically (fetch-and-add), AND 31;
-     RING[i] = (instance id AND 0x3ff) | (K AND 63) << 10 | P << 16 | (v AND 63) << 20 | (type AND 63) << 26;
-     CUR[P][7] += 1 (atomic); and, when multiplayer is active and bit 4 of `eb[3]` is set: the first of the
-     variants 0, 1, 2, 3, 9 (in this order; the helper's own choice for the experiment) with a non-zero shader
-     gives its shader value to variant v of the submesh (a u64 store into the game's submesh), and w becomes 0.
-   - v ≥ 0x20: w = 0x40.
-8. If w ≠ 0: E[4] |= w (atomic, 8-bit), and for each bit j = 0 .. 6 set in w: WHY[j] += 1 (atomic). If w = 0:
-   E[3] |= bit (atomic), CUR[P][6] += 1 (atomic).
-9. Return 0.
-
-## C.5 Test scenarios
-
-Pure memory work: a fake image (table at 0x13a7bf0 with test values, the three bytes), a fake instance with a
-submesh array, stand-ins for the three `u3h_f4_*` functions and X. Single-threaded old-against-new comparison of
-all counters, E and the submesh; plus one run with several threads calling the new function to check that no
-count is lost. No live game needed.
-
-1. Rejections: submesh / instance pointer bad; array bad; count 0, −1, 4097; submesh before the array, at its
-   end, off a boundary.
-2. Each reason alone: A (each buffer), Z, B (pass 0, 63, 64, 200), C; pass 6, 7, 15, 16 for the bit and row.
-3. Every draw type 0 to 27 and one above, with selector 0 / 1, the override flag and the "no override" byte in
-   all combinations, each tested shader present / absent; type 3 with variant 0x1f present; type 3 borrowing
-   variant 9; type 0xe with mode 4 and other modes; a table value ≥ 0x20 (reason 0x40) and a table value with bit
-   31 set.
-4. Reason D: ring record and wrap of the ring index after 32 records; experiment off; experiment on outside
-   multiplayer; on with each of the five candidates as the first present one; on with none present.
-5. LOD index −1, 0.
-
-## C.6 Behaviour to keep (looks odd, must stay)
-
-1. WHY[7] is not a reason: it counts submeshes with an LOD index.
-2. For draw type 0 the tested shader is variant 0x1b but the chosen variant is 8.
-3. A draw type of 27 or more uses variant 0 (the table is not read).
-4. The experiment writes into the game's submesh and then counts the submesh as drawn, but the ring record and
-   CUR[P][7] of the failed lookup stay.
-5. Reason E leaves v unused (no shader test).
+A diagnostic for missing background geometry; removed in December 2026, because no hook of the finished image asked for it.
 
 ---
 
@@ -708,7 +584,7 @@ fake Player and X. No live game needed for the comparison; that death animations
 
 **Not covered, for the final sweep** (hand-written C around this group, in no work group): `h08_tick`, `h10_root`,
 `h10_up` (the territory scan and its process tree walk, with a literal list of ten process bucket offsets),
-`f4_ent`, `f4_owner`, `f4_inst`, `f4_tick` (the diagnostic's own bookkeeping), `h13_mode`, `active_page`. One-liners
+`h13_mode`, `active_page`. One-liners
 that stay: `u3x_h08_on`, `u3x_w03_ok`.
 
 **Tables**
@@ -716,15 +592,12 @@ that stay: `u3x_h08_on`, `u3x_w03_ok`.
 | Table | Resolution |
 |---|---|
 | `player_net_anim_names` (C, 4 names in 8 slots) | removed: row 0 of G51 3.5, texts read from the PS4 image through `u3x_net_art_group` (D.3) |
-| variant table of the submesh draw (27 x u32) | already read from the running game at image 0x13a7bf0 (C.3); stays so |
 | prestige badge icon ids (3 x u32) | already read from the running game at image 0x13a6670 (B.3); stays so |
 | icon ids "new" / "check" (two literals in C) | PS3 values, not in the PS4 image: computed with `u3h_crc_sid` from their texture names (B.3) |
-| the five borrow variants 0, 1, 2, 3, 9 of the experiment | the helper's own choice, not a game table (C.4) |
 
 **Open questions**
 
-1. C.4 step 7 is written from the old diagnostic, which was itself written to mirror 0xe99530. Whether the game
-   function tests exactly these fields was not re-checked here; the new code must do what the old diagnostic did.
+1. (gone with part C)
 2. Part D changes the route (through `u3x_net_art_group`) to get rid of the name table. If G51's implementation
    of row 0 is not available when Part D is integrated, the four texts are still to be read from the image
    offsets of D.3 and passed to `u3x_art_group_name`; never held as literals.
@@ -735,7 +608,7 @@ that stay: `u3x_h08_on`, `u3x_w03_ok`.
 
 # Clarifications (tester, 2026-11-14)
 
-Facts settled by the differential test (reimpl2\G61\test_g61.cpp, old v7.212 against part_a..d.cpp).
+Facts settled by the differential test (reimpl2\G61\test_g61.cpp, old v7.212 against part_a, b and d).
 
 1. **B.4.2 read order of the Legacy switch.** The old `u3x_rank_item` reads bit 0 of `ea[1]` (prestige limit 4 or 6)
    twice: once for the level test of step 3, and again after `u3x_rank_back` has returned, for the limit passed to
@@ -750,10 +623,6 @@ Facts settled by the differential test (reimpl2\G61\test_g61.cpp, old v7.212 aga
    call; the new route (through `u3x_art_group_name`) calls the name-id function first. As the spec says this is not
    observable (the function only reads its text); with manager and slot array present the calls are identical in
    number, order and text, and every result and counter is equal.
-4. **C.4 step 7, table values with bit 31 set.** v is a signed index: for the values 0xfffffff8 .. 0xffffffff the
-   shader word is read (and, in the experiment, written) at submesh + 0x40 + 8 v, i.e. before the shader array;
-   old and new agree. Values far below that (around 0x80000000) give a wild address in both and were not run.
+4. (gone with part C)
 5. **Open question 2.** G51's `u3x_net_art_group` exists in reimpl2\G51\part.cpp, so the route of D.4.3 is
    available; the test used a stand-in that does what the old code did for row 0.
-6. **Open question 1** (does 0xe99530 test exactly these fields) cannot be settled off the game; the new code
-   does exactly what the old diagnostic did in every combination of C.5 scenario 3 and 40000 random cases.

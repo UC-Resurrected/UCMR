@@ -53,9 +53,9 @@ net update, also main thread).
 | LAN address book | `void u3x_lan_address(uint32_t *count, uint8_t *records, const char *name, uint32_t ip)` | C `lnb_cm_lanaddr` passes (CM + 0x488c, CM + 0x4890, name, ip), CM = image 0x17f31b0 |
 | net player id | `uint32_t u3x_net_player_id(const uint8_t *np)` | as G12 2.2 |
 | tracker id | `uint32_t u3x_rp_trk_id(const uint8_t *tr)` | same value as `u3x_net_player_id`; may simply call it |
-| tag test | `int u3x_has_tag(const uint8_t *bucket_head, const uint8_t *tags, uint32_t id)` | as G46 2.2 |
+| tag test | `int u3x_has_tag(const uint8_t *bucket_head, const uint8_t *tags, uint32_t id)` | as G46 3 |
 | score member | `int u3x_score_member(const uint8_t *S, uint32_t id)` | as G44 2.2 |
-| weapon → number | `uint32_t u3x_weapon_stat_number(const uint32_t *fixed, const uint32_t *extra, uint32_t weapon)` | as G46 2.2 |
+| weapon → number | `uint32_t u3x_weapon_stat_number(const uint32_t *fixed, const uint32_t *extra, uint32_t weapon)` | as G46 3 |
 | number → weapon | `uint32_t u3x_weapon_for_stat(const uint32_t *fixed, const uint32_t *extra, uint32_t number)` | as G45 section 3 |
 | entry by address | `uint8_t *u3x_entry_by_address(uint8_t *entries, uint32_t ip, uint32_t port)` | as G11 2.2 |
 | entry by id | `uint8_t *u3x_entry_by_id(uintptr_t base, int32_t id)` | as G12 2.2 |

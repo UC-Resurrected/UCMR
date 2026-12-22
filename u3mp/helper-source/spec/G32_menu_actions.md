@@ -291,21 +291,7 @@ outcome is known; a function named in a part that is not reached is not called.
 
 ### 4.3 `u3x_start_match_catch(base, s, id)`
 
-`id` other than 0xa0448333: result 0, no effect at all. Otherwise, result 1 and:
-
-1. eb[169] incremented.
-2. "We lead the party" = SES has no room (u64 at SES + 0x18 is 0) or our member id equals the host's (u32 at
-   SES + 0x12e4 equals the u32 at SES + 0x12e8). (The same test as the existing `u3x_party_leader(base)`.)
-3. Leader, in this order:
-   - R = the match session's room id (u64 at + 0x18) when its "leave done" byte (+ 0xc8) is not 0, else 0;
-   - `u3h_party_send(base, 0x118, pointer to R as 8 bytes, 8)`;
-   - the net state word (image 0x1b68810) = 20; the s32 at image 0x1b68814 = the game clock (s32 at image
-     0x17b4ba4);
-   - when the show-page pointer is not null: `u3h_show(base, s, 0xe35f0f1a, 0)`;
-   - game function 0x751aa0 (0xe35f0f1a, 0xea2119f2), also when the show-page pointer is null.
-4. Member (not leader), in this order: the u8 at SES + 0x1334 = 1; game function 0x652200 (menu, 0).
-5. In both cases, last: B = the match session's backend pointer (+ 8). When B is not null and its function table
-   pointer is not null: slot 7 of B, called with (B, the match session).
+Described in `S18_small_rest.md`, 4 (written again in December 2026).
 
 ### 4.4 `u3x_custom_game(base, s)`
 
@@ -547,7 +533,7 @@ and offers Delete Profile only on a saved profile.
 ## 8. Open questions
 
 1. The byte at image 0x17c3570 is the "party locked" setting here and in G18 / G19 / G21; `G03_film_playback.md`
-   uses the same byte as a pause state of the film player. Both uses exist in the old code; nothing to change
+   uses the same byte for the pause state the game was told last. Both uses exist in the old code; nothing to change
    here, but the two documents name it differently.
 2. `u3x_count_quit` and the wrappers without callers (`onb_lobby_action`, `custom_game`) are for the final sweep.
 

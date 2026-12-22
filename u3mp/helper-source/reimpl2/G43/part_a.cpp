@@ -1,26 +1,14 @@
-// G43 part A: co-op hunter spectate (entity tag value, "spoiler" net message, camera kill, spectate).
-// Written from spec G43_coop_spectate.md, sections 3.1 to 3.4, 3.7, 3.9, 4.1 to 4.4.
+// G43 part A: co-op hunter spectate (entity tag value, "spoiler" net message, camera kill).
+// Written from spec G43_coop_spectate.md, sections 3.1 to 3.4, 3.7, 3.9, 4.1 to 4.3.
 
 extern "C" {
 uint8_t *u3h_ext(void);
 uint32_t u3h_crc_sid(const char *p);
-int u3h_cam_fixed(uintptr_t base, void *s, uint8_t *p, int32_t idx);
 uint32_t u3x_net_player_id(const uint8_t *np);
-uint32_t u3x_hunter_count(uintptr_t base);
-int32_t u3x_hunter_id(uintptr_t base, uint32_t i);
-uint32_t u3x_hunter_index(uintptr_t base, int32_t id);
-uint32_t u3x_pad_pressed(uintptr_t base, int32_t screen);
-int u3x_spawner_occupied(uintptr_t base, void *s, int32_t id);
-int u3x_menu_open(const uint8_t *m);
-uint32_t u3x_menu_page(const uint8_t *m);
-void u3x_menu_show(uintptr_t base, uint8_t *m, uint32_t page);
-int u3x_menu_back(uintptr_t base, uint8_t *m, int silent);
-void u3x_menu_close(uintptr_t base, uint8_t *m);
 
 uint32_t u3x_entity_tag(const uint8_t *e, uint32_t tag, uint32_t fallback);
 void u3x_send_spoiler(uintptr_t base, uint32_t code);
 void u3x_camera_kill(uint8_t *p);
-int u3x_coop_spectate(uintptr_t base, void *s, uint8_t *p, uint8_t *menu);
 }
 
 namespace g43a {
@@ -31,12 +19,9 @@ constexpr uintptr_t MSG_TABLE = 0x16d3770;      // function table of net message
 constexpr uintptr_t FN_MSG_ALLOC = 0xd9e990;
 constexpr uintptr_t FN_MSG_SEND = 0x733d90;
 constexpr uintptr_t FN_MSG_HANDLER = 0x6d2e80;
-constexpr uint32_t CLASS_PAGE = 0xd3a938b7u;    // the hunter class page
-constexpr uint32_t PAD_RIGHT = 0x20, PAD_LEFT = 0x80;
 
 // net player record fields
-constexpr uintptr_t P_SCREEN = 0x1e8, P_CAMERA = 0x388, P_ASKED = 0x5fd, P_WATCHED = 0x600, P_CLASS_POS = 0x608,
-                    P_CLASS_PICKED = 0x60c;
+constexpr uintptr_t P_CAMERA = 0x388, P_ASKED = 0x5fd, P_WATCHED = 0x600, P_CLASS_POS = 0x608;
 
 // the first 12 code bytes the three game functions must begin with
 U3X_RO const uint8_t code_alloc[12] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
@@ -163,56 +148,3 @@ extern "C" U3X_FN void u3x_camera_kill(uint8_t *p) {
     if (camera) game_call<void>(slot_of(camera, 0x158), camera);
 }
 
-// One frame of a dead co-op hunter: 1 = spectating a hunter AI, 0 = not.
-extern "C" U3X_FN int u3x_coop_spectate(uintptr_t base, void *s, uint8_t *p, uint8_t *menu) {
-    using namespace g43a;
-    const uint32_t n = u3x_hunter_count(base);
-    const int32_t screen = field<int32_t>(p, P_SCREEN);
-    int32_t &sel = field<int32_t>(p, P_WATCHED);
-    counter(13) = n;
-
-    if (rd<int32_t>(reinterpret_cast<const uint8_t *>(base + MANAGER), 0x6808) != 2 || !n) {
-        if (u3x_menu_page(menu) == CLASS_PAGE) {
-            u3x_menu_back(base, menu, 0);
-            u3x_menu_close(base, menu);
-        }
-        if (sel) u3x_camera_kill(p);
-        sel = 0;
-        return 0;
-    }
-
-    counter(3) += 1;
-    if (!sel || u3x_hunter_index(base, sel) == n) {
-        sel = u3x_hunter_id(base, 0);
-        u3x_camera_kill(p);
-    }
-    if (!handle_object(p + P_CAMERA)) u3h_cam_fixed(base, s, p, 0);
-
-    if (u3x_menu_page(menu) == CLASS_PAGE && u3x_menu_open(menu) != 0) {
-        // cycle through the hunter AIs with left / right
-        const uint32_t pressed = u3x_pad_pressed(base, screen);
-        const int step = pressed & PAD_RIGHT ? 1 : pressed & PAD_LEFT ? -1 : 0;
-        if (step) {
-            int64_t target = int64_t{u3x_hunter_index(base, sel)} + step;
-            if (target < 0) target = int64_t{n} - 1;
-            else if (target >= int64_t{n}) target = 0;
-            sel = u3x_hunter_id(base, static_cast<uint32_t>(target));
-            counter(6) += 1;
-            u3h_cam_fixed(base, s, p, 0);
-        }
-    } else if (!p[P_CLASS_PICKED] && menu && u3x_menu_open(menu) == 0) {
-        // open the class page
-        u3x_menu_show(base, menu, CLASS_PAGE);
-        field<int32_t>(menu, 0x2694) = screen;
-        counter(4) += 1;
-        u3h_cam_fixed(base, s, p, 0);
-    } else if (u3x_menu_open(menu) == 0 && !p[P_ASKED] && p[P_CLASS_PICKED] &&
-               u3x_spawner_occupied(base, s, sel) == 0) {
-        // ask the host for the AI, once per pick
-        p[P_ASKED] = 1;
-        u3x_send_spoiler(base, u3x_net_player_id(p));
-    }
-
-    counter(12) = static_cast<uint32_t>(sel);
-    return 1;
-}

@@ -14,7 +14,6 @@ int32_t u3h_mq_send(uintptr_t base, const uint8_t *id, uint32_t type, const void
 int32_t u3h_mq_find(uintptr_t base, uint32_t type, uint32_t *index, int remove);
 int32_t u3h_mq_get_np(uintptr_t base, uint32_t index, uint8_t *npid, void *data, uint32_t *len);
 void *u3h_join_state(void);
-uint32_t u3h_members(uint8_t *session, uint8_t **out);
 int u3x_party_leader(uintptr_t base);
 uint8_t *u3h_gt_entry_by_id(uintptr_t base, int32_t id);
 int32_t u3h_gt_conn_state(uintptr_t base, int32_t id);
@@ -27,6 +26,7 @@ void u3x_pj_accept(uintptr_t base, uint64_t id, int flag);
 void u3x_pj_giveup(uintptr_t base);
 void u3x_pj_tick(uintptr_t base);
 void u3x_fj_cb(uintptr_t base, void *s, int32_t *ev);
+void u3x_fj_asked(const uint8_t *id, const uint8_t *request);   // v7.304
 }
 
 namespace g21b {
@@ -61,7 +61,6 @@ constexpr uintptr_t S_ID_FLAG = 0x1374;          // u8
 constexpr uintptr_t MEMBER_SIZE = 0x120;
 constexpr int MEMBER_SLOTS = 10;
 constexpr uintptr_t M_IN_USE = 0x25;             // u8
-constexpr uintptr_t M_INDEX = 0x28;              // s32
 constexpr uintptr_t M_ID = 0x2c;                 // u32
 constexpr uintptr_t M_CONNECTION = 0x34;         // s32
 
@@ -126,6 +125,7 @@ U3X_RO const char t_id_not_taken[] = "join: id NOT taken in 5 s";
 U3X_RO const char t_forced[] = " for 5 s with an id waiting: forced on";
 U3X_RO const char t_late_room[] = "join: a party room came after its join was dropped: left";
 U3X_RO const char t_gave_up[] = "join: gave up after 20 s (PS3 timeout): ";
+U3X_RO const char t_went_off[] = "join: stopped at once: the player we asked went offline (account server)";   // v7.305
 U3X_RO const char t_no_answer[] = "no 0x10c answer";
 U3X_RO const char t_no_room[] = "the party room was not joined (no 305 for the party session)";
 U3X_RO const char t_no_friend[] = "the friend is not in the room we got";
@@ -137,8 +137,11 @@ U3X_RO const char t_we_lead_it[] = ", we lead it ";
 U3X_RO const char t_friend_in_it[] = ", the friend is in it ";
 U3X_RO const char t_not_holding[] = "join: the room we got does not hold ";
 U3X_RO const char t_ask_fresh[] = ": leaving it, asking for a fresh party (0x10b again)";
+U3X_RO const char t_ps3_no_retry[] = ": no 0x1f0 from this host (PS3): no retry, one 20-s window";   // v7.254 fam (PL-R2)
 U3X_RO const char t_fail_again[] = "join: failed (again not in the friend's room)";
 U3X_RO const char t_fail_server[] = "join: failed (the server refused the party room)";
+U3X_RO const char t_fail_left[] = "join: failed (the game left the party room again; see the Leave (307) lines)";   // v7.299
+U3X_RO const char t_stale_leave[] = "join: a leave request without a party room dropped (it would end the next party room)";   // v7.299
 U3X_RO const char t_link[] = "join: peer link to ";
 U3X_RO const char t_link_up[] = ": up";
 U3X_RO const char t_link_not_up[] = ": not up yet";
@@ -216,6 +219,16 @@ U3X_FN void backend_leave(uint8_t *backend, uint8_t *session) {
     game_call<void>(field<uintptr_t>(table, 7 * sizeof(uintptr_t)), backend, session);
 }
 
+// v7.299: a leave request while the party session has no room and its machine idles has nothing to leave. Left set,
+// it ends the next room the session creates or joins about a second after its 305 (four joins and the own party of
+// one start were lost that way).
+U3X_FN void drop_stale_leave(uint8_t *ses) {
+    if (!field<uint8_t>(ses, S_LEAVE_ASKED) || field<uint64_t>(ses, S_ROOM) != 0) return;
+    if (field<uint32_t>(ses, S_STATE) != 0) return;
+    field<uint8_t>(ses, S_LEAVE_ASKED) = 0;
+    note(t_stale_leave);
+}
+
 // start watching a room id that waits for the party machine
 U3X_FN void watch_id(Join *j, uint64_t id, int32_t now) {
     j->pending_id = id;
@@ -278,18 +291,69 @@ U3X_FN void timed_out(uintptr_t base, void *s, Room room, const uint8_t *mate) {
     }
 }
 
-// 5.9 step 5: our own party follows us into the friend's room
-U3X_FN void tell_our_party(uintptr_t base, uint64_t room) {
-    uint8_t *ses = party(base);
-    uint8_t *list[MEMBER_SLOTS];
-    const uint32_t n = u3h_members(ses, list);
-    if (field<uint64_t>(ses, S_ROOM) == 0) return;
-    uint8_t *me = member_by_id(ses, field<uint32_t>(ses, S_OWN_ID));
-    if (!me) return;
-    for (uint32_t k = 0; k < n; ++k) {
-        const int32_t my_index = field<int32_t>(me, M_INDEX);   // read again for every member
-        if (field<int32_t>(list[k], M_INDEX) != my_index) u3h_mq_send(base, list[k], 0x116, &room, 8);
+// v7.305: the player we asked is offline on the account server (its friend entry says so): no answer can come, so
+// the popup closes now instead of after 20 s. Only a friend has a presence; anyone else waits as before.
+U3X_FN bool asked_offline(uintptr_t base, const uint8_t *who) {
+    uint8_t p[0x190];
+    if (!who[0] || u3h_presence(base, who, p) != 0) return false;
+    return rd<uint32_t>(p, 0x188) == 0;
+}
+U3X_FN void went_offline(uintptr_t base, void *s) {
+    Join *j = join_state();
+    game_call<void>(base + CLOSE_POPUP, reinterpret_cast<void *>(base + MENU), 0);
+    note(t_went_off);
+    j->waiting = 0;
+    u3x_pj_giveup(base);
+    failed_dialog(base, s);
+}
+
+
+// v7.304: the last join request as sent, to ask the same player again after a refusal. A PS3 host answers "no party
+// room" while it starts a match (its party is busy until the match runs) and lets the same request in a few seconds
+// later, then sends the late-join 0x11b. PS3's own popup ended at the first refusal, so a join in that window failed.
+struct Ask {
+    uint8_t to[0x24];
+    uint8_t request[0x10];
+    int32_t first;   // clock at the popup's opening
+    int32_t next;    // clock of the next ask
+    uint8_t due;     // a next ask is set
+    uint8_t count;   // asks after a refusal
+};
+U3X_BSS Ask ask;
+U3X_RO const char t_ask_join[] = "join: ";
+U3X_RO const char t_ask_later[] = ": no party room for us yet (a host starting its match answers so): asking again in 2 s, try ";
+U3X_RO const char t_asked_again[] = "join: asked again ";
+U3X_RO const char t_ask_type[] = " (0x10b)";
+
+// two player names (16 characters at most) are the same
+U3X_FN bool same_name(const uint8_t *a, const uint8_t *b) {
+    for (int k = 0; k < 16; ++k) {
+        if (a[k] != b[k]) return false;
+        if (!a[k]) return true;
     }
+    return true;
+}
+
+// v7.304: a refusal from the player we asked while the first ask is under 40 s old: the same request goes again in
+// 2 s and the popup waits 20 s for that answer
+U3X_FN bool ask_later(const uint8_t *sender, int32_t now) {
+    if (!ask.to[0] || !same_name(ask.to, sender) || !jip2::re_ask(ticks_since(now, ask.first))) return false;
+    ask.due = 1;
+    ask.next = ticks_after(now, TWO_SECONDS);
+    ++ask.count;
+    Join *j = join_state();
+    const int32_t end = ticks_after(ask.next, TWENTY_SECONDS);
+    if (ticks_since(end, j->timeout) > 0) j->timeout = end;
+    u3h_fj_note(t_ask_join, sender, t_ask_later, ask.count);
+    return true;
+}
+
+// v7.304: the request again when its time has come
+U3X_FN void ask_again(uintptr_t base, int32_t now) {
+    if (!ask.due || ticks_since(now, ask.next) < 0) return;
+    ask.due = 0;
+    u3h_mq_send(base, ask.to, 0x10b, ask.request, sizeof(ask.request));
+    u3h_fj_note(t_asked_again, ask.to, t_ask_type, -1);
 }
 
 // 5.9: take the friend's 0x10c answer out of the game's message queue
@@ -307,6 +371,7 @@ U3X_FN void take_answer(uintptr_t base, void *s) {
     const uint64_t room = rd<uint64_t>(data, 0);
     u3h_fj_note(t_answer_from, sender, room ? t_accepted : t_refused, -1);
     if (!room) {
+        if (ask_later(sender, clock_now(base))) return;   // v7.304
         u3x_fj_fail(base, s, t_fail_refused);
         return;
     }
@@ -343,8 +408,14 @@ U3X_FN void not_the_friends_room(uintptr_t base, void *s, int32_t now) {
     Join *j = join_state();
     if (ticks_since(now, j->noted_at) < static_cast<int32_t>(ONE_SECOND)) return;   // a member can be announced late
 
+    // v7.299: the game has left that room again (the "joined" mark stays): no room to leave, so no leave request
+    if (field<uint64_t>(party(base), S_ROOM) == 0) {
+        u3x_fj_fail(base, s, t_fail_left);
+        return;
+    }
     field<uint8_t>(party(base), S_LEAVE_ASKED) = 1;
-    if (j->retried) {
+    if (j->retried || !j->hint_ok) {   // v7.254 fam (PL-R2): no retry toward a PS3 host (no 0x1f0 info from it)
+        if (!j->retried) u3h_fj_note(t_not_holding, j->from, t_ps3_no_retry, -1);
         u3x_fj_fail(base, s, t_fail_again);
         return;
     }
@@ -475,6 +546,7 @@ U3X_FN void u3x_pj_line(uintptr_t base, const char *what) {
 U3X_FN void u3x_pj_accept(uintptr_t base, uint64_t id, int flag) {
     uint8_t *ses = party(base);
     u3x_pj_line(base, t_answer_in);
+    drop_stale_leave(ses);   // v7.299
 
     // a join that has just finished is taken in first
     if (field<uint32_t>(ses, S_STATE) == 5 && field<uint8_t>(ses, S_JOIN_DONE)) party_step(base);
@@ -528,6 +600,7 @@ U3X_FN void u3x_pj_tick(uintptr_t base) {
     const int32_t now = clock_now(base);
 
     if (waiting == 0) {
+        drop_stale_leave(ses);   // v7.299
         if (j->pending_phase) {
             j->pending_phase = 0;
             u3x_pj_line(base, t_id_taken);
@@ -578,7 +651,11 @@ U3X_FN void u3x_fj_cb(uintptr_t base, void *s, int32_t *ev) {
     if (event == 0) {   // the popup opens
         j->answered = 0;
         j->seen = 0;
+        j->hint_ok = 0;   // v7.254 fam (PL-R2): only this attempt's 0x1f0 says "a helper host"
         j->timeout = ticks_after(now, TWENTY_SECONDS);
+        ask.first = now;   // v7.304
+        ask.due = 0;
+        ask.count = 0;
         return;
     }
 
@@ -587,9 +664,14 @@ U3X_FN void u3x_fj_cb(uintptr_t base, void *s, int32_t *ev) {
     const Room room = room_status(ses);
     uint8_t *mate = j->answered ? u3x_fj_member(ses, j->from) : nullptr;   // the friend's member slot
 
+    if (!j->answered && asked_offline(base, ask.to)) {   // v7.305
+        went_offline(base, s);
+        return;
+    }
     if (now > j->timeout) {
         timed_out(base, s, room, mate);
     } else if (!j->answered) {
+        ask_again(base, now);   // v7.304
         take_answer(base, s);
     } else if (room == Room::refused) {
         u3x_fj_fail(base, s, t_fail_server);
@@ -598,6 +680,13 @@ U3X_FN void u3x_fj_cb(uintptr_t base, void *s, int32_t *ev) {
     } else {
         in_room(base, s, now, mate);
     }
+}
+
+// v7.304: u3x_send_join's request, kept for asking the same player again after a refusal (ask_later)
+U3X_FN void u3x_fj_asked(const uint8_t *id, const uint8_t *request) {
+    for (int k = 0; k < 0x24; ++k) ask.to[k] = id[k];
+    for (int k = 0; k < 0x10; ++k) ask.request[k] = request[k];
+    ask.due = 0;
 }
 
 }  // extern "C"

@@ -7,16 +7,7 @@ int32_t u3x_tab_find(uint8_t *table, uint32_t key);
 uint8_t *u3h_find_art_group_name(uintptr_t base, const char *name);
 const char *u3h_civ_package(int which);
 int32_t u3h_pick_snapshot(uintptr_t base, uint8_t *generator, uint32_t *blend);
-uint8_t *u3h_net_art_group(uintptr_t base, uint32_t row, uint32_t col);
-uint8_t *u3h_anim_by_sid(uint8_t *group, uint32_t sid);
-int32_t u3h_skeleton(uint8_t *generator);
-uint64_t u3h_call_f32(uintptr_t fn, uint32_t f0, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
-void u3h_decode(void *visitor, uint8_t *snapshot, uint8_t *generator, int32_t a4, int32_t a5);
-void u3h_v_pose(void *visitor, uint32_t frame, uint8_t *anim, uint32_t index);
-void u3h_v_ice(void *visitor, uint16_t type, uint32_t index, uint64_t p1, uint64_t p2, uint64_t p3);
-void u3h_v_bind(void *visitor, uint32_t index);
 void u3h_v_blend(void *visitor, uint32_t factor, uint32_t a, uint32_t b, uint32_t into, uint32_t mode);
-void u3h_v_error(void *visitor, int code);
 
 // this group
 uint32_t u3x_float_call(uintptr_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
@@ -82,80 +73,14 @@ U3X_FN const char *cell_name(uintptr_t base, uint32_t row, uint32_t col) {
     return off ? reinterpret_cast<const char *>(base + off) : no_name;
 }
 
-// the ice copy (of the generator's two) whose time equals the pattern, or null
-U3X_FN uint8_t *copy_holding(uint8_t *generator, uint32_t time) {
-    for (uintptr_t off = 0x08; off <= 0x28; off += 0x20)
-        if (u3x_float_equal(rd<uint32_t>(generator, off + 0x1c), time)) return generator + off;
-    return nullptr;
-}
-
-// the first ice copy whose time is neither of the two patterns, or null
-U3X_FN uint8_t *copy_free(uint8_t *generator, uint32_t time, uint32_t other_time) {
-    for (uintptr_t off = 0x08; off <= 0x28; off += 0x20) {
-        const uint32_t t = rd<uint32_t>(generator, off + 0x1c);
-        if (!u3x_float_equal(t, time) && !u3x_float_equal(t, other_time)) return generator + off;
-    }
-    return nullptr;
-}
-
-// an ice command with a copy's pointers: P1, P2, then P0
-[[gnu::always_inline]] inline void ice_command(uint8_t *visitor, uint16_t type, uint32_t instance, uint8_t *copy) {
-    u3h_v_ice(visitor, type, instance, rd<uint64_t>(copy, 8), rd<uint64_t>(copy, 0x10), rd<uint64_t>(copy, 0));
-}
-
 [[gnu::always_inline]] inline int32_t error_of(uint8_t *visitor) {
     return *reinterpret_cast<const volatile int32_t *>(visitor + 0x154);
 }
 
-// one snapshot of a pair: play its finished ice copy, or decode it and ice the result into a copy
+// the pose of a remote player: written again in December 2026 (block film-play)
 U3X_FN void snapshot_step(uint8_t *visitor, uint8_t *generator, uint8_t *snap, uint8_t *other, uint32_t instance,
-                          int32_t depth, uint32_t group) {
-    const uint32_t time = rd<uint32_t>(snap, 4);
-    uint8_t *copy = copy_holding(generator, time);
-    if (copy && rd<uint8_t>(copy, 0x18) == 0) {
-        ice_command(visitor, 0xc, instance, copy);
-        return;
-    }
-    u3h_decode(visitor, snap, generator, static_cast<int32_t>(instance), depth);
-    if (error_of(visitor) != 0) return;
-    if (!copy) {
-        const uint32_t new_time = rd<uint32_t>(snap, 4);   // read again after the decode call
-        copy = copy_free(generator, new_time, rd<uint32_t>(other, 4));
-        if (!copy) {
-            u3h_v_error(visitor, 9);
-            return;
-        }
-        field<uint8_t>(copy, 0x18) = 1;
-        field<uint32_t>(copy, 0x1c) = new_time;
-    } else if (group == 1) {
-        field<uint8_t>(copy, 0x18) = 0;
-    }
-    ice_command(visitor, 0xe, instance, copy);
-}
-
-// no snapshot pair: the generator's pose anim
-U3X_FN void pose_commands(uintptr_t base, uint8_t *visitor, uint8_t *generator, uint32_t first) {
-    uint8_t *group = u3h_net_art_group(base, rd<uint32_t>(generator, 0x60), rd<uint32_t>(generator, 0x2178));
-    uint8_t *anim = group ? u3h_anim_by_sid(group, rd<uint32_t>(generator, 0x217c)) : nullptr;
-    const int32_t skeleton = u3h_skeleton(generator);
-    if (anim) {
-        if (rd<int32_t>(anim, 0x40) == skeleton) {
-            u3h_v_pose(visitor, 0, anim, first);
-            return;
-        }
-        // made for another skeleton: retarget
-        uint64_t joints = 0, valid = 0;
-        const uint64_t done = u3h_call_f32(base + 0xdc4240, 0, reinterpret_cast<uint64_t>(anim),
-                                           static_cast<uint32_t>(skeleton), reinterpret_cast<uint64_t>(&joints),
-                                           reinterpret_cast<uint64_t>(&valid));
-        if (done & 0xff) {
-            ec()[103] += 1;
-            u3h_v_ice(visitor, 0xc, first, joints, 0, valid);
-            return;
-        }
-    }
-    u3h_v_bind(visitor, first);
-}
+                          int32_t depth, uint32_t group);
+U3X_FN void pose_commands(uintptr_t base, uint8_t *visitor, uint8_t *generator, uint32_t first);
 
 }  // namespace g51
 
@@ -312,11 +237,15 @@ extern "C" U3X_FN int32_t u3x_generator_skeleton(uint8_t *generator) {
     return game_call<int32_t>(at<uintptr_t>(vtable + 0x190), object);
 }
 
+extern "C" void u3x_sync_pick_cap(uintptr_t base, uint8_t *generator);   // v7.253 sync (end of the file)
+extern "C" void u3x_sync_pick_note(const uint8_t *generator, int32_t index, uint32_t blend);
 extern "C" U3X_FN int32_t u3x_generator_pick(uintptr_t base, uint8_t *generator, uint32_t *blend) {
     int32_t index = -1;
     *blend = F_ONE;
+    u3x_sync_pick_cap(base, generator);   // v7.253 sync (F3): PS3's cap margin, 2 x 1/30 s at any frame rate
     u3x_call_float_arg(base + 0x6844f0, rd<uint32_t>(generator, 0x2180), reinterpret_cast<uint64_t>(generator),
                        reinterpret_cast<uint64_t>(&index), reinterpret_cast<uint64_t>(blend), 0);
+    u3x_sync_pick_note(generator, index, *blend);   // v7.253 sync (R10)
     return index;
 }
 

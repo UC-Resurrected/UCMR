@@ -313,27 +313,7 @@ is none (also when the count is 0 or negative).
 
 ### 4.2 `u3x_m04_info(s, info, type, rec, n, hi)`: the maps of one game type
 
-Writes the game type slot at `info` and the high bytes at `hi` from the `n` net game records at `rec`.
-
-1. The slot's type (u32 at +0) = `type`; its map count (u8 at +4) = 0.
-2. The records are visited in index order, i = 0 .. n − 1 (nothing when n is 0 or less). A record whose game type
-   differs from `type` is passed over. For a record of this type, with map id D:
-   a. When a map slot already in use (index below the map count) points to a map entry whose map id is D, the
-      record is passed over (each map is listed once). No lookup is made for it.
-   b. Otherwise the map entry is looked up: `u3x_m04_map(s, D)` (one lookup per such record).
-   c. When the entry exists and its "not listed" word (+0x94) is non-zero, the record is passed over.
-   d. When the map count is already 48, the visit ends here (no further record is looked at).
-   e. The map slot at index "map count" gets: pointer = the entry (also when it is null), record count = 0.
-   f. When the entry is null, the record is passed over: the map count is **not** raised, so the slot just written
-      stays outside the count (and is written again by the next map).
-   g. Otherwise the slot's records are collected: all records are scanned in index order, r = 0 .. n − 1 but never
-      past index 0xffff; every record with game type `type` and map id D, as long as the slot holds fewer than 8,
-      is added: record slot c (c = the slot's record count) = the low 8 bits of r; the high byte `hi`[8 · map
-      count + c] = bits 8 .. 15 of r; the record count goes up by one; and when r is 256 or more, m[5] goes up by
-      one. (The ninth and later matching records are ignored.)
-   h. Then the map count goes up by one and m[2] goes up by one.
-
-Nothing else is written: record slots and high bytes beyond the counts keep their old content.
+Described in `S19_menu_bits.md`, 3 (written again in December 2026).
 
 ### 4.3 `u3x_m04_refresh(base, s)`: build the table
 

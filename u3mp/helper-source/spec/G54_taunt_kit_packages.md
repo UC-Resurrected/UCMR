@@ -231,20 +231,7 @@ condition (this is not CONVENTIONS.h's `ptr_ok`). Where the text says "not null"
 
 ### 4.1 `u3x_taunt_want(base, id)` (part 1)
 
-1. `id` equal to the "no taunt" id: nothing happens.
-2. If any of the three code checks of 3.1 fails (`u3h_mp_code_is`; checked in the order of the table, stopping at
-   the first failure): nothing else happens.
-3. T = game 0x11f31b0(0xb2b6e512, 0x4240ef2e, 0). Null: nothing else.
-4. Read the row count and the rows pointer of T. Look at rows 1, 2, ... count - 1 in order (row 0 is never looked
-   at; a count of 0 or 1 means no row) for the **first** row whose id equals `id`. None: nothing else. The steps
-   below run for that row only; whatever their outcome, no later row is looked at.
-5. H = the pointer stored at image offset 0x1702720; N = `u3h_taunt_row_name(row index)`. If N is null, or H is
-   null, or H(0, N, 0) differs from `id`: ec[34] plus 1, end. (H is not called when N or H is null.)
-6. Build a request block (3.3) on the stack: hash = game 0x10e95b0(N); name id = H(0, N, 0), **called a second
-   time**, after the hash call; flags byte = 1; the rest zero. Then game 0x10ebb90(level manager, block).
-7. ec[32] plus 1; ec[33] = `id`.
-
-Order of calls on the full path: 0x11f31b0, H, 0x10e95b0, H, 0x10ebb90.
+Described in `S16_emblem_look.md`, 6 (written again in December 2026).
 
 ### 4.2 `u3x_taunt_start_record(base, controller)` (part 1)
 

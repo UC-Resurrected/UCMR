@@ -64,23 +64,6 @@ struct Line {
 namespace {
 template <typename R, typename... A> R game_call(uintptr_t address, A... args) { return reinterpret_cast<R (*)(A...)>(address)(args...); }
 template <typename T> T &at(uintptr_t address) { return *reinterpret_cast<T *>(address); }
-// x87 float helpers (this part is built without SSE, like the C): constants load from an immediate so nothing lands in
-// .rodata.cst4
-[[gnu::always_inline]] inline float x87_const(uint32_t u) {
-    float r;
-    __asm__("flds %1" : "=t"(r) : "m"(u));
-    return r;
-}
-[[gnu::always_inline]] inline float x87_float(uint32_t u) {
-    float r;
-    __builtin_memcpy(&r, &u, 4);
-    return r;
-}
-[[gnu::always_inline]] inline uint32_t x87_bits(float f) {
-    uint32_t u;
-    __builtin_memcpy(&u, &f, 4);
-    return u;
-}
 }  // namespace
 
 // A game function at image offset OFF is called as game_call<Result>(base + OFF, args...); game data at image offset

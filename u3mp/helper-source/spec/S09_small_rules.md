@@ -50,7 +50,6 @@ already described by S06 4.17 and gets no new code here (1.3).
 
 | Old function | Reason |
 |---|---|
-| `f4_mp` (C :12238) | Gates the helper's own switch word (eb[3]) in its own kind-234 draw diagnostic/fix `f4_inst`. It only reads two documented game flags (u8 image 0x17d5c61 "net active", u8 image 0x17d5c60 "LAN"); the decision to apply the helper's switch in multiplayer is the helper's, not a game condition. Stays as it is. |
 | `n03_offline` (C :12363) | Combines the helper's own switch (ec[2] bit 0), the helper's own backend mode (`onb_mode` = 2) and the same two game flags. Helper logic only. Stays. |
 | `u3x_booster_level_mark` (C++ :1104) | The tag 0x2e4c0000 ("." "L") OR level is the helper's own marker: written into an unused word of a type-3 icon answer by the helper (G23 section 8) and read back only by the helper's own draw hook `k46_draw` (kind 168, C :9518). The game never reads it. Stays as it is (G23 section 3 gives its contract). |
 
@@ -304,7 +303,7 @@ when the s32 at image 0x17f2fc0 equals 3; else 0.
 
 4.21 **Film trackers**:
 - `u3x_rp_trk_live(t)`: 1 when `u3x_rp_h(t + 0x10)` is not null (no second call); else 1 when `u3x_rp_h(t + 0x20)`
-  is not null; else 0. `t` not checked (G03 6.x: a null tracker faults in the old code too).
+  is not null; else 0. `t` not checked (the callers hand over a tracker that is there).
 - `u3x_rp_dead(t)`: 1 when the s32 at +0x3a0 is less than the s32 at +0x39c (signed), else 0.
 
 ## 5. Test scenarios

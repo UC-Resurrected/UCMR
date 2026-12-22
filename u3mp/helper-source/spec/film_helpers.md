@@ -315,14 +315,7 @@ A null result: nothing further. The value behind `val` is only handed to the gam
 
 ### 4.12 `rp_screenshot_step(base, st, own)` (PS3 1.19 0x27a5ac..0x27a888)
 
-PS4 has no photo utility; every step takes PS3's failure path.
-1. u8 owner +0x1bc = 0; u8 0x17c3572 = 1; u8 0x17c3571 = 1.
-2. With a local 32-bit word 0: `u3x_ovr_scale(base, base + 0x17b4b1c, &word)`, then
-   `u3x_ovr_scale(base, base + 0x17b4adc, &word)` (clocks 1 and 0 stop).
-3. The state, i32 owner +0x1b4: 0 becomes 1; 1 becomes 10; 10, 12 and 14 become 11, 13 and 15 and clear the request
-   byte owner +0x1b2; every other value (11, 13, 15 included) stays, and nothing else changes.
-4. The pressed-buttons word of pad 0 (`*u3x_rp_pad(base)`) = 0.
-5. Returns 1. `st` is not used.
+Described in `S18_small_rest.md`, 5 (written again in December 2026).
 
 ## 5. Test scenarios
 

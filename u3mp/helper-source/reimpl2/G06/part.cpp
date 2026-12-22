@@ -53,7 +53,6 @@ constexpr uintptr_t LANGUAGES = 0x1acd198;
 constexpr uintptr_t REGION = 0x17b9cfc;
 constexpr uintptr_t UI_OBJECT = 0x1b24bc8;
 constexpr uintptr_t TEXTURE_MANAGER = 0x1b31128;
-constexpr uintptr_t CLOCKS = 0x1b24b98;
 constexpr uintptr_t CUT_SCENE = 0x17b4a68;
 constexpr uintptr_t FN_NET_GAME_NAME = 0x741260;
 constexpr uintptr_t FN_GAME_TYPE = 0x741070;
@@ -84,15 +83,6 @@ constexpr int ROW_TEXT_MAX = 0x1ff;
 constexpr int SCRATCH_SIZE = 0x100;
 constexpr int MEGABYTES_MAX = 0x3f;
 constexpr int DATE_PART_MAX = 15;
-
-// ---- float constants of the auto-repeat (32-bit patterns) ----
-constexpr uint32_t F_SECONDS_PER_TICK = 0x3b5a740e;   // 1/300
-constexpr uint32_t F_REPEAT_DELAY = 0x3e4ccccd;       // 0.2
-constexpr uint32_t F_FIRST_STEP = 0x3dcccccd;         // 0.1
-constexpr uint32_t F_HALF = 0x3f000000;
-constexpr uint32_t F_TWO = 0x40000000;
-constexpr uint32_t F_FOUR = 0x40800000;
-constexpr uint32_t F_MINUS_ONE = 0xbf800000;
 
 U3X_RO const char TXT_EMPTY[] = "";
 U3X_RO const char TXT_DASH[] = " - ";
@@ -277,16 +267,6 @@ U3X_FN void row_image(uintptr_t base, int32_t *ev, void *s, const uint8_t *entry
     }
 }
 
-// the time a button has been held, for a clock reading in ticks
-U3X_FN uint32_t held_time(int32_t ticks, uint32_t pressed_at) {
-    return f_sub(f_mul(f_from_int(ticks), F_SECONDS_PER_TICK), pressed_at);
-}
-
-// how many repeats a held time has produced
-U3X_FN int32_t repeat_count(uint32_t held, uint32_t step) {
-    return f_to_int(f_div(f_sub(held, F_REPEAT_DELAY), step));
-}
-
 }  // namespace g06
 }  // namespace
 
@@ -403,29 +383,6 @@ U3X_FN int u3x_cinema_rows(uintptr_t base, int32_t *ev, void *s) {
     return 1;
 }
 
-// does a pad button of mask `m` fire this frame: on its press, and then repeating faster the longer it is held
-U3X_FN int u3x_k23_rep(uintptr_t base, uint8_t *pad, uint32_t m) {
-    using namespace g06;
-    if (rd<uint32_t>(pad, 0x94) & m) return 1;
-    if (!(rd<uint32_t>(pad, 0x9c) & m)) return 0;
-
-    // press time of the mask's lowest button; only buttons 0..21 have one
-    const uint32_t timed = m & 0x3fffff;
-    const uint32_t pressed_at = timed ? rd<uint32_t>(pad, 0xbc + 4 * static_cast<uintptr_t>(__builtin_ctz(timed)))
-                                      : F_MINUS_ONE;
-
-    const uint8_t *clocks = at<const uint8_t *>(base + CLOCKS);
-    if (!ptr_ok(clocks)) return 0;
-    const uint8_t *clock = clocks + int64_t{rd<int32_t>(pad, 0xa8)} * 64;
-    const uint32_t held_now = held_time(rd<int32_t>(clock, 0x54), pressed_at);
-    if (f_less(held_now, F_REPEAT_DELAY)) return 0;
-    const uint32_t held_before = held_time(rd<int32_t>(clock, 0x70), pressed_at);
-    if (f_less(held_before, F_REPEAT_DELAY)) return 1;
-    uint32_t step = F_FIRST_STEP;
-    if (f_less(F_TWO, held_now)) step = f_mul(step, F_HALF);
-    if (f_less(F_FOUR, held_now)) step = f_mul(step, F_HALF);
-    return repeat_count(held_now, step) != repeat_count(held_before, step);
-}
 
 // once per HUD draw during film playback: update and draw the tab bar
 U3X_FN int u3x_k23_hud(uintptr_t base, uint64_t *r) {

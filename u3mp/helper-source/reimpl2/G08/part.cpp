@@ -60,7 +60,6 @@ namespace g08 {
 // ---- game data (image offsets)
 constexpr uintptr_t G_LOCAL_CLOCK = 0x17b4ba4;    // s32, ticks of 1/300 s
 constexpr uintptr_t G_NET_GAME = 0x17d167c;       // s16, selected net game
-constexpr uintptr_t G_LAN_FLAG = 0x17d5c60;       // u8
 constexpr uintptr_t G_MP_ACTIVE = 0x17d5c61;      // u8
 constexpr uintptr_t G_NET_ERROR = 0x17d5c80;      // u8
 constexpr uintptr_t G_OWN_NAME = 0x17d6010;       // 0x24 bytes
@@ -72,7 +71,6 @@ constexpr uintptr_t G_MANAGER = 0x17dd768;        // pointer
 
 // ---- game functions (one session argument)
 constexpr uintptr_t FN_PARTY_UPDATE = 0x77d270;
-constexpr uintptr_t FN_SESSION_INIT = 0x7a2360;
 constexpr uintptr_t FN_SESSION_LEAVE = 0x7a2470;
 constexpr uintptr_t FN_CLEAR_MEMBERS = 0x7a25f0;
 
@@ -112,12 +110,10 @@ constexpr uintptr_t BE_BASE = 0x249c8;
 constexpr uintptr_t BE_STATE = 0x249d0;
 
 // entries of a backend's function table
-constexpr int BE_INIT = 0;
 constexpr int BE_UPDATE = 1;
 constexpr int BE_SHUTDOWN = 2;
 constexpr int BE_ATTACH = 3;
 constexpr int BE_SEARCH = 5;
-constexpr int BE_ENTRY8 = 8;
 
 // ---- room messages
 constexpr uint32_t MSG_ROOM_STATE = 0xc9;
@@ -137,7 +133,6 @@ constexpr uint32_t SEARCH_PERIOD = 1500;          // 5 seconds of the local cloc
 constexpr int EB_SWITCHES = 0;                    // bit 1: LAN solo off; bit 2: search refresh off
 constexpr int EB_OBJECT = 64;
 constexpr int EB_SETUPS = 65;
-constexpr int EB_INIT_RESULT = 66;
 constexpr int EB_MESSAGES = 78;
 constexpr int EB_LAST_MESSAGE = 79;
 constexpr int EB_PARTY_UPDATES = 85;
@@ -171,7 +166,6 @@ template <typename T> [[gnu::always_inline]] inline T &fld(void *p, uintptr_t of
 
 [[gnu::always_inline]] inline uint8_t *match_session(uintptr_t base) { return reinterpret_cast<uint8_t *>(base + G_MATCH_SESSION); }
 [[gnu::always_inline]] inline uint8_t *party_session(uintptr_t base) { return reinterpret_cast<uint8_t *>(base + G_PARTY_SESSION); }
-[[gnu::always_inline]] inline bool lan_solo_off() { return (ext_eb()[EB_SWITCHES] & 2u) != 0; }
 
 // entry `entry` of a backend's function table, called with the object first
 template <typename... A> [[gnu::always_inline]] inline int64_t backend_call(void *object, int entry, A... args) {
@@ -379,44 +373,12 @@ extern "C" U3X_FN void *u3x_lan_setup(uintptr_t base, void *s, void **vtable, vo
     return object;
 }
 
-// The LAN branch of the helper's NetInit.
-extern "C" U3X_FN void u3x_lan_netinit(uintptr_t base, void *s) {
-    using namespace g08;
-    void *backend = u3h_lnb_setup(base, s);
-
-    const int64_t init = backend_call(backend, BE_INIT);
-    ext_eb()[EB_INIT_RESULT] = static_cast<uint32_t>(init);
-    if (init != 0 && lan_solo_off()) return;
-
-    uint8_t *match = match_session(base);
-    uint8_t *party = party_session(base);
-    game_call<void>(base + FN_SESSION_INIT, party);
-    fld<uint8_t>(party, 0x1334) = 0;                               // the party state
-    fld<uint32_t>(party, 0x1338) = 0;
-    fld<uint64_t>(party, 0x1340) = 0;
-    fld<uint8_t>(party, 0x1348) = 0;
-    fld<uint32_t>(party, 0x1370) = 0;
-    fld<uint8_t>(party, 0x1374) = 0;
-    fld<uint8_t>(party, 0x1375) = 0;
-
-    backend_call(backend, BE_ATTACH, match);
-    backend_call(backend, BE_ATTACH, party);
-
-    if (at<uint8_t>(base + G_LAN_FLAG)) {
-        if (fld<uint32_t>(party, 0x1338) == 0) fld<uint32_t>(party, 0x1338) = 1;
-        fld<uint8_t>(party, 0x1374) = 0;
-    }
-    backend_call(backend, BE_ENTRY8, party, static_cast<int32_t>(1));
-
-    if (u3h_gt_open(base) != 0 && lan_solo_off()) return;
-    u3h_cm_init_lan(base);
-}
 
 // Three fixed groups of per-frame calls into other parts of the helper.
 extern "C" U3X_FN void u3x_lan_frame_parts(uintptr_t base, void *s, int which) {
     if (which == 0) {
+        u3h_gt_net_time_block(base);   // v7.252 (SPEC-remote-timing D5): PS3 advances the net time first in the net frame
         u3h_gt_frame(base);
-        u3h_gt_net_time_block(base);
         u3x_lobby_scene(base, s);
         u3h_e03_side(base, s);
         u3h_f05_place(base);

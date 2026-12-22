@@ -1,9 +1,6 @@
 // G11: game sockets, packet pump, net clock block, time sync.
 // Written from spec/G11_game_sockets_time.md (section numbers in the comments are that document's).
 
-// The bit stream (3.10). INTEGRATOR: the C++ part defines this type before this group's code; drop this copy there.
-struct GtStream { uint32_t *words; uint32_t pos, max, x, pad; };
-
 extern "C" {
 // the C part and other groups (2.4)
 uint8_t *u3h_ext(void);
@@ -22,6 +19,7 @@ void u3x_connection_monitor(uintptr_t base, int arg);
 int u3x_gt_base_read(uintptr_t base, uint8_t *sub, void *b);
 void u3x_gt_base_write(uintptr_t base, uint8_t *sub, void *b);
 void u3x_gt_drop_expired(uintptr_t base, uint8_t *sub);
+void u3x_sync_packet(uintptr_t base, uint32_t index, const uint8_t *entry, uint8_t *sub, int on);   // v7.253 sync block
 int u3x_gt_has_data(uintptr_t base, uint8_t *sub);
 void u3x_ev_scan(uintptr_t b, uint32_t peer, int32_t id, const uint8_t *sub, uint32_t queue, uint32_t frame, Log log);
 uint32_t u3x_sync_random(uint32_t *state);
@@ -36,6 +34,11 @@ void u3x_context_pop(uint8_t *context);
 void u3x_time_synced(uintptr_t base, int32_t offset);
 int u3x_round_start(uintptr_t base, const uint64_t *r);
 void u3x_time_sample(uintptr_t base, int32_t t0, int32_t th);
+// v7.252 block (end of the file)
+void u3x_v52_synced(uintptr_t base, int32_t offset);
+uint32_t u3x_v52_frame_ticks(uintptr_t base, uint32_t game_ticks, uint32_t scale);
+void u3x_v52_advanced(int32_t whole);
+void u3x_v52_reading(const uint8_t *entry);
 int32_t u3x_gt_socket_open(void *sock, uint32_t port);
 int32_t u3x_gt_recvfrom(void *sock, void *buffer, uint32_t size, uint32_t *ip, uint32_t *port);
 int32_t u3x_gt_sendto(void *sock, const void *data, uint32_t size, uint32_t ip, uint32_t port);
@@ -46,6 +49,26 @@ void u3x_gt_pump(uintptr_t base, Log log);
 void u3x_gt_frame(uintptr_t base, Log log);
 void u3x_gt_net_time(uintptr_t base);
 void u3x_gt_master_channel(uintptr_t base);
+// voice chat (v7.228 #81, own block before this group)
+void u3x_vc_tick();
+int u3x_vc_due(uint32_t index);
+void u3x_vc_write(uint32_t index, const uint8_t *entry, GtStream *out);
+void u3x_vc_read(uintptr_t base, uint32_t index, const uint8_t *entry, GtStream *in, Log log);
+// PS3 crossplay (v7.245 xp block, end of the file)
+int u3x_xp_take_in();
+int u3x_xp_take_out();
+int u3x_xp_entry(uint32_t index);
+void u3x_xp_packet_in(uintptr_t base, Log log, uint32_t index, const uint8_t *entry, const uint32_t *words, uint32_t length);
+void u3x_xp_packet_pc(uint32_t index);
+void u3x_xp_peer(int ps3);
+void u3x_start_peer(uintptr_t base, const uint8_t *entry, int ps3);   // v7.253 start block (A5 R6)
+// v7.253 A0 diagnostics (xp block): around every data packet's read and before every data packet's write; they call
+// the xp parts (after read, queued types) for PS3 players
+uint32_t u3x_a0_before_read(uintptr_t base);
+void u3x_a0_after_read(uintptr_t base, Log log, uint32_t index, const uint8_t *entry, const void *stream, uint32_t length,
+                       int fresh, uint32_t queued, int ps3);
+void u3x_a0_before_write(uintptr_t base, Log log, uint32_t index, const uint8_t *entry, const uint8_t *sub, int ps3);
+void u3x_xp_packet_out(uintptr_t base, Log log, uint32_t index, const uint8_t *entry, const uint32_t *words, uint32_t bytes);
 }
 
 namespace g11 {
@@ -54,7 +77,6 @@ namespace {
 // the helper's own records, shared with the C part (3.3, 3.4, 3.5)
 struct Sock { int32_t fd; uint32_t open, sent, received; };
 struct Timer { uint32_t ping, data, keep; int32_t trip; };          // three game times (float patterns), round trip
-struct Sample { uint64_t unused; int32_t half, difference; };
 // a socket address of the platform (3.2)
 struct Address { uint8_t size, family, port_high, port_low; uint32_t ip; uint32_t zero[2]; };
 
@@ -81,8 +103,8 @@ U3X_RO const char note_no_master[] = "game socket: UDP 3232 is taken (RPCS3 on t
 U3X_RO const char note_guest_start[] = "round start from the match host, its net time ";
 U3X_RO const char note_own_time[] = "  ... this PC's net time ";
 U3X_RO const char note_samples[] = "  ... time samples so far ";
-U3X_RO const char note_ahead[] = "  ... the start is ahead of this PC's clock (grenades would stay locked): this PC's time "
-                                 "is used until the clocks are synced; ticks ahead ";
+U3X_RO const char note_ahead[] = "  ... the round start is ahead of this PC's clock (round words: late join, respawn, stages): "
+                                 "this PC's time is used until the clocks are synced; ticks ahead ";
 
 // the group's own state (2.3)
 U3X_BSS uint32_t packet[PACKET_WORDS];   // the packet buffer, 0x2400 bytes
@@ -146,11 +168,13 @@ U3X_FN void receive_all(uintptr_t base, uint32_t now, Log log) {
     for (int round = 0; round < 256; round++) {
         clear_packet();
         uint32_t ip = 0, port = 0;
+        u3x_xp_take_in();   // v7.245 xp: the mark of an earlier datagram (the idle drain) goes
         int32_t length = u3h_pl_recv(base, packet, RECEIVE_SIZE, &ip, &port);
         if (length == -2) length = u3x_gt_recvfrom(sockets(), packet, RECEIVE_SIZE, &ip, &port);
         if (length < 1) break;
         eb[98]++;
         eb[117] = static_cast<uint32_t>(length);
+        const int ps3 = u3x_xp_take_in();   // v7.245 xp: a PS3 player's datagram (now in PC word order)
 
         uint8_t *entry = u3x_entry_by_address(first, ip, port);
         if (!entry && !at<uint8_t>(base + LAN_MODE)) {   // online only known peers are heard
@@ -159,6 +183,8 @@ U3X_FN void receive_all(uintptr_t base, uint32_t now, Log log) {
         }
         const uint32_t index = entry ? static_cast<uint32_t>((entry - first) / ENTRY_SIZE) : 0;
         if (entry) field<uint32_t>(entry, 0xf8) += static_cast<uint32_t>(length);
+        if (entry && ps3) u3x_xp_packet_in(base, log, index, entry, packet, static_cast<uint32_t>(length));
+        else if (entry) u3x_xp_packet_pc(index);
 
         GtStream in;
         open_stream(&in, packet, static_cast<uint32_t>(length));
@@ -189,7 +215,18 @@ U3X_FN void receive_all(uintptr_t base, uint32_t now, Log log) {
         } else if (type == 0) {   // data: the game reads it
             eb[100]++;
             if (entry) {
-                u3x_gt_base_read(base, entry + 0x40, &in);
+                // v7.245 xp: a PS3 player's packet: the message queue's length before, the checks and the party
+                // messages it posted after the read
+                const uint32_t queued = u3x_a0_before_read(base);   // v7.253 A0: the queue length (any peer)
+                u3x_xp_peer(ps3);   // the event hooks follow the PS3 layouts while it is set
+                u3x_start_peer(base, entry, ps3);   // v7.253 start (A5 R6): LoadLevel of a level-2 PC in the PS3 layout
+                u3x_v52_reading(entry);   // v7.252: the connection whose events the factory makes now
+                const int fresh = u3x_gt_base_read(base, entry + 0x40, &in);
+                u3x_v52_reading(nullptr);
+                u3x_start_peer(base, nullptr, 0);
+                u3x_xp_peer(0);
+                u3x_a0_after_read(base, log, index, entry, &in, static_cast<uint32_t>(length), fresh, queued, ps3);
+                if (fresh) u3x_vc_read(base, index, entry, &in, log);   // v7.228 #81
                 u3x_ev_scan(base, index, rd<int32_t>(entry, 0x34), entry + 0x40, 2, eb[113], log);
             }
         } else {
@@ -202,18 +239,22 @@ U3X_FN void receive_all(uintptr_t base, uint32_t now, Log log) {
 U3X_FN void send_all(uintptr_t base, uint32_t now, Log log) {
     uint32_t *eb = ext_eb();
     Timer *timer = timers();
+    u3x_vc_tick();   // v7.228 #81: the microphone's new frames
     for (uint32_t index = 0; index < ENTRIES; index++) {
         uint8_t *entry = entry_at(base, index);
         const int32_t handle = rd<int32_t>(entry, 0x34);
         const uint32_t port = rd<uint16_t>(entry, 0x30);
+        uint8_t *sub = entry + 0x40;
+        // v7.243: every connection's queues stay bounded, also one this side no longer sends to (a timed-out peer
+        // keeps getting events queued by the game): the unreliable cap, and a silent peer's reliable queue
+        u3x_gt_drop_expired(base, sub);
+        u3x_gt_drop_silent(base, sub, now, log, index);
         if (!rd<uint8_t>(entry, 4) || !handle || !port) continue;
         const uint32_t ip = rd<uint32_t>(entry, 0x2c);
-        uint8_t *sub = entry + 0x40;
         Timer *t = &timer[index];
 
         u3x_ev_scan(base, index, handle, sub, 0, eb[113], log);
         u3x_ev_scan(base, index, handle, sub, 1, eb[113], log);
-        u3x_gt_drop_expired(base, sub);
 
         if (f_not_above(t->ping, now)) {
             GtStream out;
@@ -224,40 +265,39 @@ U3X_FN void send_all(uintptr_t base, uint32_t now, Log log) {
             eb[105]++;
         }
         if (!f_not_above(t->data, now)) continue;
-        t->data = f_add(now, F_DATA_GAP);
-        if (!f_not_above(t->keep, now) && !u3x_gt_has_data(base, sub)) continue;
+        // v7.226 (issue 56): the next data packet is due 0.05 s after this one was DUE, not after it went out. The
+        // clock moves in whole ticks (1/300 s, 4 or 5 per frame at 60 fps), so "now + 0.05" was met after 3 or 4
+        // frames (50 / 67 ms in turn); a steady 50 ms now. More than one interval behind (a long frame): from now.
+        uint32_t next = f_add(t->data, F_DATA_GAP);
+        if (f_not_above(next, now)) next = f_add(now, F_DATA_GAP);
+        t->data = next;
+        const uint8_t *rhead = rd<const uint8_t *>(sub, 0x130);
+        const uint32_t out_seq = rd<uint32_t>(sub, 8);
+        // v7.302: one packet at once while received events wait behind a gap and the last packet sent does not yet
+        // carry the newest "in" number: the sender learns what arrived without waiting for the 2-s keep-alive
+        const bool ack_gap = ptr_ok(rhead) && rd<uint32_t>(rhead, 8) != rd<uint32_t>(sub, 0x148) &&
+                             out_seq - rd<uint32_t>(sub, 0x18) < 31 &&
+                             rd<uint32_t>(sub, 0x1c + 4 * (out_seq & 31)) != rd<uint32_t>(sub, 0xc);
+        if (!f_not_above(t->keep, now) && !u3x_gt_has_data(base, sub) && !u3x_vc_due(index) && !ack_gap) continue;
         t->keep = f_add(now, F_KEEP_ALIVE);
         clear_packet();
         GtStream out;
         open_stream(&out, packet, RECEIVE_SIZE);
         u3x_gt_write(&out, 0, 8);
+        const int ps3 = u3x_xp_entry(index);   // v7.245 xp: the events queued for a PS3 player, once per type
+        u3x_a0_before_write(base, log, index, entry, sub, ps3);   // v7.253 A0: messages / listed events out (any peer)
+        u3x_xp_peer(ps3);
+        u3x_start_peer(base, entry, ps3);   // v7.253 start (A5 R6)
+        u3x_sync_packet(base, index, entry, sub, 1);   // v7.253 sync (R3): 99 goes as 151 to a peer that reads it; R12
         u3x_gt_base_write(base, sub, &out);
-        u3x_gt_write(&out, 0, 1);   // no voice data
+        u3x_sync_packet(base, index, entry, sub, 0);
+        u3x_start_peer(base, nullptr, 0);
+        u3x_xp_peer(0);
+        u3x_vc_write(index, entry, &out);   // "has voice" 0, then the PC voice block (v7.228 #81)
+        u3x_xp_take_out();
         const int32_t sent = send_stream(&out, ip, port);
         if (sent > 0) field<uint32_t>(entry, 0xf4) += static_cast<uint32_t>(sent);
-    }
-}
-
-// 4.12 step 5: the eight samples in ascending order of their half round trip, equal ones in their old order
-U3X_FN void sort_samples(Sample *samples) {
-    for (int i = 1; i < 8; i++) {
-        const Sample moved = samples[i];
-        int k = i;
-        for (; k > 0 && samples[k - 1].half > moved.half; k--) samples[k] = samples[k - 1];
-        samples[k] = moved;
-    }
-}
-
-// 4.12 step 5: the time stamps of the joined players follow the clock
-U3X_FN void shift_players(uintptr_t base, uint32_t offset) {
-    for (uint32_t i = 0; i < 10; i++) {
-        uint8_t *player = reinterpret_cast<uint8_t *>(base + NET_MANAGER + 0x390 + i * 0x9c0);
-        if (!rd<uint8_t>(player, 0xe1)) continue;
-        if (field<uint32_t>(player, 0x39c)) field<uint32_t>(player, 0x39c) += offset;
-        if (field<uint32_t>(player, 0x3a0)) field<uint32_t>(player, 0x3a0) += offset;
-        if (field<uint32_t>(player, 0x3a8)) field<uint32_t>(player, 0x3a8) += offset;
-        field<uint32_t>(player, 0x5f0) = 0;
-        field<uint32_t>(player, 0x5f4) = 0;
+        if (u3x_xp_take_out()) u3x_xp_packet_out(base, log, index, entry, packet, u3x_gt_bytes(&out));
     }
 }
 
@@ -471,16 +511,21 @@ U3X_FN void u3x_gt_net_time(uintptr_t base) {
         g11::syncs_seen = eb[109];
         u3x_time_synced(base, static_cast<int32_t>(eb[110]));
     }
+    // v7.252 (SPEC-remote-timing 3.2): the elapsed time is the real time since the last frame (v7.253 sync R8: on by
+    // default; eb[0] bit 8 turns it off); called on every frame, paused or not, so the real-time clock and the drift
+    // report stay continuous
+    const uint32_t scale = at<uint32_t>(base + g11::TIME_SCALE);
+    const uint32_t frame_ticks = u3x_v52_frame_ticks(
+        base, f_mul(f_mul(rd<uint32_t>(frame_clock, 0xc), scale), g11::F_TICKS_PER_SECOND), scale);
     if (!at<uint8_t>(base + g11::TIME_PAUSED)) {
         uint32_t rate = rd<uint32_t>(clock, 4);
         if (g11::f_zero(rate) && g11::rate_zeroed) rate = F_ONE;   // the 0 this block left stands for 1.0
-        const uint32_t frame_ticks =
-            f_mul(f_mul(rd<uint32_t>(frame_clock, 0xc), at<uint32_t>(base + g11::TIME_SCALE)), g11::F_TICKS_PER_SECOND);
         const uint32_t sum = f_add(at<uint32_t>(base + g11::TIME_FRACTION), f_mul(rate, frame_ticks));
         const int32_t whole = f_to_int(sum);
         at<uint8_t>(base + g11::TIME_PAUSED) = at<uint8_t>(base + g11::TIME_PAUSED_NEXT);
         at<uint32_t>(base + g11::NET_TIME) += static_cast<uint32_t>(whole);
         at<uint32_t>(base + g11::TIME_FRACTION) = f_sub(sum, f_from_int(whole));
+        u3x_v52_advanced(whole);
     }
     game_call<void>(base + g11::FN_SET_CLOCK, clock, reinterpret_cast<int32_t *>(base + g11::NET_TIME), 1);
     g11::field<uint32_t>(clock, 4) = 0;   // the engine's own update must not move the net clock
@@ -508,40 +553,9 @@ U3X_FN void u3x_gt_sync_request(uintptr_t base) {
     g11::send_stream(&out, rd<uint32_t>(entry, 0x2c), rd<uint16_t>(entry, 0x30));
 }
 
-// 4.12: one answer of the host; the eighth sample completes the sync
-U3X_FN void u3x_time_sample(uintptr_t base, int32_t t0, int32_t th) {
-    const int32_t count = g11::sync_word(0);
-    if (count >= 8) return;
-    const uint32_t clock = static_cast<uint32_t>(u3x_net_clock(base));
-    g11::Sample *samples = reinterpret_cast<g11::Sample *>(u3h_time_sync(1));
-    g11::Sample *sample = samples + count;
-
-    const int32_t half = static_cast<int32_t>(clock - static_cast<uint32_t>(t0)) / 2;
-    sample->half = half;   // written before the answer is judged
-    if (half <= 0) return;
-    sample->difference = static_cast<int32_t>(static_cast<uint32_t>(th) - clock + static_cast<uint32_t>(half));
-    uint32_t *eb = ext_eb();
-    eb[108]++;
-
-    if (count == 7) {
-        g11::sort_samples(samples);
-        uint32_t sum = 0;
-        for (int i = 0; i < 4; i++) sum += static_cast<uint32_t>(samples[i].difference);
-        const uint32_t offset = static_cast<uint32_t>(static_cast<int32_t>(sum) / 4);
-        at<uint32_t>(base + g11::NET_TIME) = clock + offset;
-        eb[109]++;
-        eb[110] = offset;
-        if (g11::sync_byte(3)) {
-            g11::sync_byte(3) = 0;
-            g11::shift_players(base, offset);
-        }
-    }
-    g11::sync_word(0) = count + 1;
-}
-
 // 4.13: after a completed sync: the note, and a pending round start goes back to the host's time
 U3X_FN void u3x_time_synced(uintptr_t base, int32_t offset) {
-    u3h_so_note(g11::note_synced, nullptr, offset, nullptr);
+    u3x_v52_synced(base, offset);   // v7.252: the line with the signed offset and the net state
     if (!g11::sync_byte(6)) return;
     g11::sync_byte(6) = 0;   // cleared before the test: a start still ahead drops the fix for good
     const int32_t host_start = g11::sync_word(4), used = g11::sync_word(5);
@@ -574,10 +588,9 @@ U3X_FN int u3x_round_start(uintptr_t base, const uint64_t *r) {
         const uint32_t ahead = static_cast<uint32_t>(host_time) - static_cast<uint32_t>(clock);
         u3h_so_note(g11::note_ahead, nullptr, static_cast<int32_t>(ahead), nullptr);
     }
-    if (!(ext_eb()[0] & g11::NET_TIME_OFF)) {   // every guest round start asks for a resync
-        g11::sync_byte(3) = 1;
-        u3h_sync_reset();
-    }
+    // v7.252 (SPEC-remote-timing 3.1): no resync at a round start any more. PS3 syncs a guest once, at the match
+    // setup, before play; a step of the net clock during play makes remote players freeze or jump. The guard above
+    // stays (with the sync at the ready gate it should never trigger).
     return 0;
 }
 

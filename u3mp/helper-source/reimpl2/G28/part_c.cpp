@@ -26,8 +26,6 @@ void u3x_lan_delete_profile(uintptr_t base, void *s, uint32_t action);
 namespace g28c {
 
 // image offsets
-constexpr uintptr_t IMG_NAMED_COLOUR = 0x5b9580;    // (out[4], colour id), alpha factor in xmm0
-constexpr uintptr_t IMG_FILL_RECT = 0x647470;       // (a0, a1, rect[4], colour[4])
 constexpr uintptr_t IMG_RECORD_DEFAULTS = 0x662812; // 8 entries of 12 bytes inside the game's code
 constexpr uintptr_t IMG_VIEWED_PROFILE = 0x17c3568;
 constexpr uintptr_t IMG_SELECTED_ID = 0x17c3871;
@@ -65,10 +63,6 @@ U3X_FN void clear_bytes(uint8_t *to, uint32_t n) {
     }
 }
 
-U3X_FN void fill_rect(uintptr_t base, void *a0, void *a1, const Quad *rect, const Quad *colour) {
-    game_call<void>(base + IMG_FILL_RECT, a0, a1, rect->f, colour->f);
-}
-
 // "empty the file of slot": open for writing with truncation, close again
 U3X_FN void empty_file(void *s, uint32_t slot, int coop) {
     char path[64];
@@ -92,79 +86,6 @@ U3X_FN void shift_files(void *s, uint32_t index, uint32_t n, int coop) {
 
 }  // namespace g28c
 
-// 4.12: draws one stat bar (track, base fill, second segment). Always 1.
-extern "C" U3X_FN int u3x_i02_bar(uintptr_t base, const uint64_t *r, uint32_t *counters) {
-    using namespace g28c;
-    uint8_t *frame = reinterpret_cast<uint8_t *>(r[0]);
-    uint8_t *item = reinterpret_cast<uint8_t *>(r[1]);
-    if (!frame || !item) return 1;
-
-    const uint32_t red = static_cast<uint32_t>(r[2] >> 16) & 0xff;
-    const uint32_t blue = static_cast<uint32_t>(r[3]) & 0xff;
-    const uint32_t alpha = static_cast<uint32_t>(r[4] >> 8) & 0xff;
-    const uint32_t green = static_cast<uint32_t>(r[5] >> 8) & 0xff;
-
-    // Track colour: a plain two-integer call, made before any vector instruction of this function, so the game
-    // function finds in xmm0 what the item draw left there (shipped behaviour, kept).
-    Quad track;
-    track.f[0] = 0; track.f[1] = 0; track.f[2] = 0; track.f[3] = 0;
-    game_call<void>(base + IMG_NAMED_COLOUR, track.f, 0xb9f73e49u);
-
-    void *a0 = rd<void *>(frame - 0x2060, 0);
-    void *a1 = rd<void *>(frame - 0x2070, 0);
-    Quad outer;
-    for (int i = 0; i < 4; i++) outer.f[i] = rd<uint32_t>(frame - 0x1eb0, 4 * i);
-    fill_rect(base, a0, a1, &outer, &track);
-
-    // element colour, each part n * (1/255)
-    constexpr uint32_t INV_255 = 0x3b808081u;
-    Quad colour;
-    colour.f[0] = f_mul(f_from_int(static_cast<int32_t>(red)), INV_255);
-    colour.f[1] = f_mul(f_from_int(static_cast<int32_t>(green)), INV_255);
-    colour.f[2] = f_mul(f_from_int(static_cast<int32_t>(blue)), INV_255);
-    colour.f[3] = f_mul(f_from_int(static_cast<int32_t>(alpha)), INV_255);
-
-    // inner rectangle: 2 units in on every side
-    const uint32_t x = f_add(outer.f[0], 0x40000000u);
-    const uint32_t y = f_add(outer.f[1], 0x40000000u);
-    const uint32_t w = f_sub(outer.f[2], 0x40800000u);
-    const uint32_t h = f_sub(outer.f[3], 0x40800000u);
-
-    const uint32_t packed = rd<uint32_t>(item, 0x10);
-    const uint32_t lo = packed & 0xffff, hi = packed >> 16;
-    counters[0] += 1;
-    counters[3] = packed;
-    counters[4] = alpha << 24 | red << 16 | green << 8 | blue;
-    const uint32_t page = u3h_active_page(base);
-    counters[7] = page;
-    if (page == 0x35957e36u) counters[5] += 1;
-    if (page == 0x6d627b29u) counters[6] += 1;
-    if (!lo) return 1;
-
-    // base fill: lo percent of the inner width, at least 1.0 wide
-    const uint32_t per_unit = f_mul(w, 0x3c23d70au);
-    uint32_t fill = f_mul(f_from_int(static_cast<int32_t>(lo)), per_unit);
-    if (f_less(fill, F_ONE)) fill = F_ONE;
-    Quad rect;
-    rect.f[0] = x; rect.f[1] = y; rect.f[2] = fill; rect.f[3] = h;
-    fill_rect(base, a0, a1, &rect, &colour);
-    counters[1] += 1;
-    if (!hi) return 1;
-
-    // second segment: the part the mods add, in a darker colour, right of the base fill
-    const uint32_t extra = f_mul(f_from_int(static_cast<int32_t>(hi) - static_cast<int32_t>(lo)), per_unit);
-    if (f_less(0, extra)) {
-        Quad dark;
-        rect.f[0] = f_add(x, fill); rect.f[1] = y; rect.f[2] = extra; rect.f[3] = h;
-        dark.f[0] = f_mul(colour.f[0], 0x3f4ccccdu);
-        dark.f[1] = f_mul(colour.f[1], 0x3f4ccccdu);
-        dark.f[2] = f_mul(colour.f[2], 0x3ecccccdu);
-        dark.f[3] = colour.f[3];
-        fill_rect(base, a0, a1, &rect, &dark);
-        counters[2] += 1;
-    }
-    return 1;
-}
 
 // 4.13: makes the multiplayer record inside the object a fresh one (the load state is not touched).
 extern "C" U3X_FN void u3x_stats_defaults(uintptr_t base, void *s, uint8_t *object) {

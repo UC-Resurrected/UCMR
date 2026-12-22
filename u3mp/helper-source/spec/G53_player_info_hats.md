@@ -76,7 +76,6 @@ Both parts use the private pieces of 2.3; each part writes its own copy under it
 | A | `u3x_np_taunt_want` | `void u3x_np_taunt_want(uintptr_t base, uint8_t *np)` | existing | `np`: a net player record or null |
 | A | `u3x_booster_skip` | `int u3x_booster_skip(uintptr_t base, void *s, uint64_t *regs)` | new (C `booster_skip119`) | `s`: the helper's state object; `regs`: value-stub block. Result always 0 |
 | A | `u3x_hat_mods` | `void u3x_hat_mods(uintptr_t base, void *s, uint8_t *np)` | new (C `hat_mods119`) | `np`: the net player whose modifier list was just rebuilt, or null |
-| A | `u3x_add_hat_mods` | `int u3x_add_hat_mods(uint8_t *np, const uint8_t *rows, int32_t row_count, uint32_t item, uint32_t slot, uint32_t *added)` | existing | see 4.7. Result 0, or -1 when the list is full. After this group only `u3x_hat_mods` calls it; the name and its C declaration stay |
 | B | `u3x_call8` | `uint64_t u3x_call8(uintptr_t fn, uint32_t f0, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t s0, uint64_t s1)` | existing | call bridge, 4.8 |
 | B | `u3x_stat_icon` | `uint8_t *u3x_stat_icon(uintptr_t base, void *s, uint32_t stat, uint32_t m)` | existing | `stat`: a stat id; `m`: the stat's multiplier as a float pattern. Result: a texture or null |
 | B | `u3x_hat_icon` | `uint8_t *u3x_hat_icon(uintptr_t base, void *s, uint8_t *np, int32_t i)` | existing | `np`: a net player or null; `i`: 0 or 1, which stat of the hat. Result: a texture or null |
@@ -328,37 +327,11 @@ rdx + rcx + 4; a count of 0 makes the game pass over the booster. rax (`regs[8]`
 
 ### 4.6 `u3x_hat_mods(base, s, np)` (kind 112)
 
-Appends the modifiers of the worn hat parts to the list the game has just rebuilt. In this order:
-
-1. Stop when ec[0] bit 6 is set. Stop when `np` is null.
-2. i = the slot of `np` (may be -1).
-3. Stop when the u8 at image 0x17d5c58 + 9 is 0, or the u32 at NGM + 0x6808 is 0.
-4. N = `u3x_netgame_cur(base, s)`. Stop when N is not null and the u32 at N + 0x6c is non-zero.
-5. Stop unless the code check of 0x784b20 passes and then that of 0x9952a0 (the second is only looked at when the
-   first passed).
-6. Stop when game function 0x73fbc0(NGM address) returns a zero byte.
-7. T = `u3x_sym_table(s, 0xb8a3581b)`. Stop when T is null, or when i >= 0 and "hat stats off" of info[i] is
-   non-zero.
-8. ec[48] + 1.
-9. L = game function 0x784b20(`np`, 0). Stop when L is null.
-10. count = the s32 at T, rows = the pointer at T + 8. Stop when rows is null.
-11. For look slot k = 2, 3, 4, 5, 6 in this order: R = game function 0x9952a0(0, L[0], L[1], k - 2, L[k]). When R
-    is null, go on with the next k. Otherwise call `u3x_add_hat_mods(np, rows, count, the u32 at R, k, the address
-    of ec[47])`; when it returns a negative value: ec[49] + 1 and stop (the remaining slots are not looked at).
+Described in `S16_emblem_look.md`, 5 (written again in December 2026).
 
 ### 4.7 `u3x_add_hat_mods(np, rows, row_count, item, slot, added)`
 
-For every row r = 0 .. `row_count` - 1 (none when `row_count` <= 0) whose item id equals `item`, in row order (ALL
-matching rows, not only the first): with n = the row's pair count and Q = its pair pointer, for pair j = 0 ..
-n - 1 in order (none when n <= 0 or Q is null):
-
-- when the list count (u32 at `np` + 0x84c) is 16 or more: return -1 at once (what was added before stays);
-- otherwise the entry at `np` + 0x850 + 16 · count gets: +0 = the pair's stat id, +4 = the pair's value word,
-  +8 = `slot`, +0xc = 4, +0xd = 0 (its bytes +0xe and +0xf are left as they are); the list count grows by 1; the
-  u32 at `added` grows by 1.
-
-Return 0 when all rows are done. The "list full" test is made only when there is a pair to add: a full list and no
-matching pair gives 0.
+Gone in December 2026; its work is part of `u3x_hat_mods` (`S16_emblem_look.md`, 5).
 
 ### 4.8 `u3x_call8(fn, f0, a0 .. a5, s0, s1)`: the call bridge
 
@@ -391,18 +364,7 @@ The class is worked out only after step 2 succeeded; no game call is made before
 
 ### 4.10 `u3x_hat_icon(base, s, np, i)`
 
-The texture of the icon for stat number `i` of the hat that net player `np` wears, or null. In this order:
-
-1. `np` null → null. Code check of 0x784b20, then of 0x9952a0 (only when the first passed); a failed check → null.
-2. L = game function 0x784b20(`np`, 0) (called before the table is looked up).
-3. T = `u3x_sym_table(s, 0xb8a3581b)`.
-4. k = the slot of `np`. When k >= 0: `u3h_np119()` and "hat stats off" of info[k]; non-zero → null. (No
-   `u3h_np119` call when k is -1.) Then: T null → null; L null → null.
-5. R = game function 0x9952a0(0, L[0], L[1], 0, L[2]) (the hat: part slot 0). Null → null.
-6. count = the s32 at T, rows = the pointer at T + 8; rows null → null.
-7. The FIRST row (in row order) whose item id equals the u32 at R decides; no such row → null. For that row:
-   `i` not below its pair count (signed comparison) → null; its pair pointer null → null; otherwise return
-   `u3x_stat_icon(base, s, stat id of pair i, value word of pair i)`.
+Described in `S16_emblem_look.md`, 5 (written again in December 2026).
 
 ### 4.11 `u3x_hat_icon_count(base, s, regs)` (kind 122)
 
@@ -464,12 +426,7 @@ Part A:
 5. Booster skip: switch; null record; other id; right id with game type 0x13 / other / no net game (0); the net
    game call only in the last three; the word behind `regs[6]` + `regs[7]` + 4 reads 0; other registers kept;
    result 0 always.
-6. Hat modifiers: each stop of 4.6 on its own, with the calls made before it (and none after); hat stats off
-   with slot >= 0 and with a foreign `np` (slot -1: goes on); item null for some slots; table with no, one and
-   several matching rows; a row with null pairs or a count <= 0; list already holding 0, 14, 15, 16 entries (stop
-   in the middle of a row; ec[49]; later slots not asked); entry bytes +0xe / +0xf kept; ec[47], ec[48].
-7. `u3x_add_hat_mods` alone: `row_count` 0 and negative; full list without a matching pair (0); random tables.
-
+6. Hat modifiers: `S16_emblem_look.md`, 5.
 Part B:
 8. Bridge: random arguments; a callee that records rdi .. r9, xmm0 and the stack words and returns a 64-bit
    value; rsp alignment.
@@ -499,11 +456,7 @@ Part B:
 5. 4.4 asks for the taunt of a player whose info was never received (taunt 0), once per
    call of a site.
 6. 4.5 always returns 0; its effect is only the two changed registers.
-7. 4.6 looks up the table before the look; 4.10 fetches the look (a game call) before the table. 4.6 uses every
-   matching row, 4.10 only the first.
-8. 4.6 stops for the whole player when the list is full in the middle of a part (PS3 1.19 has no such limit and
-   would write past the list; the limit and ec[49] are the helper's own).
-9. 4.10 accepts a negative `i` (it passes the count test and reads before the pairs); no caller passes one.
+7. (gone)
 10. The card looks every icon up twice per frame (count and draw), and the count site can see a texture that is
     not loaded yet (null) which the draw site then gets: the count and the drawn icons may differ for a frame.
 11. 4.12 reads the slot rectangle from ec[106..109], which another stub fills only when the game reaches
@@ -543,9 +496,7 @@ cases equal). Facts only.
    of scenario 9 including both zeros, infinities and NaNs). The old classification was probed from the old code at
    run time: three, five and four ids in the three classes, and none of 20000 random ids belongs to a class. How
    the export gets the twelve ids: section 7, question 1.
-2. **`u3h_np119` in 4.6.** The new 4.6 reaches the info array through `u3h_np119()` (one call, only when the table
-   was found and the slot is not -1); the old C function read its own array directly. `u3h_np119` reads nothing, so
-   this call is free; nothing else in 4.6 differs.
+2. (gone)
 3. **Code checks (3.6).** The new code compares the twelve bytes itself in both parts; the result is the same as
    with `u3h_mp_code_is` for a change of any one of the twelve bytes. 0x1272c90 is called without a check (6.4).
 4. **Zero word (4.5).** The new code's zero word is a 4-byte read-only constant of the helper; after a skip,
@@ -558,8 +509,6 @@ cases equal). Facts only.
    no x87 instruction; the results equal the old ones bit for bit.
 7. **Section 6.** Every item that can be seen off-line was observed as described: rank / flag / "processed" stored
    (6.1), bit 3 only set (6.2), the raw hat-off byte in info and in ec[43] (6.3), the unchecked truth-bit writer
-   (6.4), the ask with taunt 0 for a never-received slot (6.5), result 0 always (6.6), table-before-look in 4.6 and
-   look-before-table in 4.10, all rows in 4.6 and the first row in 4.10 (6.7), the stop in the middle of a part at 16
-   entries with bytes +0xe / +0xf kept (6.8), `i` = -1 reading before the pairs (6.9), the slot rectangle read once
+   (6.4), the ask with taunt 0 for a never-received slot (6.5), result 0 always (6.6), the slot rectangle read once
    from ec[106..109] (6.11), only the two defined words of the Size block (6.12). 6.10 and the look of the icons
    need the live game.

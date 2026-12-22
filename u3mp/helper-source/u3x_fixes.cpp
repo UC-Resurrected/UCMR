@@ -80,23 +80,6 @@ struct Line {
 namespace {
 template <typename R, typename... A> R game_call(uintptr_t address, A... args) { return reinterpret_cast<R (*)(A...)>(address)(args...); }
 template <typename T> T &at(uintptr_t address) { return *reinterpret_cast<T *>(address); }
-// x87 float helpers (this part is built without SSE, like the C): constants load from an immediate so nothing lands in
-// .rodata.cst4
-[[gnu::always_inline]] inline float x87_const(uint32_t u) {
-    float r;
-    __asm__("flds %1" : "=t"(r) : "m"(u));
-    return r;
-}
-[[gnu::always_inline]] inline float x87_float(uint32_t u) {
-    float r;
-    __builtin_memcpy(&r, &u, 4);
-    return r;
-}
-[[gnu::always_inline]] inline uint32_t x87_bits(float f) {
-    uint32_t u;
-    __builtin_memcpy(&u, &f, 4);
-    return u;
-}
 }  // namespace
 
 // A game function at image offset OFF is called as game_call<Result>(base + OFF, args...); game data at image offset
@@ -210,7 +193,6 @@ R2_IMPORT void u3h_onb_addr_reset(void);                                        
 // G41-G52, G61, S06 (r2 entry prototypes): the reimpl2 entries of these groups are defined in their r2 blocks
 // The reimpl2 entries of these groups are defined in their r2 blocks at the end of the file (in their own namespaces);
 // these global prototypes make them visible to the older code above them and to the other groups.
-struct U3xKill;
 // the C part's new exports these groups call (hidden, as U3H_IMPORT declares the others)
 extern "C" __attribute__((visibility("hidden"))) uint32_t u3h_layer_range_first(void);
 extern "C" __attribute__((visibility("hidden"))) const char *u3h_civ_package(int which);
@@ -227,7 +209,6 @@ extern "C" int u3x_coop_spectate(uintptr_t base, void *s, uint8_t *p, uint8_t *m
 extern "C" int u3x_counter_ring_site(uintptr_t b, const uint64_t *r);
 extern "C" int u3x_death_anim_check(uintptr_t base, void *s, const uint64_t *blk);
 extern "C" int u3x_double_points(uintptr_t base, const uint8_t *np);
-extern "C" int u3x_f4_submesh(uintptr_t base, uint64_t *r);
 extern "C" int u3x_float_equal(uint32_t a, uint32_t b);
 extern "C" int u3x_gt_base_read(uintptr_t base, uint8_t *sub, void *b);
 extern "C" int u3x_h08_handle_ok(const uint8_t *h);
@@ -352,8 +333,6 @@ extern "C" void u3x_kr_37a4bc(uintptr_t base, void *s, uint8_t *S, uint8_t *knp)
 extern "C" void u3x_kr_37a914(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
 extern "C" void u3x_kr_37ab00(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info);
 extern "C" void u3x_kr_3817b8(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info, int team_mode);
-extern "C" void u3x_kr_aftermath(U3xKill *k);
-extern "C" void u3x_kr_counted(U3xKill *k);
 extern "C" void u3x_kr_port(uintptr_t base, uint8_t *info, void *s);
 extern "C" void u3x_kr_prof_add(uintptr_t base, const uint8_t *np, uint32_t n, uint32_t amount);
 extern "C" void u3x_kr_stat(uintptr_t base, void *s, uint32_t id, uint32_t amount, uint8_t *np);
@@ -1821,29 +1800,78 @@ struct MemberInfo { const char *name; uint32_t id, nat, length; const uint8_t *d
 // appended with its data copied into the game's heap 0x14, so the game's readers free it as usual. Sending goes
 // through the active backend. Messages are at most 0x1fb bytes.
 extern "C" void u3x_a0_msg(uint32_t dir, uint32_t via, uint32_t type, const void *who, const void *d, uint32_t n);   // v7.253 A0 (xp block)
-extern "C" U3X_FN int32_t u3x_queue_post(uintptr_t base, const uint8_t *id, uint32_t type, const void *data, uint32_t length) {
-    uint32_t &count = at<uint32_t>(base + 0x1b6d3c0);
-    if (length + 4 >= 0x200 || count == 0x40) return -1;
-    uint8_t *e = reinterpret_cast<uint8_t *>(base + 0x1b6d3d0) + count * 0x40;
-    for (int k = 0; k < 0x24; ++k) e[k] = id[k];
-    *reinterpret_cast<uint32_t *>(e + 0x24) = 0;   // v7.302: no connection (the slot may hold an old one)
-    *reinterpret_cast<uint32_t *>(e + 0x28) = type;
-    *reinterpret_cast<uint32_t *>(e + 0x38) = length;
-    *reinterpret_cast<uint64_t *>(e + 0x30) = 0;
-    if (length) {
-        uint32_t heap[4];   // the heap id 0x14, then zeros (set one by one: an initialiser list would be a .rodata constant)
-        heap[0] = 0x14;
-        heap[1] = heap[2] = heap[3] = 0;
-        uint8_t *copy_ = game_call<uint8_t *>(base + 0xd9eae0, static_cast<uint64_t>(length), static_cast<void *>(heap), uint64_t{8});
-        if (!copy_) return -1;
-        for (uint32_t k = 0; k < length; ++k) copy_[k] = static_cast<const uint8_t *>(data)[k];
-        *reinterpret_cast<uint8_t **>(e + 0x30) = copy_;
+// December 2026, written from spec/S14_late_join.md only; copy: reimpl2/S14/part.cpp
+// ===== r2 begin late-join/part.cpp (1 of 4: message queue) =====
+// ---------------------------------------------------------------------------------------------------------------------
+// 1. A message that did not come by one of the game's connections goes into the game's message queue.
+
+extern "C" void u3x_a0_msg(uint32_t dir, uint32_t via, uint32_t type, const void *who, const void *d, uint32_t n);
+
+namespace queue_post_part {
+
+constexpr uintptr_t QUEUE_COUNT = 0x1b6d3c0, QUEUE = 0x1b6d3d0, ALLOCATE = 0xd9eae0;
+constexpr uint32_t QUEUE_ROOM = 64;
+constexpr uint32_t LONGEST = 507;
+constexpr uint32_t MESSAGE_HEAP = 0x14;   // the game gives a handled message's bytes back to this heap
+constexpr int QUEUED_WORD = 97;
+
+struct Message {
+    uint8_t sender[0x24];
+    uint32_t connection;
+    uint32_t type;
+    uint32_t unused_2c;
+    uint8_t *bytes;
+    uint32_t length;
+    uint32_t unused_3c;
+};
+static_assert(sizeof(Message) == 0x40 && __builtin_offsetof(Message, connection) == 0x24);
+static_assert(__builtin_offsetof(Message, bytes) == 0x30 && __builtin_offsetof(Message, length) == 0x38);
+
+// a block of the message heap with a copy of the bytes, or null when the heap is full
+[[gnu::always_inline]] inline uint8_t *keep_copy(uintptr_t base, const void *data, uint32_t length) {
+    alignas(16) uint32_t heap[4];
+    heap[0] = MESSAGE_HEAP;
+    heap[1] = heap[2] = heap[3] = 0;
+    uint8_t *const block = game_call<uint8_t *>(base + ALLOCATE, uint64_t{length}, &heap[0], uint64_t{8});
+    if (block) {
+        // one instruction instead of a loop: the compiler may turn a loop into a call of memcpy, which does not exist
+        void *to = block;
+        uint64_t left = length;
+        __asm__ volatile("rep movsb" : "+D"(to), "+S"(data), "+c"(left) : : "memory");
     }
-    u3x_a0_msg(0, 0, type, id, data, length);   // v7.253 A0: "msg in np" (RPCN message)
-    ++count;
-    ++ext_ea()[97];
+    return block;
+}
+
+[[gnu::always_inline]] inline int32_t post(uintptr_t base, const uint8_t *id, uint32_t type, const void *data, uint32_t length) {
+    uint32_t &count = at<uint32_t>(base + QUEUE_COUNT);
+    if (count >= QUEUE_ROOM || length > LONGEST) return -1;
+
+    uint8_t *bytes = nullptr;
+    if (length) {
+        bytes = keep_copy(base, data, length);
+        if (!bytes) return -1;
+    }
+
+    // every field is written: the entry can still hold an old message
+    Message &message = at<Message>(base + QUEUE + count * sizeof(Message));
+    __builtin_memcpy_inline(message.sender, id, sizeof message.sender);
+    message.connection = 0;
+    message.type = type;
+    message.bytes = bytes;
+    message.length = length;
+    count = count + 1;
+
+    ext_ea()[QUEUED_WORD] += 1;
+    u3x_a0_msg(0, 0, type, id, bytes, length);
     return 0;
 }
+
+}  // namespace queue_post_part
+
+extern "C" U3X_FN int32_t u3x_queue_post(uintptr_t base, const uint8_t *id, uint32_t type, const void *data, uint32_t length) {
+    return queue_post_part::post(base, id, type, data, length);
+}
+// ===== r2 end late-join/part.cpp (1 of 4: message queue) =====
 extern "C" int u3x_xp_send_check(const uint8_t *id, uint32_t type, const void *data, uint32_t *length);   // v7.245 xp block
 extern "C" U3X_FN int32_t u3x_queue_send(uintptr_t base, const uint8_t *id, uint32_t type, const void *data, uint32_t length) {
     if (length + 4 >= 0x200) return -1;
@@ -2178,12 +2206,9 @@ U3H_IMPORT int32_t *u3h_fi_list_selection(void);
 U3H_IMPORT const char *u3h_fi_ago(uintptr_t base, void *s, uint32_t seconds);
 }
 
-// ===== v7.152: next batch, part 1 (submesh draw diagnostic, spotted flags) =====
+// ===== v7.152: next batch, part 1 (spotted flags) =====
 
 extern "C" {
-U3H_IMPORT uint8_t *u3h_f4_state(void);
-U3H_IMPORT uint32_t *u3h_f4_current(void);
-U3H_IMPORT volatile uint8_t *u3h_f4_entry(uint8_t *instance);
 U3H_IMPORT uint8_t *u3h_spot_flags(void);
 U3H_IMPORT uint8_t *u3h_netgame(uintptr_t base, void *s);
 }
@@ -3892,20 +3917,14 @@ extern "C" U3X_FN void u3x_guest_load_pages(uintptr_t base, void *s) {
 }
 
 // ---- The match loading page's start box: this PC's own load in percent (v7.276) ----
-// PS3 1.19 (0x3525dc) and PS4 (datasource enum 0x53 = 0x75ba00, the box of the match loading page 0x69e10dad) answer
-// the box text while the box state (PS4 0x17d6060) is 1, that is in net states 0x2c..0x2f: "LOADING N%" (text
-// 0xcd71823a, "%s %i%%") with N from the levels of the selected net game's map row, and "Waiting for players..." (text
-// 0xf1d14e49) from N = 99 on. On the PC those levels are in after about a second, the rest of 0x2e is the kit and actor
-// levels and 0x2f waits for the other players, so the box said "Waiting for players..." almost from the start (and a
-// custom game's map comes from the custom game table, not from the net game's own map row).
-// Here (owner's choice, 2026-12-01) N is this PC's whole own load: every level the level manager (0x1afcf10) waits for
-// before it lets 0x2e end (0x10ee0e0: the wanted lists +0x28 / +0x30 and +0x38 / +0x40, 0x18-byte items with the level
-// name id at +8, looked up with 0x10eb1d0 / 0x10eb380), each counted as the game counts a level (loaded parts 0x10f6530
-// over +0x100 + +0x78, or the three counts of +0x110, plus 1; a missing level 0 of 0x1e; state 8 or 0xc = all in).
-// Levels already in when 0x2e begins are left out by scaling from the value at its start. 0x2c / 0x2d (the match levels
-// are not asked for yet) show 0 %, 0x2e at most 99 %, 0x2f "Waiting for players..."; every other answer and every other
-// box state (countdown, play) stays the game's own. The widget is retagged to the helper (enum 0xcf, tag "LAN" 0x53)
-// when the menu loads; the answer runs the game's source first and keeps the dispatcher's gate (u3h_gate_closed).
+// The box (source 0x75ba00, page 0x69e10dad) said "Waiting for players..." almost from the start, because the game counts only
+// the map's own levels, and on PC those are in after a second. Here (owner's choice, 2026-12-01) the percentage stands for
+// everything this PC has to load before the match can go on: all levels the level manager 0x1afcf10 waits for (lists +0x28 /
+// +0x30 and +0x38 / +0x40, items of 0x18 bytes with the level's id at +8; a level is found with 0x10eb1d0 / 0x10eb380, state 8
+// or 0xc = loaded). A level counts by its loaded parts, as the game counts it. What was loaded before the loading began does
+// not count. Net states 0x2c and 0x2d (nothing asked for yet) show 0 %, 0x2e at most 99 %, 0x2f "Waiting for players..."
+// (0xf1d14e49). The text "LOADING N%" is 0xcd71823a. All other answers of the box, such as the countdown, stay the game's own.
+// The box is retagged to the helper (0xcf, tag "LAN" 0x53) when the menu loads.
 namespace loadbox {
 constexpr uintptr_t NET_STATE = 0x1b68810, BOX_STATE = 0x17d6060, LEVELS = 0x1afcf10, EMPTY_TEXT = 0x13ac250;
 constexpr uintptr_t TEXT_BUFFER = 0x1b676f0;   // the game's formatter writes here
@@ -4038,37 +4057,26 @@ extern "C" U3X_FN bool u3x_host_record_there(uintptr_t base, uint32_t host_id) {
     return u3x_live_match_player(base, host_id, 0) != nullptr;
 }
 
-// ---- Matchmaking start: HUD, in-game sound, remote kits, player infos (TDM retest on v7.262, both PCs) ----
-// Seen in matchmaking only (custom games are fine): no HUD and no in-game sound on either PC, the other player drawn
-// only as a floating weapon (collision fine), and the guest never takes a player info of the host ("looks fresh for 0
-// of 1" with 10 PlayerInfo in).
+// ---- Matchmaking start: HUD, in-game sound, the others' clothes, their player infos ----
+// After Find Game (not in custom games) a match could start without HUD and sound, the other player could be a floating
+// weapon, and a guest never got the host's looks.
 //
 // (1) u3x_mm_play_tick(base), once per frame, in or out of a net game:
-//  a) HUD / sound. The match loading page's 0x30 step (handler 0x6a7310, case 0x30 at 0x6a7a62; the late-join twin
-//     in 0x74bbb0 has the same block) is the only place where the menu goes into play mode. It sets the start gate
-//     NET +0x408 = 3, closes the menu's open overlay (MENU +0x898), runs the match setup stage 3 (0x72b570), sends
-//     0x9f2aeafb / 0xd3b86d60 to the object keyed 0x6e51b48f, puts the menu into mode 5 (MENU +8 = 5, +0xdb8 = 1.0)
-//     unless it is in mode 0, 5 or 6, and sends {150} to that object. A guest can also reach play through the host's
-//     StartGame (0x67e980 sets 0x1d without any of it). On the guest's log the state went 0x30 -> 0x1d right on
-//     StartGame, 1.3 s after its own countdown was over, so its step did not run. Here, on the first frame of 0x1d
-//     after 0x30 in a match room, with the gate still below 3 (not 3 = the step ran, not 4 = late join), that block
-//     runs as the game wrote it, minus the stage 3 call that the start already made.
-//  b) remote kits. A kit part is drawn only when its package was loaded when the part was put on (the lobby
-//     re-dress, G59 h01, even puts an empty name for an unloaded part). In matchmaking the remote player's kit packages
-//     are logged in at 0x30, about 1 s before play (custom games want them during the load screens, which wait for
-//     them), so a remote character built at the start shows its weapon only. Story skins stream in with their
-//     placeholder and were fine in the v7.261 run. Here, for every remote net player during play: when its Player
-//     character is new and one of its worn parts (+0x1b80, 11 names) is not loaded yet, the character is dressed again
-//     once all of them are loaded, with the same calls as the lobby re-dress (parts 0..9 0xbc8630, part 10 and the
-//     rebuild 0xbcb7c0, model-changed message 0x80e056d1 to its sub-object, look colours 0xbc9e50). Once per character.
+//  a) HUD and sound. The menu goes into play mode only in net state 0x30 of the loading page. When the host starts the match
+//     first, a guest jumps from 0x30 to 0x1d without that. Then the helper does it on the first frame of 0x1d in a match room:
+//     start gate net +0x408 = 3, the open overlay (menu +0x898) closed, menu mode 5 (+8 = 5, +0xdb8 = 1.0) and the messages
+//     0x9f2aeafb, 0xd3b86d60 and {150} to the object 0x6e51b48f. Only while the gate is below 3: 3 = already done, 4 = joined
+//     late.
+//  b) The others' clothes. A part is drawn only when its package was loaded at the moment it was put on. In matchmaking the
+//     packages come about 1 s before the match, so a character made at the start had only its weapon. For every new character
+//     with a part that is not loaded (+0x1b80, 11 names) the helper waits until all of them are there and dresses it again,
+//     once, as in the lobby (parts 0 to 9 0xbc8630, part 10 0xbcb7c0, message 0x80e056d1, colours 0xbc9e50).
 // boot.log lines "U3MP online: mm play: ...".
 //
-// (2) u3x_pinfo_unlock(rec): the host's start player list (process 0x712010, "event 23") writes the word 0x0101 at
-//     record +0x365 (info received + a lock byte at +0x366, 0x712659), and the PlayerInfo process 0x709a90 drops every
-//     later info for that record (cmp record +0x366 at 0x709b75). The list carries team and loadout but not the looks
-//     (+0x620). A guest's host record is made after the host's lobby info went by, so the guest's asks (0x106) all came
-//     back to a locked record. To be called right before each ask of the player-info pull (u3x_pinfo_pull_tick): the
-//     answer is then processed (looks, info), the PS3 rule "ask once the record exists".
+// (2) u3x_pinfo_unlock(rec): the host's list of players at the start marks a guest's record as "info received" and locks it
+//     (+0x365, +0x366). The list has team and loadout but not the looks (+0x620), and a locked record takes no later info, so
+//     the guest's own questions (0x106) were answered in vain. Called right before each question (u3x_pinfo_pull_tick), so
+//     that the answer counts.
 namespace mm_play {
 constexpr uintptr_t NET_STATE = 0x1b68810, NET = 0x17d5c58, MENU = 0x17bd080, MATCH = 0x17d6420, NGM = 0x17cb060;
 constexpr uintptr_t OBJECTS = 0x1b3ee70, LEVEL_MANAGER = 0x1afcf10, EMPTY_TEXT = 0x13ac250, NAME_ID_FN = 0x1702720;
@@ -4547,16 +4555,47 @@ extern const uintptr_t PS, MS;
 inline uint8_t *sess(uintptr_t base, uintptr_t offset);
 }
 namespace xp { bool session_ps3(const uint8_t *session); }
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (1 of 13: used by several chapters) =====
+// ---- used by several chapters ---------------------------------------------------------------------------------------
+namespace {
+namespace menu_bits {
+
+// the bit pattern of a float constant, worked out by the compiler
+consteval uint32_t bits(float value) { return __builtin_bit_cast(uint32_t, value); }
+
+constexpr uint32_t not_listed = 0xffffffffu;
+
+// Where a table of HUD pictures has the picture `id`: the number of its first entry, or not_listed.
+[[gnu::always_inline]] inline uint32_t find_picture(const uint8_t *table, uint32_t id) {
+    const uint8_t *entries = table ? rd<const uint8_t *>(table, 8) : nullptr;
+    if (!entries) return not_listed;
+    const uint32_t count = rd<uint16_t>(table, 2);
+    for (uint32_t i = 0; i < count; i++)
+        if (rd<uint32_t>(entries, i * 0x28 + 8) == id) return i;
+    return not_listed;
+}
+
+// eight bytes from any address, also one that is not a multiple of 8
+[[gnu::always_inline]] inline uint64_t read_u64(const uint8_t *from) {
+    uint64_t value;
+    __builtin_memcpy(&value, from, sizeof value);
+    return value;
+}
+
+}  // namespace menu_bits
+}  // namespace
+// ===== r2 end menu-bits/part.cpp (1 of 13: used by several chapters) =====
 namespace r2_G39::g39p1 { extern const uint32_t SP_PROTO_SID; }
 namespace r2_S02::s02 { extern const uint32_t SID_PROTO; }
 namespace r2_G49::g49c {
 extern const uintptr_t GAME_CMD_LIST;
-extern const uint32_t CMD_CAPACITY, MAX_NOTES, ANIM_TENSE_IDLE, ANIM_BINDPOSE;
-extern const int32_t MAX_LAYERS;
+extern const uint32_t CMD_CAPACITY;
 inline uint32_t *ec();
 void pack_actor_frame(uintptr_t base, uint8_t *bs, uint8_t *actor);
 bool pack_camera(uintptr_t base, uint8_t *bs, uint8_t *actor);
 bool not_found(uint32_t id);
+bool send_animations(uintptr_t base, uint8_t *bs, const uint8_t *words, uint32_t count, uint8_t **tabs, int32_t player, int32_t limit, bool wide);   // block pose-stream
 }
 extern "C" uint8_t *u3x_art_tab(uint8_t *group);
 extern "C" int32_t u3x_tab_find(uint8_t *table, uint32_t id);
@@ -4670,7 +4709,6 @@ U3X_FN bool u3x_shared_animation_notes(uintptr_t base, Notes &notes, uint8_t **t
     return true;
 }
 
-template<class Notes, class List>
 U3X_FN uint32_t u3x_pack_network_pose(uintptr_t base, uint8_t *msg, uint8_t *bs, uint8_t *actor, uint8_t **tabs, int32_t param5,
                      int32_t param6, uint8_t **buf) {
     using namespace r2_G49::g49c;
@@ -4699,22 +4737,7 @@ U3X_FN uint32_t u3x_pack_network_pose(uintptr_t base, uint8_t *msg, uint8_t *bs,
     pack_actor_frame(base, bs, actor);
     if ((rd<uint32_t>(msg, 0x148) & 1) && !pack_camera(base, bs, actor)) return 0;
 
-    Notes notes;
-    for (uint32_t i = 0; i < MAX_NOTES; i++) notes.index[i] = notes.group[i] = notes.use[i] = notes.sid[i] = notes.gsid[i] = 0;
-    notes.wide = wide;
-    for (int32_t i = 0; i < MAX_LAYERS; i++) notes.total[i] = 0;
-    notes.entries = 0;
-    notes.uses = 0;
-    const List list = {words, n, 0};
-    if (!collect(base, list, tabs, param5, param6, &notes)) return 0;
-    if (notes.uses > 63 || notes.entries >= 32) {
-        ec()[70] += 1;
-        return 0;
-    }
-    if (wide && !u3x_shared_animation_notes(base, notes, tabs, param5 ? ANIM_TENSE_IDLE : ANIM_BINDPOSE)) return 0;
-    write_table(bs, &notes);
-    write_commands(base, bs, list, param6, &notes, tabs);
-    return rd<uint32_t>(bs, 8);
+    return send_animations(base, bs, words, n, tabs, param5, param6, wide) ? rd<uint32_t>(bs, 8) : 0;
 }
 // End of multiplayer pose packing.
 
@@ -5002,49 +5025,71 @@ extern "C" void u3x_lan_netinit(uintptr_t base, void *s);
 extern "C" U3H_IMPORT int u3h_mp_natives_ok(uintptr_t base);
 extern "C" U3H_IMPORT void u3h_boot_line(uintptr_t base, const char *line);
 
-namespace split_entry {
-// The second local player's profile (profile object 1). PS3 1.19 signs a second local player in without an account of
-// its own as a guest of player 1: profile 1 gets publish off (a guest's progress is never saved) and is reset, takes a
-// copy of player 1's multiplayer record, counts as loaded, has the "first online connect done" flag of the record set,
-// gets its loadout checked against its unlocks and its unlocks worked out, and the member data is built again (the
-// guest's id and levels go into it). Signing out resets profile 1 and builds the member data again. PS4 has no guest
-// sign-in, so profile 1 stayed reset and unloaded: the guest played with defaults that no check had seen.
-constexpr uintptr_t GUEST_PROFILES = 0x17dd610, GUEST_PROFILE_SIZE = 0x7b00, GUEST_RECORD = 0x248;
-constexpr uintptr_t GUEST_LOAD_STATE = 0x7ae8, GUEST_SLAVE = 0x7afc, GUEST_CONNECTED = 0x1608;
-constexpr uint32_t GUEST_RECORD_SIZE = 0x2828, GUEST_LOADED = 3;
-constexpr uintptr_t GUEST_FN_RESET = 0x780cc0;      // (profile, apply): the three records to defaults, states 0
-constexpr uintptr_t GUEST_FN_SLAVE = 0x77ee70;      // (profile, slave byte as it is, publish off)
-constexpr uintptr_t GUEST_FN_VALIDATE = 0x77fb80;   // (profile): loadout items not unlocked -> defaults
-constexpr uintptr_t GUEST_FN_UNLOCKS = 0x7bd0b0;    // (unlock manager, user)
-constexpr uintptr_t GUEST_UNLOCK_MANAGER = 0x17f3068;
-constexpr uintptr_t GUEST_MEMBER_DATA = 0x74c980;   // builds this machine's member data and gives it to both sessions
-U3X_RO const char guest_line_in[] = "Uncharted 3: splitscreen: player 2 in as ";
-U3X_RO const char guest_line_profile[] = ", profile 1 = player 1's record (not saved), loaded ";
-U3X_RO const char guest_line_out[] = "Uncharted 3: splitscreen: player 2 out, profile 1 reset";
+// December 2026, written from spec/S14_late_join.md only; copy: reimpl2/S14/part.cpp
+// ===== r2 begin late-join/part.cpp (2 of 4: guest profile) =====
+// ---------------------------------------------------------------------------------------------------------------------
+// 2. The second player on this PC plays as a guest with player 1's record, and gives it back when they leave.
 
-U3X_FN void u3x_guest_profile(uintptr_t base, bool in) {
-    uint8_t *p0 = at<uint8_t *>(base + GUEST_PROFILES);
-    if (!p0 || !u3h_mp_natives_ok(base)) return;
-    uint8_t *p1 = p0 + GUEST_PROFILE_SIZE;
-    if (in) game_call<void>(base + GUEST_FN_SLAVE, p1, static_cast<int32_t>(p1[GUEST_SLAVE]), static_cast<int32_t>(1));
-    game_call<void>(base + GUEST_FN_RESET, p1, static_cast<int32_t>(0));
-    if (in) {
-        for (uint32_t i = 0; i < GUEST_RECORD_SIZE; ++i) {
-            p1[GUEST_RECORD + i] = p0[GUEST_RECORD + i];
-            __asm__ volatile("");   // a plain loop (no library call)
-        }
-        at<uint32_t>(reinterpret_cast<uintptr_t>(p1) + GUEST_LOAD_STATE) = GUEST_LOADED;
-        at<uint32_t>(reinterpret_cast<uintptr_t>(p1) + GUEST_RECORD + GUEST_CONNECTED) = 1;
-        game_call<void>(base + GUEST_FN_VALIDATE, p1);
-        game_call<void>(base + GUEST_FN_UNLOCKS, base + GUEST_UNLOCK_MANAGER, static_cast<int32_t>(p1[GUEST_SLAVE]));
-    }
-    game_call<void>(base + GUEST_MEMBER_DATA);
-    Line l;
-    if (in) l.s(guest_line_in).s(reinterpret_cast<const char *>(base + r2_S09::s09a::SECOND_USER)).s(guest_line_profile)
-               .d(at<uint32_t>(reinterpret_cast<uintptr_t>(p1) + GUEST_LOAD_STATE) == GUEST_LOADED);
-    else l.s(guest_line_out);
-    u3h_boot_line(base, l.z());
+extern "C" int u3h_mp_natives_ok(uintptr_t base);
+extern "C" void u3h_boot_line(uintptr_t base, const char *line);
+
+namespace split_entry {
+namespace guest_profile_part {
+
+// image offsets
+constexpr uintptr_t FIRST_PROFILE = 0x17dd610, GUEST_NAME = 0x17f2f98, UNLOCKS = 0x17f3068;
+constexpr uintptr_t SEND_MEMBER_DATA = 0x74c980, SWITCH_PUBLISHING = 0x77ee70, CHECK_LOADOUT = 0x77fb80;
+constexpr uintptr_t RESET_PROFILE = 0x780cc0, UPDATE_UNLOCKS = 0x7bd0b0;
+// profile offsets
+constexpr uintptr_t PROFILE_SIZE = 0x7b00;
+constexpr uintptr_t MP_RECORD = 0x248, MP_RECORD_SIZE = 0x2828;
+constexpr uintptr_t FIRST_CONNECTION_DONE = 0x1850, LOAD_STATE = 0x7ae8, USER_INDEX = 0x7afc;
+
+constexpr uint32_t LOADED = 3;
+
+U3X_RO const char out_line[] = "Uncharted 3: splitscreen: player 2 out, profile 1 reset";
+U3X_RO const char in_as[] = "Uncharted 3: splitscreen: player 2 in as ";
+U3X_RO const char in_loaded[] = ", profile 1 = player 1's record (not saved), loaded ";
+
+// the guest's profile becomes a loaded profile with player 1's record of this moment
+[[gnu::always_inline]] inline void fill(uintptr_t base, uint8_t *guest, const uint8_t *player1) {
+    __builtin_memcpy_inline(guest + MP_RECORD, player1 + MP_RECORD, MP_RECORD_SIZE);
+    *reinterpret_cast<uint32_t *>(guest + FIRST_CONNECTION_DONE) = 1;
+    *reinterpret_cast<uint32_t *>(guest + LOAD_STATE) = LOADED;
+
+    const int32_t user = guest[USER_INDEX];
+    game_call<void>(base + SWITCH_PUBLISHING, guest, user, int32_t{1});
+    game_call<void>(base + CHECK_LOADOUT, guest);   // can change the record, so the unlocks come after it
+    game_call<void>(base + UPDATE_UNLOCKS, reinterpret_cast<void *>(base + UNLOCKS), user);
 }
+
+[[gnu::always_inline]] inline void change(uintptr_t base, bool in) {
+    uint8_t *const player1 = at<uint8_t *>(base + FIRST_PROFILE);
+    if (!player1 || !u3h_mp_natives_ok(base)) return;
+    uint8_t *const guest = player1 + PROFILE_SIZE;
+
+    game_call<void>(base + RESET_PROFILE, guest, int32_t{0});
+    if (in) fill(base, guest, player1);
+    game_call<void>(base + SEND_MEMBER_DATA);   // last: the other PCs are told about the finished profile
+
+    if (!in) {
+        u3h_boot_line(base, out_line);
+        return;
+    }
+    // the load state is read again here: the game takes it back when it does not like the record
+    const uint32_t loaded = rd<uint32_t>(guest, LOAD_STATE) == LOADED ? 1 : 0;
+    Line line;
+    line.s(in_as).s(reinterpret_cast<const char *>(base + GUEST_NAME)).s(in_loaded).d(loaded);
+    u3h_boot_line(base, line.z());
+}
+
+}  // namespace guest_profile_part
+
+U3X_FN void u3x_guest_profile(uintptr_t base, bool in) { guest_profile_part::change(base, in); }
+
+}  // namespace split_entry
+// ===== r2 end late-join/part.cpp (2 of 4: guest profile) =====
+namespace split_entry {
 
 U3X_FN bool u3x_second_pad(uintptr_t base) {
     using namespace r2_S09::s09a;
@@ -5243,13 +5288,13 @@ extern "C" {
 U3H_IMPORT void u3h_s19_count(int what, uint32_t v);
 }
 
-// v4.69 / v4.95: PS3 f_411444 every frontend frame: the wanted kit models of both local players (PlayerCustomManager
-// 0x17f9938: names at +0xe00 + player * 0x58, 11 slots) go into its package list (+4 sids / +0xcc names of 64 bytes,
-// 50 entries), entries no current look or taunt slot owns are dropped first (U3MP_PKG_PRUNE, eb[2] bit 28), and the list is
-// requested (0x996db0) when it changed (or every 64 ticks while the lobby shows). Optional (ec[0] bit 4): the equipped
-// taunts' packages ("multi-celebrate-<name>": the 29 taunts 1.19 added, which PS4 has no table of).
-// State +0x3e40: [0] ticks, [1] list changes, [2] requests, [3] used entries, [4..47] per-slot / first failing slot.
-// ExtState taunt (+0xb80): {index + 1, sid} for the three taunt slots, [8] added, [9] / [10] unknown taunt, [11] dropped
+// v4.69 / v4.95: the packages with the clothes of both local players are wanted all the time in the menus, so the lobby
+// character is never bare. The names come from the custom manager 0x17f9938 (+0xe00 + player * 0x58, 11 slots) and go into its
+// package list (+4 ids, +0xcc names of 64 bytes, 50 entries); entries that no current look or taunt uses are dropped first
+// (U3MP_PKG_PRUNE, eb[2] bit 28). The list is requested (0x996db0) when it changed, and every 64 ticks while the lobby shows.
+// Optional (ec[0] bit 4): the packages of the equipped taunts ("multi-celebrate-<name>": the 29 taunts of 1.19 that PS4 has no
+// table of). State +0x3e40: [0] ticks, [1] list changes, [2] requests, [3] used entries, [4..47] per-slot / first failing
+// slot. ExtState taunt (+0xb80): {index + 1, sid} for the three taunt slots, [8] added, [9] / [10] unknown taunt, [11] dropped
 // failing packs, [12..15] packs that failed to load.
 
 // ===== v7.197: fourth split, part 1 (the anim state decoder) =====
@@ -5673,34 +5718,6 @@ static_assert(sizeof(QuickActions) == 0x4c, "QuickActions size");
 static_assert(__builtin_offsetof(QuickActions, argument) == 0 && __builtin_offsetof(QuickActions, page) == 4 &&
               __builtin_offsetof(QuickActions, count) == 8 && __builtin_offsetof(QuickActions, pairs) == 0xc,
               "QuickActions offsets");
-#ifndef R2_HAVE_U3XKILL
-#define R2_HAVE_U3XKILL
-// G46: the kill context part A fills and part B reads (crosses u3x_kr_counted / u3x_kr_aftermath; G46 spec 2.2)
-struct U3xKill {
-    uintptr_t base;
-    uint8_t *info;
-    uint8_t *s;
-    uint8_t *S;
-    uint8_t *knp;
-    uint8_t *vnp;
-    uint8_t *victim_entity;
-    uint8_t *krec;
-    uint32_t flags;
-    uint32_t killer_id, victim_id, weapon;
-    uint32_t n;
-    uint8_t counts, medals, coop, self_kill, on;
-};
-static_assert(sizeof(U3xKill) == 96);
-static_assert(__builtin_offsetof(U3xKill, base) == 0 && __builtin_offsetof(U3xKill, info) == 8 &&
-              __builtin_offsetof(U3xKill, s) == 16 && __builtin_offsetof(U3xKill, S) == 24 &&
-              __builtin_offsetof(U3xKill, knp) == 32 && __builtin_offsetof(U3xKill, vnp) == 40 &&
-              __builtin_offsetof(U3xKill, victim_entity) == 48 && __builtin_offsetof(U3xKill, krec) == 56 &&
-              __builtin_offsetof(U3xKill, flags) == 64 && __builtin_offsetof(U3xKill, killer_id) == 68 &&
-              __builtin_offsetof(U3xKill, victim_id) == 72 && __builtin_offsetof(U3xKill, weapon) == 76 &&
-              __builtin_offsetof(U3xKill, n) == 80 && __builtin_offsetof(U3xKill, counts) == 84 &&
-              __builtin_offsetof(U3xKill, medals) == 85 && __builtin_offsetof(U3xKill, coop) == 86 &&
-              __builtin_offsetof(U3xKill, self_kill) == 87 && __builtin_offsetof(U3xKill, on) == 88);
-#endif
 // S06 (part A) uses only pointers to the GtStream bit stream (G12 3.8; one definition elsewhere): a declaration suffices
 struct GtStream;
 #ifndef R2_HAVE_FILMBARLAYOUT
@@ -7096,7 +7113,6 @@ constexpr uint32_t ROW_ICON_SLOT = 0xf5a294f3;
 constexpr uint32_t TEXT_NO_INVITES = 0x52237405;
 constexpr uint32_t TEXT_JOINING = 0xe4e03363;
 constexpr uint32_t PAGE_FRIEND_ACTIONS = 0xecc3219d;
-constexpr uint32_t PAGE_LOBBY = 0xb99a3235;
 constexpr uint32_t MESSAGE_JOIN = 0x10b;
 
 constexpr int NAME_BYTES = 0x14;
@@ -7330,34 +7346,60 @@ U3X_FN void u3x_invite_click(uintptr_t base, void *s, const int32_t *ev) {
     ext_ea()[111]++;
 }
 
-// 4.3: Accept on the clicked invite: ask the inviter to let us in (friend or non-friend), then delete the invite
-U3X_FN void u3x_invite_accept(uintptr_t base, void *s, uintptr_t callback) {
-    using namespace g20a;
-    const int32_t row = u3h_fi_selected();
-    if (at<uint32_t>(base + INVITES) == 0 || row < 0) return;
-    if (at<uint32_t>(base + NET_MODE) != 0) u3h_show(base, s, PAGE_LOBBY, 0);
+// December 2026, written from spec/S18_small_rest.md only; copy: reimpl2/S18/part.cpp
+// ===== r2 begin small-rest/part.cpp (9 of 9: accept an invite) =====
+// ---- 9. "Accept" on an invite in the Friends page --------------------------------------------------------------------
 
-    const uint8_t *invite = invite_row(base, row);
-    if (u3h_key_ok(base, rd<uint32_t>(invite, 0))) {
-        char name[NAME_BYTES + 1];
-        name_text(name, invite + 0x10);
-        if (name[0]) {
-            const uint8_t *inviter = friend_named(base, name);
-            if (inviter) {
-                u3x_send_join(base, inviter + 1, rd<uint64_t>(invite, 8), callback);
-            } else {
-                uint8_t id[0x24];
-                for (int k = 0; k < 0x24; k++) id[k] = 0;
-                for (int k = 0; k < NAME_BYTES && name[k]; k++) id[k] = static_cast<uint8_t>(name[k]);
-                u3x_send_join(base, id, rd<uint64_t>(invite, 8), callback);
-            }
-        }
+extern "C" int32_t u3h_fi_selected(void);
+extern "C" int u3h_key_ok(uintptr_t base, uint32_t key);
+extern "C" uint8_t *u3h_fr_ent(uintptr_t base, uint32_t i);
+extern "C" int u3h_fr_strcmp(uintptr_t base, const void *a, const void *b);
+extern "C" int u3h_show(uintptr_t base, void *s, uint32_t page, int silent);
+extern "C" void u3x_send_join(uintptr_t base, const uint8_t *id, uint64_t party, uintptr_t callback);
+extern "C" void u3h_fi_delete(uintptr_t base, int32_t row);
+
+namespace invite {
+
+constexpr uint32_t kIdSize = 0x24, kNameSize = 0x14;
+
+// The network id of the friend with this name, null = there is none or the list of friends is just being loaded.
+U3X_FN static const uint8_t *friend_id(uintptr_t base, const uint8_t *name) {
+    if (at<uint64_t>(base + 0x17caf78) != 0) return nullptr;
+    const uint32_t friends = at<uint32_t>(base + 0x17caeb0);
+    for (uint32_t i = 0; i < friends; ++i) {
+        const uint8_t *id = u3h_fr_ent(base, i) + 1;
+        if (id[0] != 0 && u3h_fr_strcmp(base, id, name) == 0) return id;
+    }
+    return nullptr;
+}
+
+}  // namespace invite
+
+extern "C" U3X_FN void u3x_invite_accept(uintptr_t base, void *s, uintptr_t callback) {
+    using namespace invite;
+    const int32_t row = u3h_fi_selected();
+    if (row < 0 || static_cast<uint32_t>(row) >= at<uint32_t>(base + 0x17d6088)) return;
+
+    // Everything is read first, because the row holds another invite once this one is off the list.
+    const auto *record = reinterpret_cast<const uint8_t *>(base + 0x17d6090 + 0x28 * static_cast<uintptr_t>(row));
+    const uint32_t key = rd<uint32_t>(record, 0);
+    const uint64_t party = rd<uint64_t>(record, 8);
+    uint8_t name[kIdSize];   // the name with zeros behind it, which also is an id for a player who is no friend
+    bool more = true;
+    for (uint32_t i = 0; i < kIdSize; ++i) {
+        more = more && i < kNameSize && record[0x10 + i] != 0;
+        name[i] = more ? record[0x10 + i] : 0;
     }
 
-    at<uint8_t>(base + INVITES_BUSY) = 1;
+    if (at<uint32_t>(base + 0x17d603c) != 0) u3h_show(base, s, 0xb99a3235, 0);   // back to the lobby we are in
+    if (name[0] != 0 && u3h_key_ok(base, key)) {
+        const uint8_t *id = friend_id(base, name);
+        u3x_send_join(base, id ? id : name, party, callback);
+    }
     u3h_fi_delete(base, row);
-    ext_ea()[112]++;
+    ++ext_ea()[112];
 }
+// ===== r2 end small-rest/part.cpp (9 of 9: accept an invite) =====
 
 // 4.4: ask the player `id` to let us join the party
 U3X_FN void u3x_send_join(uintptr_t base, const uint8_t *id, uint64_t party, uintptr_t callback) {
@@ -7796,6 +7838,1004 @@ extern "C" U3X_FN void u3x_fi_tick(uintptr_t base, void *s) {
 }
 // ===== r2 end G20/part_b.cpp =====
 }  // namespace r2_G20
+// December 2026, written from spec/S17_session_bits.md only; copy: reimpl2/S17/part.cpp
+// ===== r2 begin session-bits/part.cpp (1 of 3: chapters 1 to 6, 9 to 12) =====
+// session-bits: the people in a party or match and their connections, what boosters and medals give for a kill,
+// watching the hunter AIs in co-op, and melee hits on story enemies. Numbers of chapters:
+// spec/S17_session_bits.md; chapters 7 and 8 stand where they are called.
+
+extern "C" {
+// written here
+uint32_t u3x_session_members(uint8_t *session, uint8_t **out);
+void u3x_ec_enter(uintptr_t base, uint8_t *st);
+void u3x_players_check(uintptr_t base);
+void u3x_gt_base_write(uintptr_t base, uint8_t *sub, void *b);
+int32_t u3x_cm_get(uintptr_t base, const char *name);
+int32_t u3x_cm_release(uintptr_t base, int32_t id);
+int32_t u3x_add_member(uintptr_t base, uint8_t *session, const void *info, int you, int host);
+void u3x_booster_kill(uintptr_t base, void *s, uint8_t *knp, uint32_t flags, uint32_t w);
+void u3x_weapon_boosters(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
+void u3x_category_medals(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, const uint8_t *info, int team_mode);
+int u3x_coop_spectate(uintptr_t base, void *s, uint8_t *p, uint8_t *menu);
+int64_t u3x_native_npc_fight(int32_t argc, uint64_t *argv, void *ctx);
+
+// written elsewhere in the helper
+uint8_t *u3x_ec_find_np(uintptr_t base, const uint8_t *member, int32_t user);
+int u3x_v52_not_leader(uintptr_t base);
+void u3x_hs_ec_enter(uintptr_t base);
+int u3h_mp_code_is(uintptr_t base, uint32_t offset, const char *hex);
+uint32_t u3x_net_player_id(const uint8_t *record);
+uint8_t *u3x_entry_by_id(uintptr_t base, int32_t connection);
+int u3x_session_host(const uint8_t *session);
+void u3x_fam_gone(uintptr_t base, uint8_t *record, uint32_t index, const uint8_t *main);
+int u3x_fam_silent(uintptr_t base, uint8_t *entry, int leader);
+void u3x_session_kick(uint8_t *session, uint32_t id);
+void u3x_hs_monitor_note(int kind, uint32_t id);
+void u3x_gt_header(const uint8_t *sub, void *b, uint32_t flag);
+void u3h_gt_stamp(uintptr_t base, uint8_t *sub, int offset);
+void u3x_cm_reset_entry(uint8_t *entry);
+void u3h_onb_cm_np(uintptr_t base, uint8_t *entry, const char *name);
+void u3h_pl_drop(const char *name);
+int u3x_party_players(const uint8_t *session);
+int64_t u3h_lnb_call(void *session, int entry);
+int u3x_lnb_srv_running(const void *server);
+uint32_t u3x_lnb_srv_count(const void *server);
+int32_t u3x_sock_sendto(const void *socket, const void *bytes, uint32_t length, uint32_t ip, uint32_t port);
+int32_t u3h_mq_send(uintptr_t base, const uint8_t *name, uint32_t type, const void *data, uint32_t length);
+uint8_t *u3h_kr_np_by_id(uintptr_t base, uint32_t id);
+uint32_t u3h_kr_statw(uintptr_t base, uint32_t index);
+void u3h_kr_stat(uintptr_t base, void *s, uint32_t event, uint32_t number, uint8_t *record);
+uint32_t u3h_crc_sid(const char *text);
+uint32_t u3x_float_call(uintptr_t function, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
+uint8_t *u3x_weapon_definition(uintptr_t base, uint32_t weapon);
+uint32_t u3x_hunter_count(uintptr_t base);
+int32_t u3x_hunter_id(uintptr_t base, uint32_t place);
+uint32_t u3x_hunter_index(uintptr_t base, int32_t id);
+uint32_t u3x_pad_pressed(uintptr_t base, int32_t screen);
+int u3x_menu_open(const uint8_t *menu);
+uint32_t u3x_menu_page(const uint8_t *menu);
+void u3x_menu_show(uintptr_t base, uint8_t *menu, uint32_t page);
+int u3x_menu_back(uintptr_t base, uint8_t *menu, int silent);
+void u3x_menu_close(uintptr_t base, uint8_t *menu);
+int u3h_cam_fixed(uintptr_t base, void *s, uint8_t *p, int32_t number);
+void u3x_camera_kill(uint8_t *p);
+int u3x_spawner_occupied(uintptr_t base, void *s, int32_t id);
+void u3x_send_spoiler(uintptr_t base, uint32_t player);
+}
+
+namespace session_bits {
+namespace {
+
+// ---- places used by more than one chapter
+
+constexpr uintptr_t PARTY = 0x17dc298, MATCH = 0x17d6420;
+constexpr uintptr_t NETWORK_CLOCK = 0x17c3580, NETWORK_RUNS = 0x17d5c61;
+constexpr uintptr_t LOCAL_PLAYERS = 0x17cb3d0, MAIN_PLAYER = 0x17cb3e0, PLAYERS = 0x17cb3f0;
+constexpr uint32_t PLAYER_COUNT = 10, PLAYER_SIZE = 0x9c0;
+
+enum Session : uint32_t {   // the party or the match
+    SESSION_SERVICE = 0x08, SESSION_ROOM = 0x18, SESSION_MOST_PEOPLE = 0x20c, SESSION_SLOTS = 0x680,
+    SESSION_NEXT_INDEX = 0x12e0, SESSION_OWN_ID = 0x12e4, SESSION_LEADER_ID = 0x12e8,
+};
+constexpr uint32_t SLOT_COUNT = 10, SLOT_SIZE = 0x120;
+enum Slot : uint32_t {      // a member of a session; the name comes first
+    SLOT_USED = 0x25, SLOT_INDEX = 0x28, SLOT_ID = 0x2c, SLOT_NAT = 0x30, SLOT_CONNECTION = 0x34,
+    SLOT_DATA_LENGTH = 0x3c, SLOT_DATA = 0x40,
+};
+enum Player : uint32_t {    // a player record
+    PLAYER_CHARACTER = 0x10, PLAYER_JOINED = 0xe1, PLAYER_ID_WORD = 0x1e4, PLAYER_USER = 0x1e8,
+    PLAYER_SECOND_SCREEN = 0x1ec, PLAYER_CAMERA = 0x388, PLAYER_MEMBER_ID = 0x5b0, PLAYER_CONNECTION = 0x5b4,
+    PLAYER_GONE = 0x5e4, PLAYER_READY = 0x5ee, PLAYER_WISH_SENT = 0x5fd, PLAYER_CHOSEN_AI = 0x600,
+    PLAYER_CLASS_PICKED = 0x60c, PLAYER_LINKED_TO = 0x674,
+};
+
+template <typename T> [[gnu::always_inline]] inline T &field(void *object, uintptr_t offset) {
+    return *reinterpret_cast<T *>(static_cast<uint8_t *>(object) + offset);
+}
+[[gnu::always_inline]] inline uint8_t *image(uintptr_t base, uintptr_t offset) {
+    return reinterpret_cast<uint8_t *>(base + offset);
+}
+[[gnu::always_inline]] inline void count_ext(uint32_t offset, uint32_t amount = 1) {
+    field<uint32_t>(u3h_ext(), offset) += amount;
+}
+
+// Calls function n of the object's own function table. Every argument must have the exact type that the game wants.
+template <typename Result, typename... Args>
+[[gnu::always_inline]] inline Result table_call(uint8_t *object, uint32_t n, Args... args) {
+    const uintptr_t *table = rd<const uintptr_t *>(object, 0);
+    return game_call<Result>(table[n], object, args...);
+}
+
+[[gnu::always_inline]] inline void put_bytes(void *to, const void *from, uint32_t length) {
+    uint8_t *t = static_cast<uint8_t *>(to);
+    const uint8_t *f = static_cast<const uint8_t *>(from);
+    for (uint32_t i = 0; i < length; i++) t[i] = f[i];
+}
+[[gnu::always_inline]] inline void clear_bytes(void *to, uint32_t length) {
+    uint8_t *t = static_cast<uint8_t *>(to);
+    for (uint32_t i = 0; i < length; i++) t[i] = 0;
+}
+// Writes a number for the network: its lowest `bytes` bytes, the highest one first.
+[[gnu::always_inline]] inline void put_high_first(uint8_t *to, uint64_t value, uint32_t bytes) {
+    while (bytes) {
+        to[--bytes] = static_cast<uint8_t>(value);
+        value >>= 8;
+    }
+}
+
+constexpr uint32_t NAME_SIZE = 0x24;
+U3X_FN bool equal_names(const void *a, const void *b) {
+    const uint8_t *x = static_cast<const uint8_t *>(a), *y = static_cast<const uint8_t *>(b);
+    for (uint32_t i = 0; i < NAME_SIZE; i++) {
+        if (x[i] != y[i]) return false;
+        if (!x[i]) break;
+    }
+    return true;
+}
+
+// The object behind a handle, or null when it does not exist any more.
+U3X_FN uint8_t *deal_with_object(const uint8_t *handle) {
+    uint8_t *const *place = rd<uint8_t *const *>(handle, 0);
+    const uint32_t id = rd<uint32_t>(handle, 8);
+    if (!place || !id) return nullptr;
+    uint8_t *object = *place;
+    return object && rd<uint32_t>(object, 0x7c) == id ? object : nullptr;
+}
+
+[[gnu::always_inline]] inline uint8_t *connection_place(uint8_t *session, uint32_t i) {
+    return session + SESSION_SLOTS + SLOT_SIZE * i;
+}
+[[gnu::always_inline]] inline uint8_t *player_at(uintptr_t base, uint32_t i) {
+    return image(base, PLAYERS + PLAYER_SIZE * i);
+}
+[[gnu::always_inline]] inline bool plays_here(uintptr_t base, const uint8_t *player) {
+    return player == at<uint8_t *>(base + LOCAL_PLAYERS) || player == at<uint8_t *>(base + LOCAL_PLAYERS + 8);
+}
+
+// Asks the service behind a session to take a member out (it does that later). False: there is nobody to ask.
+U3X_FN bool ask_to_remove(uint8_t *session, uint32_t id, int32_t flag) {
+    uint8_t *service = rd<uint8_t *>(session, SESSION_SERVICE);
+    if (!service || !rd<void *>(service, 0)) return false;
+    table_call<uint64_t>(service, 9, session, id, flag);
+    return true;
+}
+
+}  // namespace
+
+// ---- 1. the PCs in a party or match, this one first
+
+extern "C" U3X_FN uint32_t u3x_session_members(uint8_t *session, uint8_t **out) {
+    if (!rd<uint64_t>(session, SESSION_ROOM) || !rd<void *>(session, SESSION_SERVICE)) return 0;
+    const uint32_t own_id = rd<uint32_t>(session, SESSION_OWN_ID);
+    uint32_t members = 0;
+    for (uint32_t i = 0; i < SLOT_COUNT; i++) {
+        uint8_t *slot = connection_place(session, i);
+        if (!slot[SLOT_USED]) continue;
+        out[members] = slot;
+        if (rd<uint32_t>(slot, SLOT_ID) == own_id) {   // this PC changes places with whoever is in front
+            out[members] = out[0];
+            out[0] = slot;
+        }
+        members++;
+    }
+    return members;
+}
+
+// ---- 2. a match is about to start: put the "ready" marks back, send away who has no counterpart
+
+namespace {
+
+U3X_RO const char game_function_start[] = "554889e54157415641554154";
+constexpr uint32_t DROP_WAITING_STATES = 0x74b290, LOBBY_RECORD = 0x7a3400;
+constexpr uintptr_t MENU_MODE = 0x17d603c;
+constexpr uint32_t STARTED_BY_PARTY = 2;
+
+[[gnu::always_inline]] inline void take_ready_mark(uintptr_t base, const uint8_t *member, int32_t user) {
+    if (uint8_t *player = u3x_ec_find_np(base, member, user)) player[PLAYER_READY] = 0;
+}
+
+U3X_FN void take_ready_marks(uintptr_t base, uint8_t *match) {
+    uint8_t *members[SLOT_COUNT];
+    const uint32_t count = u3x_session_members(match, members);
+    const bool lobby_known = u3h_mp_code_is(base, LOBBY_RECORD, game_function_start) != 0;
+    for (uint32_t i = 0; i < count; i++) {
+        take_ready_mark(base, members[i], 0);
+        if (!lobby_known) continue;
+        const uint8_t *lobby = game_call<const uint8_t *>(base + LOBBY_RECORD, match, members[i]);
+        if (lobby && lobby[25]) take_ready_mark(base, members[i], 1);   // two people play on that PC
+    }
+}
+
+// Asks party members without a player and players without a member to leave. Result: how many were asked.
+U3X_FN uint32_t send_strays_away(uintptr_t base) {
+    uint8_t *match = image(base, MATCH), *party = image(base, PARTY);
+    const bool by_party = at<uint32_t>(base + MENU_MODE) == STARTED_BY_PARTY;
+    uint8_t *members[SLOT_COUNT], *player_of[SLOT_COUNT];
+    const uint32_t count = u3x_session_members(by_party ? party : match, members);
+    uint32_t asked = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        player_of[i] = u3x_ec_find_np(base, members[i], 0);
+        if (by_party && !player_of[i]) asked += ask_to_remove(party, rd<uint32_t>(members[i], SLOT_ID), 0);
+    }
+    if (!at<uint8_t>(base + NETWORK_RUNS)) return asked;
+    for (uint32_t i = 0; i < PLAYER_COUNT; i++) {
+        uint8_t *player = player_at(base, i);
+        if (rd<int32_t>(player, PLAYER_USER) != 0 || !(rd<uint32_t>(player, PLAYER_ID_WORD) & 0xfff)) continue;
+        bool has_member = false;
+        for (uint32_t m = 0; m < count; m++) has_member |= player_of[m] == player;
+        if (!has_member) asked += ask_to_remove(match, rd<uint32_t>(player, PLAYER_MEMBER_ID), 1);
+    }
+    return asked;
+}
+
+}  // namespace
+
+extern "C" U3X_FN void u3x_ec_enter(uintptr_t base, uint8_t *st) {
+    u3x_hs_ec_enter(base);
+    field<uint8_t>(st, 0x18) = u3x_v52_not_leader(base) ? 1 : 0;   // only the leader sends the match settings
+    const uint8_t *clock = at<const uint8_t *>(base + NETWORK_CLOCK);
+    if (clock) field<int32_t>(st, 0x1c) = rd<int32_t>(clock, 0xc);
+
+    take_ready_marks(base, image(base, MATCH));
+    if (u3h_mp_code_is(base, DROP_WAITING_STATES, game_function_start)) game_call<void>(base + DROP_WAITING_STATES);
+    count_ext(0x3b00, send_strays_away(base));
+    count_ext(0x3b04);
+    field<int32_t>(u3h_ext(), 0x3b08) = rd<int32_t>(st, 0x1c);
+}
+
+// ---- 3. a player whose PC went silent does not stand in the match for ever
+
+namespace {
+
+constexpr uintptr_t NETWORK_STATE = 0x17d5c98, GAME_OBJECT = 0x1b24b80;
+enum Connection : uint32_t {   // an entry of the connection table
+    CONNECTION_USED = 0x04, CONNECTION_LOST = 0x06, CONNECTION_NAME = 0x07, CONNECTION_ADDRESS = 0x2c,
+    CONNECTION_PORT = 0x30, CONNECTION_HANDLE = 0x34, CONNECTION_USES = 0x38, CONNECTION_PACKETS = 0x40,
+    CONNECTION_LOOKED_AFTER = 0xe0,
+};
+
+// Silence is only judged while nothing else keeps the network busy.
+[[gnu::always_inline]] inline bool silence_counts(uintptr_t base) {
+    if (at<int32_t>(base + NETWORK_STATE) == 0) return true;
+    const uint8_t *game = at<const uint8_t *>(base + GAME_OBJECT);
+    return game && game[0x3a04];
+}
+
+U3X_FN void check_player(uintptr_t base, uint8_t *player, const uint8_t *main_player) {
+    const int32_t connection = rd<int32_t>(player, PLAYER_CONNECTION);
+    if (!player[PLAYER_JOINED] || player[PLAYER_GONE] || connection == -1) return;
+    const uint32_t id = u3x_net_player_id(player);
+    if (!id) return;
+
+    uint8_t *entry = u3x_entry_by_id(base, connection);
+    const bool usable = entry && !entry[CONNECTION_LOST];
+    if (!usable && main_player && u3x_net_player_id(main_player) == id) {   // the main player went
+        player[PLAYER_GONE] = 1;
+        field<uint32_t>(player, PLAYER_ID_WORD) = 0;
+        ext_eb()[122]++;
+        return;
+    }
+    if (!entry) return;
+    const uint8_t *clock = at<const uint8_t *>(base + NETWORK_CLOCK);
+    field<int32_t>(entry, CONNECTION_LOOKED_AFTER) = clock ? rd<int32_t>(clock, 0xc) : 0;
+    ext_eb()[123]++;
+    if (!usable || !silence_counts(base)) return;
+
+    // The question comes before the look at the second screen: on a PC that does not lead, asking uses the answer up.
+    uint8_t *match = image(base, MATCH);
+    const bool leads = u3x_session_host(match) != 0;
+    if (!u3x_fam_silent(base, entry, leads ? 1 : 0) || player[PLAYER_SECOND_SCREEN]) return;
+    const uint32_t id_word = rd<uint32_t>(player, PLAYER_ID_WORD);
+    if (leads) {
+        u3x_session_kick(match, id_word);
+        ext_eb()[124]++;
+        u3x_hs_monitor_note(2, id_word);
+    } else {
+        entry[CONNECTION_LOST] = 1;
+        ext_eb()[125]++;
+        u3x_hs_monitor_note(3, id_word);
+    }
+}
+
+}  // namespace
+
+extern "C" U3X_FN void u3x_players_check(uintptr_t base) {
+    for (uint32_t i = 0; i < PLAYER_COUNT; i++) {
+        uint8_t *player = player_at(base, i);
+        if (plays_here(base, player)) continue;
+        const uint8_t *main_player = at<const uint8_t *>(base + MAIN_PLAYER);
+        u3x_fam_gone(base, player, i, main_player);   // may empty the record, so everything is read after it
+        check_player(base, player, main_player);
+    }
+}
+
+// ---- 4. numbered game packets, so that lost ones are noticed and sent again
+
+namespace {
+
+enum Packets : uint32_t {   // the packet object of a connection
+    PACKETS_LAST_SENT = 0x08, PACKETS_NEWEST_RECEIVED = 0x0c, PACKETS_REPORTED = 0x18, PACKETS_RECEIVED_THEN = 0x1c,
+    PACKETS_TIME = 0xa0, PACKETS_LAST_STAMP = 0xa4, PACKETS_OLDEST = 0x100, PACKETS_NEWEST = 0x108,
+};
+struct PacketRecord {       // a sent packet that waits for the other side's report
+    uint32_t time, number;
+    PacketRecord *next;
+};
+constexpr uint32_t MOST_WAITING = 31;
+
+}  // namespace
+
+extern "C" U3X_FN void u3x_gt_base_write(uintptr_t base, uint8_t *sub, void *b) {
+    uint32_t &last_sent = field<uint32_t>(sub, PACKETS_LAST_SENT);
+    if (last_sent - rd<uint32_t>(sub, PACKETS_REPORTED) >= MOST_WAITING) {   // the other side is behind: only a report
+        u3x_gt_header(sub, b, 0);
+        ext_eb()[118]++;
+        return;
+    }
+
+    const uint32_t number = ++last_sent;
+    field<uint32_t>(sub, PACKETS_RECEIVED_THEN + 4 * (number & 31)) = rd<uint32_t>(sub, PACKETS_NEWEST_RECEIVED);
+    u3h_gt_stamp(base, sub, PACKETS_LAST_STAMP);
+    u3x_gt_header(sub, b, 1);
+
+    PacketRecord *record = table_call<PacketRecord *>(sub, 0);
+    if (!record) return;
+    record->time = rd<uint32_t>(sub, PACKETS_TIME);
+    record->number = number;
+    record->next = nullptr;
+    PacketRecord *&oldest = field<PacketRecord *>(sub, PACKETS_OLDEST);
+    PacketRecord *&newest = field<PacketRecord *>(sub, PACKETS_NEWEST);
+    (oldest ? newest->next : oldest) = record;
+    newest = record;
+    table_call<void>(sub, 2, b, record);   // the game writes what the packet is about
+    ext_eb()[101]++;
+}
+
+// ---- 5. one connection per other player, shared by party and match
+
+namespace {
+
+constexpr uintptr_t NEXT_CONNECTION_ID = 0x17f31b0, CONNECTIONS = 0x17f31b8;
+constexpr uintptr_t BLOCKED_COUNT = 0x17f75b8, BLOCKED_NAMES = 0x17f75bc;
+constexpr uintptr_t LOCAL_ADDRESSES = 0x17f7a40, OWN_NAME = 0x17f7f40, ON_LOCAL_NETWORK = 0x17f7f64;
+constexpr uintptr_t RESET_PACKETS = 0x6aa150;
+constexpr uint32_t CONNECTION_COUNT = 32, CONNECTION_SIZE = 0x220, BLOCKED_MOST = 32;
+constexpr uint32_t LOCAL_ADDRESS_COUNT = 32, LOCAL_ADDRESS_SIZE = 0x28;
+constexpr uint16_t GAME_PORT = 3233;
+
+[[gnu::always_inline]] inline uint8_t *connection_at(uintptr_t base, uint32_t i) {
+    return image(base, CONNECTIONS + CONNECTION_SIZE * i);
+}
+[[gnu::always_inline]] inline void reset_packets(uintptr_t base, uint8_t *entry) {
+    game_call<void>(base + RESET_PACKETS, entry + CONNECTION_PACKETS);
+}
+
+U3X_FN bool is_blocked(uintptr_t base, const char *name) {
+    const uint32_t listed = at<uint32_t>(base + BLOCKED_COUNT);
+    for (uint32_t i = 0; i < listed && i < BLOCKED_MOST; i++)
+        if (equal_names(image(base, BLOCKED_NAMES + NAME_SIZE * i), name)) return true;
+    return false;
+}
+
+// Where a player in the local network is. Who is not in the list gets an empty address until they are found.
+U3X_FN void set_local_address(uintptr_t base, uint8_t *entry, const char *name) {
+    uint32_t address = 0;
+    uint16_t port = 0;
+    for (uint32_t i = 0; i < LOCAL_ADDRESS_COUNT; i++) {
+        const uint8_t *listed = image(base, LOCAL_ADDRESSES + LOCAL_ADDRESS_SIZE * i);
+        if (!equal_names(listed, name)) continue;
+        address = rd<uint32_t>(listed, 0x24);
+        port = GAME_PORT;
+        break;
+    }
+    field<uint32_t>(entry, CONNECTION_ADDRESS) = address;
+    field<uint16_t>(entry, CONNECTION_PORT) = port;
+    field<uint32_t>(entry, CONNECTION_HANDLE) = 1;
+}
+
+}  // namespace
+
+extern "C" U3X_FN int32_t u3x_cm_get(uintptr_t base, const char *name) {
+    if (is_blocked(base, name)) return -1;
+    uint8_t *entry = nullptr;
+    for (uint32_t i = 0; i < CONNECTION_COUNT; i++) {
+        uint8_t *candidate = connection_at(base, i);
+        if (!candidate[CONNECTION_USED]) {
+            if (!entry) entry = candidate;
+        } else if (equal_names(candidate + CONNECTION_NAME, name)) {   // we have a line to this player already
+            field<uint32_t>(candidate, CONNECTION_USES)++;
+            return rd<int32_t>(candidate, 0);
+        }
+    }
+    if (!entry) return -1;
+
+    const uint32_t id = at<uint32_t>(base + NEXT_CONNECTION_ID)++;
+    u3x_cm_reset_entry(entry);   // also sets the lost marks, the port and the handle to 0
+    reset_packets(base, entry);
+    field<uint32_t>(entry, 0) = id;
+    put_bytes(entry + CONNECTION_NAME, name, NAME_SIZE);
+    field<uint32_t>(entry, CONNECTION_USES) = 1;
+    entry[CONNECTION_USED] = 1;
+    ext_eb()[86]++;
+
+    if (!equal_names(image(base, OWN_NAME), name)) {   // nobody needs a line to themselves
+        if (at<uint8_t>(base + ON_LOCAL_NETWORK)) set_local_address(base, entry, name);
+        else u3h_onb_cm_np(base, entry, name);       // last: it looks for the finished entry in the table
+    }
+    return static_cast<int32_t>(id);
+}
+
+extern "C" U3X_FN int32_t u3x_cm_release(uintptr_t base, int32_t id) {
+    for (uint32_t i = 0; i < CONNECTION_COUNT; i++) {
+        uint8_t *entry = connection_at(base, i);
+        if (!entry[CONNECTION_USED] || rd<int32_t>(entry, 0) != id) continue;
+        const bool last_use = rd<int32_t>(entry, CONNECTION_USES) <= 1;
+        field<uint32_t>(entry, CONNECTION_USES)--;
+        if (last_use) {
+            entry[CONNECTION_USED] = 0;
+            reset_packets(base, entry);
+            if (at<uint8_t>(base + ON_LOCAL_NETWORK)) field<uint32_t>(entry, CONNECTION_HANDLE) = 0;
+            else u3h_pl_drop(reinterpret_cast<const char *>(entry + CONNECTION_NAME));
+        }
+        return 0;
+    }
+    return -1;
+}
+
+// ---- 6. a player comes into the party or match
+
+namespace {
+
+constexpr uintptr_t SECOND_PERSON_HERE = 0x17d7b06, PEOPLE_SETUP = 0x17f2fc0;
+constexpr uint32_t MEMBER_DATA_MOST = 0x40;
+enum NewMember : uint32_t {   // what the room says about the player
+    NEW_NAME = 0x00, NEW_ID = 0x08, NEW_NAT = 0x0c, NEW_DATA_LENGTH = 0x10, NEW_DATA = 0x18, NEW_HAS_DATA = 0x20,
+};
+
+U3X_FN uint32_t people_in(uintptr_t base, const uint8_t *session) {
+    if (rd<uint64_t>(session, SESSION_ROOM)) return static_cast<uint32_t>(u3x_party_players(session));
+    return at<uint8_t>(base + SECOND_PERSON_HERE) || at<int32_t>(base + PEOPLE_SETUP) == 3 ? 2 : 1;
+}
+
+U3X_FN void fill_slot(uint8_t *slot, const void *info, int32_t index, int32_t connection) {
+    put_bytes(slot, rd<const char *>(info, NEW_NAME), NAME_SIZE);
+    field<int32_t>(slot, SLOT_INDEX) = index;
+    field<uint32_t>(slot, SLOT_ID) = rd<uint32_t>(info, NEW_ID) & 0xffff;
+    field<uint32_t>(slot, SLOT_NAT) = rd<uint32_t>(info, NEW_NAT) & 0xff;
+    field<int32_t>(slot, SLOT_CONNECTION) = connection;
+    uint32_t length = rd<uint32_t>(info, NEW_HAS_DATA) == 1 ? rd<uint32_t>(info, NEW_DATA_LENGTH) : 0;
+    if (length > MEMBER_DATA_MOST) length = MEMBER_DATA_MOST;
+    put_bytes(slot + SLOT_DATA, rd<const uint8_t *>(info, NEW_DATA), length);
+    field<uint32_t>(slot, SLOT_DATA_LENGTH) = length;
+    slot[SLOT_USED] = 1;
+}
+
+}  // namespace
+
+extern "C" U3X_FN int32_t u3x_add_member(uintptr_t base, uint8_t *session, const void *info, int you, int host) {
+    const char *name = rd<const char *>(info, NEW_NAME);
+    uint8_t *slot = nullptr;
+    for (uint32_t i = 0; i < SLOT_COUNT; i++) {
+        uint8_t *candidate = connection_place(session, i);
+        if (!candidate[SLOT_USED]) {
+            if (!slot) slot = candidate;
+        } else if (equal_names(candidate, name)) {   // already in
+            return rd<int32_t>(candidate, SLOT_INDEX);
+        }
+    }
+    if (!slot) return -1;
+
+    const int32_t index = rd<int32_t>(session, SESSION_NEXT_INDEX);
+    field<uint32_t>(session, SESSION_NEXT_INDEX)++;
+    fill_slot(slot, info, index, u3x_cm_get(base, name));
+    const uint32_t id = rd<uint32_t>(slot, SLOT_ID);
+    if (you) field<uint32_t>(session, SESSION_OWN_ID) = id;
+    if (host) field<uint32_t>(session, SESSION_LEADER_ID) = id;
+    ext_eb()[80]++;
+
+    // Everything is in place now; whoever is told looks at the whole session.
+    const uint32_t most = rd<uint32_t>(session, SESSION_MOST_PEOPLE);
+    if (most && most < people_in(base, session)) ask_to_remove(session, id, 0);   // no place for them after all
+    else if (most) table_call<void>(session, 3, slot);
+    return index;
+}
+
+}  // namespace session_bits
+
+namespace session_bits {
+
+// ---- 9. what boosters give for a kill
+
+namespace {
+
+constexpr uint32_t KILL_WITH_GRENADE = 0x20;                             // flags of a kill
+constexpr uint32_t HELPER_SWITCHES = 0x3d78, NO_BOOSTER_REWARDS = 0x10000;   // in the helper's state object
+constexpr uintptr_t BOOSTER_VALUE = 0x689d20, BOOSTERS = 0x17c3b78, WEAPON_OBJECT_DEFINITION = 0xd436b0;
+constexpr uintptr_t KICKBACK_POINTS = 0x17d79f0, PICKUP_PLACE = 0x1402ac0;
+constexpr uint32_t KICKBACK_SIZE = 0x20;
+constexpr uint32_t CHARACTER_INVENTORY = 0x520, WEAPON_ID = 0x6ec, DEFINITION_AMMO = 0x58;
+constexpr uint32_t HAND_GRENADE = 0x0b8bd6d6, GRENADE_PLACE = 2;
+
+// Weapons with a booster of their own: the first one only for a kill of kind 1, the second one for every kill.
+constexpr uint32_t REFILL_WEAPON_KIND_1 = 0x5136f850, REFILL_WEAPON = 0xc92d29c1, REFILL_KILL_KIND = 1;
+
+enum BoosterEffect : uint32_t {
+    LINKED_POINTS = 0x8e5e947e, LINKED_GRENADES = 0xfca72e93, LINKED_AMMO = 0x0a1b799a,
+    WEAPON_REFILL = 0x966ccd32, STEALTH_GRENADES = 0x43d8284d, STEALTH_LONG_GUN = 0xed737cfb,
+};
+enum InventoryCall : uint32_t {
+    WEAPON_IN_PLACE = 14, LONG_GUN = 15, WEAPON_IN_HAND = 16, ADD_AMMO = 29, GIVE_PICKUP = 30,
+};
+constexpr uint32_t AMMO_HELD = 115;   // function of a weapon object
+
+U3X_RO const char sid_stealth[] = "net-kill-stealth";
+
+struct KillEntry {   // one kill in the game's score object
+    uint8_t kind, unknown1;
+    uint16_t killer, victim;
+    int8_t killer_team, victim_team;
+    uint8_t unknown2[4], weapon, unknown3[0x18], ignored, unknown4[2];
+};
+static_assert(sizeof(KillEntry) == 0x28 && __builtin_offsetof(KillEntry, weapon) == 0xc &&
+              __builtin_offsetof(KillEntry, ignored) == 0x25);
+constexpr uint32_t KILL_COUNT = 0xe0, KILLS = 0xe4;
+[[gnu::always_inline]] inline const KillEntry *kills_of(const uint8_t *score) {   // the newest one first
+    return reinterpret_cast<const KillEntry *>(score + KILLS);
+}
+
+[[gnu::always_inline]] inline bool rewards_off(const void *s) {
+    return rd<uint32_t>(s, HELPER_SWITCHES) & NO_BOOSTER_REWARDS;
+}
+[[gnu::always_inline]] inline uint8_t *carried_items(const uint8_t *player) {
+    const uint8_t *character = deal_with_object(player + PLAYER_CHARACTER);
+    return character ? rd<uint8_t *>(character, CHARACTER_INVENTORY) : nullptr;
+}
+
+// What an effect is worth for a player, as the bits of a float; 0.0 = they wear no such booster. The game keeps notes
+// in `scratch`, which is 0 before, and gets the same one again with the reward.
+U3X_FN uint32_t boost_amount(uintptr_t base, uint32_t effect, const uint8_t *player, uint64_t *scratch) {
+    count_ext(0x2d90);
+    return u3x_float_call(base + BOOSTER_VALUE, base + BOOSTERS, effect, reinterpret_cast<uintptr_t>(player),
+                          reinterpret_cast<uintptr_t>(scratch));
+}
+
+// So many times what one pick-up holds, cut to a whole number.
+[[gnu::always_inline]] inline int32_t part_of_pickup(int32_t pickup, uint32_t value) {
+    return f_to_int(f_mul(f_from_int(pickup), value));
+}
+
+U3X_FN void give_ammo(uint8_t *inventory, uint32_t weapon, int32_t amount, uint64_t *scratch) {
+    struct { uint32_t weapon; int32_t amount; uint64_t nothing; } order;
+    order.weapon = weapon;
+    order.amount = amount;
+    order.nothing = 0;
+    table_call<void>(inventory, ADD_AMMO, static_cast<const void *>(&order), static_cast<void *>(scratch));
+    count_ext(0x2d94);
+}
+
+U3X_FN void give_grenades(uintptr_t base, uint8_t *inventory, int32_t amount, uint64_t *scratch) {
+    alignas(16) uint8_t pickup[0xa0];
+    clear_bytes(pickup, sizeof pickup);
+    put_bytes(pickup + 0x10, image(base, PICKUP_PLACE), 16);
+    put_bytes(pickup + 0x30, image(base, PICKUP_PLACE), 16);
+    pickup[0x6c] = 0xff;
+    field<uint32_t>(pickup, 0x78) = HAND_GRENADE;
+    field<int32_t>(pickup, 0x7c) = amount;
+    pickup[0x90] = 0xff;
+    table_call<void>(inventory, GIVE_PICKUP, static_cast<const void *>(pickup), uint32_t{0}, uint32_t{0},
+                     static_cast<void *>(scratch));
+    count_ext(0x2d98);
+}
+
+U3X_FN void give_kickback_points(uintptr_t base, uint32_t user, int32_t points) {
+    uint32_t &word = at<uint32_t>(base + KICKBACK_POINTS + KICKBACK_SIZE * user);
+    const uint32_t sum = word + static_cast<uint32_t>(points);
+    word = static_cast<int32_t>(sum) < 0 ? 0 : sum;
+    count_ext(0x2d9c);
+}
+
+// Ammunition for a weapon that has its own booster.
+U3X_FN void reward_refill(uintptr_t base, uint8_t *inventory, const uint8_t *player, uint32_t weapon) {
+    uint64_t scratch = 0;
+    const int32_t amount = f_to_int(boost_amount(base, WEAPON_REFILL, player, &scratch));
+    if (amount > 0) give_ammo(inventory, weapon, amount, &scratch);
+}
+
+// Grenades for a stealth kill: into the grenades that the player holds, or as a pick-up when there are none.
+U3X_FN void reward_stealth_grenades(uintptr_t base, uint8_t *inventory, const uint8_t *player) {
+    uint64_t scratch = 0;
+    const int32_t amount = f_to_int(boost_amount(base, STEALTH_GRENADES, player, &scratch));
+    if (!amount) return;
+    uint8_t *grenades = table_call<uint8_t *>(inventory, WEAPON_IN_PLACE, GRENADE_PLACE);
+    if (grenades && table_call<int32_t>(grenades, AMMO_HELD) > 0) {
+        give_ammo(inventory, rd<uint32_t>(grenades, WEAPON_ID), amount, &scratch);
+    } else {
+        give_grenades(base, inventory, amount, &scratch);
+    }
+}
+
+// The game's data about a weapon that somebody carries; null when there is no weapon.
+[[gnu::always_inline]] inline const uint8_t *definition_of(uintptr_t base, const uint8_t *weapon) {
+    return weapon ? game_call<const uint8_t *>(base + WEAPON_OBJECT_DEFINITION, weapon) : nullptr;
+}
+
+// Pick-ups for the long gun after a stealth kill.
+U3X_FN void reward_stealth_long_gun(uintptr_t base, uint8_t *inventory, const uint8_t *player) {
+    const uint8_t *gun = table_call<uint8_t *>(inventory, LONG_GUN);
+    const uint8_t *definition = definition_of(base, gun);
+    if (!definition) return;
+    uint64_t scratch = 0;
+    const int32_t pickups = f_to_int(boost_amount(base, STEALTH_LONG_GUN, player, &scratch));
+    if (!pickups) return;
+    const uint32_t amount = static_cast<uint32_t>(pickups) * rd<uint32_t>(definition, DEFINITION_AMMO);
+    give_ammo(inventory, rd<uint32_t>(gun, WEAPON_ID), static_cast<int32_t>(amount), &scratch);
+}
+
+}  // namespace
+
+// The rewards of the player to whom the killer is linked.
+extern "C" U3X_FN void u3x_booster_kill(uintptr_t base, void *s, uint8_t *knp, uint32_t flags, uint32_t w) {
+    if (rewards_off(s)) return;
+    const uint8_t *linked = u3h_kr_np_by_id(base, rd<uint32_t>(knp, PLAYER_LINKED_TO));
+    if (!linked || !plays_here(base, linked)) return;
+
+    if (w == u3h_crc_sid(sid_stealth)) {   // also for a linked player who is dead
+        const int32_t points = f_to_int(boost_amount(base, LINKED_POINTS, linked, nullptr));
+        give_kickback_points(base, rd<uint32_t>(linked, PLAYER_USER), points);
+    }
+
+    uint8_t *inventory = carried_items(linked);
+    if (!inventory) return;
+    uint64_t scratch = 0;
+    if (flags & KILL_WITH_GRENADE) {
+        const int32_t amount = f_to_int(boost_amount(base, LINKED_GRENADES, linked, &scratch));
+        if (amount) give_grenades(base, inventory, amount, &scratch);
+        return;
+    }
+    const uint8_t *weapon = table_call<uint8_t *>(inventory, WEAPON_IN_HAND);
+    const uint8_t *definition = definition_of(base, weapon);
+    if (!definition) return;
+    const uint32_t value = boost_amount(base, LINKED_AMMO, linked, &scratch);
+    if (f_less(0, value)) {
+        const int32_t amount = part_of_pickup(rd<int32_t>(definition, DEFINITION_AMMO), value);
+        give_ammo(inventory, rd<uint32_t>(weapon, WEAPON_ID), amount, &scratch);
+    }
+}
+
+// The killer's own rewards that depend on the weapon.
+extern "C" U3X_FN void u3x_weapon_boosters(uintptr_t base, void *s, uint8_t *S, uint8_t *knp) {
+    if (rewards_off(s)) return;
+    uint8_t *inventory = carried_items(knp);
+    if (!inventory) return;
+    const KillEntry &kill = kills_of(S)[0];
+    const uint32_t weapon = u3h_kr_statw(base, kill.weapon);
+    if (weapon == REFILL_WEAPON || (weapon == REFILL_WEAPON_KIND_1 && kill.kind == REFILL_KILL_KIND)) {
+        reward_refill(base, inventory, knp, weapon);
+    } else if (weapon == u3h_crc_sid(sid_stealth)) {
+        reward_stealth_grenades(base, inventory, knp);
+        reward_stealth_long_gun(base, inventory, knp);
+    }
+}
+
+// ---- 10. medals by kind of weapon, and ammunition for every third or fifth kill
+
+namespace {
+
+constexpr uint32_t WEAPON_DATA = 0xd415e0, SNIPER_TYPE = 4;
+constexpr uint32_t INFO_KILLER = 0x30, INFO_WEAPON = 0x38;
+constexpr uint32_t EVENT_WEAPON_A = 0xa828aa55, WEAPON_A = 0x159df996;   // one medal per kill
+constexpr uint32_t EVENT_WEAPON_B = 0xcc5567c6, WEAPON_B = 0x33e29a1b;   // counts the kills with this weapon
+constexpr uint32_t KILLS_PER_AMMO = 3, KILLS_PER_AMMO_COOP = 5;
+
+U3X_RO const char sid_propane[] = "propane";
+U3X_RO const char sid_kill_propane[] = "net-kill-propane";
+U3X_RO const char sid_power_kills[] = "net-power-weapon-kills";
+U3X_RO const char sid_sniper_kills[] = "net-sniper-kills";
+U3X_RO const char sid_sniper_streak[] = "net-sniper-streak";
+U3X_RO const char sid_ammo_award[] = "ammo-award";
+U3X_RO const char sid_kill_pistol[] = "net-kill-pistol";
+U3X_RO const char sid_kill_long_gun[] = "net-kill-longgun";
+U3X_RO const char sid_kill_grenade[] = "net-kill-grenade";
+U3X_RO const char sid_kill_turret[] = "net-kill-turret";
+U3X_RO const char sid_kill_heavy[] = "net-kill-heavy";
+
+enum Category : uint32_t { PISTOL = 0, LONG_GUN_CATEGORY = 1, GRENADE = 2, TURRET = 4, HEAVY = 5, NO_CATEGORY = ~0u };
+
+[[gnu::always_inline]] inline const char *medal_of(uint32_t category) {
+    switch (category) {
+    case PISTOL: return sid_kill_pistol;
+    case LONG_GUN_CATEGORY: return sid_kill_long_gun;
+    case GRENADE: return sid_kill_grenade;
+    case TURRET: return sid_kill_turret;
+    case HEAVY: return sid_kill_heavy;
+    default: return nullptr;
+    }
+}
+
+struct WeaponKind {
+    uint32_t category;
+    bool power, sniper;
+    const uint8_t *tuning;   // may be null
+};
+U3X_FN void look_up_weapon(uintptr_t base, uint32_t weapon, WeaponKind &kind) {
+    const uint8_t *definition = u3x_weapon_definition(base, weapon);
+    kind.category = definition ? rd<uint32_t>(definition, 8) : static_cast<uint32_t>(NO_CATEGORY);
+    const uint8_t *data = game_call<uint8_t *>(base + WEAPON_DATA, weapon);
+    kind.power = data && rd<int32_t>(data, 0x20) != 0;
+    kind.tuning = data ? rd<const uint8_t *>(data, 0) : nullptr;
+    kind.sniper = kind.tuning && rd<uint32_t>(kind.tuning, 0x17c) == SNIPER_TYPE;
+}
+
+struct KillCounts {
+    uint32_t with_weapon, in_category, power, sniper, sniper_run;
+};
+// Goes through the killer's kills and deaths of the match, from the newest to the oldest.
+U3X_FN void count_kills(uintptr_t base, const uint8_t *score, uint16_t killer, uint32_t weapon, uint32_t category,
+                        KillCounts &counts) {
+    counts.with_weapon = counts.in_category = counts.power = counts.sniper = counts.sniper_run = 0;
+    const KillEntry *entries = kills_of(score);
+    const uint32_t entry_count = rd<uint32_t>(score, KILL_COUNT);
+    bool run_goes_on = true;
+    for (uint32_t i = 0; i < entry_count; i++) {
+        const KillEntry &entry = entries[i];
+        if (entry.ignored) continue;
+        if (entry.killer != killer || entry.killer_team == entry.victim_team) {
+            if (entry.victim == killer) run_goes_on = false;   // the killer died here
+            continue;
+        }
+        const uint32_t used = u3h_kr_statw(base, entry.weapon);
+        WeaponKind kind;
+        look_up_weapon(base, used, kind);
+        counts.with_weapon += used == weapon;
+        counts.in_category += kind.category == category;
+        counts.power += kind.power;
+        counts.sniper += kind.sniper;
+        run_goes_on = run_goes_on && kind.sniper;
+        counts.sniper_run += run_goes_on;
+    }
+}
+
+// The "ammo-award" booster: part of a pick-up for the weapon that was used.
+U3X_FN void award_ammo(uintptr_t base, const uint8_t *player, uint32_t weapon, const WeaponKind &kind) {
+    if (!plays_here(base, player) || !kind.tuning || kind.power) return;
+    uint8_t *inventory = carried_items(player);
+    if (!inventory) return;
+    uint64_t scratch = 0;
+    const uint32_t value = boost_amount(base, u3h_crc_sid(sid_ammo_award), player, &scratch);
+    if (f_less(0, value)) give_ammo(inventory, weapon, part_of_pickup(rd<int32_t>(kind.tuning, 4), value), &scratch);
+}
+
+}  // namespace
+
+extern "C" U3X_FN void u3x_category_medals(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, const uint8_t *info,
+                                           int team_mode) {
+    const KillEntry &newest = kills_of(S)[0];
+    if (newest.killer_team == newest.victim_team) return;
+
+    const uint32_t weapon = rd<uint32_t>(info, INFO_WEAPON);
+    WeaponKind kind;
+    look_up_weapon(base, weapon, kind);
+    KillCounts counts;
+    count_kills(base, S, static_cast<uint16_t>(rd<uint32_t>(info, INFO_KILLER)), weapon, kind.category, counts);
+
+    if (weapon == WEAPON_A) u3h_kr_stat(base, s, EVENT_WEAPON_A, 1, knp);
+    if (weapon == WEAPON_B) u3h_kr_stat(base, s, EVENT_WEAPON_B, counts.with_weapon, knp);
+    if (weapon == u3h_crc_sid(sid_propane)) u3h_kr_stat(base, s, u3h_crc_sid(sid_kill_propane), 1, knp);
+    if (kind.power) u3h_kr_stat(base, s, u3h_crc_sid(sid_power_kills), counts.power, knp);
+    if (kind.sniper) {
+        u3h_kr_stat(base, s, u3h_crc_sid(sid_sniper_kills), counts.sniper, knp);
+        u3h_kr_stat(base, s, u3h_crc_sid(sid_sniper_streak), counts.sniper_run, knp);
+    }
+    if (const char *medal = medal_of(kind.category)) u3h_kr_stat(base, s, u3h_crc_sid(medal), counts.in_category, knp);
+
+    const bool gun = kind.category == PISTOL || kind.category == LONG_GUN_CATEGORY;
+    const uint32_t every = team_mode ? KILLS_PER_AMMO_COOP : KILLS_PER_AMMO;
+    if (gun && counts.in_category % every == 0 && !rewards_off(s)) award_ammo(base, knp, weapon, kind);
+}
+
+// ---- 11. a dead hunter watches the hunter AIs and takes one over
+
+namespace {
+
+constexpr uintptr_t ROUND_STATE = 0x17d1868;
+constexpr int32_t ROUND_RUNS = 2;
+constexpr uint32_t CLASS_PAGE = 0xd3a938b7, MENU_USER = 0x2694;
+constexpr uint32_t BUTTON_RIGHT = 0x20, BUTTON_LEFT = 0x80;
+
+[[gnu::always_inline]] inline bool has_camera(const uint8_t *player) {
+    return deal_with_object(player + PLAYER_CAMERA) != nullptr;
+}
+[[gnu::always_inline]] inline void end_camera(uint8_t *player) {
+    if (has_camera(player)) u3x_camera_kill(player);
+}
+
+// Left and right step through the AIs, round and round. True = an AI was chosen.
+U3X_FN bool step_through_ais(uintptr_t base, uint8_t *player, uint32_t place, uint32_t ai_count) {
+    const uint32_t pressed = u3x_pad_pressed(base, rd<int32_t>(player, PLAYER_USER));
+    if (pressed & BUTTON_RIGHT) place = place + 1 < ai_count ? place + 1 : 0;
+    else if (pressed & BUTTON_LEFT) place = place ? place - 1 : ai_count - 1;
+    else return false;
+    field<int32_t>(player, PLAYER_CHOSEN_AI) = u3x_hunter_id(base, place);
+    count_ext(0x118);
+    return true;
+}
+
+// Asks the leading PC for the chosen AI's place, once.
+U3X_FN void wish_for_ai(uintptr_t base, void *s, uint8_t *player) {
+    if (player[PLAYER_WISH_SENT] || u3x_spawner_occupied(base, s, rd<int32_t>(player, PLAYER_CHOSEN_AI))) return;
+    player[PLAYER_WISH_SENT] = 1;   // the message tells this too
+    u3x_send_spoiler(base, u3x_net_player_id(player));
+}
+
+// Nothing to watch: back to the usual waiting.
+U3X_FN void stop_watching(uintptr_t base, uint8_t *player, uint8_t *menu) {
+    int32_t &chosen = field<int32_t>(player, PLAYER_CHOSEN_AI);
+    if (chosen) end_camera(player);
+    chosen = 0;
+    if (u3x_menu_page(menu) == CLASS_PAGE) {
+        u3x_menu_back(base, menu, 0);   // shows the page below, so the menu is closed after it
+        u3x_menu_close(base, menu);
+    }
+}
+
+}  // namespace
+
+extern "C" U3X_FN int u3x_coop_spectate(uintptr_t base, void *s, uint8_t *p, uint8_t *menu) {
+    const uint32_t ai_count = u3x_hunter_count(base);
+    field<uint32_t>(u3h_ext(), 0x134) = ai_count;
+    if (at<int32_t>(base + ROUND_STATE) != ROUND_RUNS || !ai_count) {
+        stop_watching(base, p, menu);
+        return 0;
+    }
+    count_ext(0x10c);
+
+    int32_t &chosen = field<int32_t>(p, PLAYER_CHOSEN_AI);
+    uint32_t place = chosen ? u3x_hunter_index(base, chosen) : ai_count;
+    if (place >= ai_count) {   // nobody chosen yet, or that AI is gone
+        place = 0;
+        chosen = u3x_hunter_id(base, place);
+        end_camera(p);
+    }
+
+    bool new_view = false;
+    if (u3x_menu_open(menu)) {
+        if (u3x_menu_page(menu) == CLASS_PAGE) new_view = step_through_ais(base, p, place, ai_count);
+    } else if (p[PLAYER_CLASS_PICKED]) {
+        wish_for_ai(base, s, p);
+    } else if (menu) {
+        u3x_menu_show(base, menu, CLASS_PAGE);
+        field<int32_t>(menu, MENU_USER) = rd<int32_t>(p, PLAYER_USER);
+        count_ext(0x110);
+        new_view = true;
+    }
+
+    if (new_view || !has_camera(p)) u3h_cam_fixed(base, s, p, 0);
+    field<int32_t>(u3h_ext(), 0x130) = chosen;
+    return 1;
+}
+
+// ---- 12. a melee hit on a story enemy in co-op
+
+namespace {
+
+constexpr uint32_t EXT_IMAGE_BASE = 0x21b0;
+constexpr uintptr_t OPEN_ARGUMENTS = 0x11cc560, READ_NAME = 0x11cc9d0, NAME_KIND = 0x16f0ae0, NAME_STEP = 0x16f0ae8;
+constexpr uintptr_t NPC_BUCKET_COUNT = 0x17d15bc, NPC_BUCKETS = 0x17d1580, NETWORK_TIME = 0x17b4ca4;
+constexpr uintptr_t WRITE_ATTACKER = 0x55cb20, SEND_KILL = 0x6ae7a0;
+constexpr uint32_t READER_POSITION = 0x10, NODE_NAME = 0x10, NODE_NPC = 0x18, NODE_ATTACKERS = 0x68, NODE_DAMAGE = 0x98;
+constexpr uint32_t NPC_HEALTH_PART = 0x310, NPC_DEATH_FLAGS = 0x70a;
+constexpr uint32_t HEALTH_OF_PART = 15, NPC_IS_DEAD = 117, NPC_TAKE_DAMAGE = 188;
+constexpr uint32_t NOTE_COUNT = 3, NO_VALUE = 0x7fcccccc;
+
+struct FightArguments {
+    uint32_t player, npc_name, damage, attack_name;
+};
+
+[[gnu::always_inline]] inline uint32_t read_name(uintptr_t base, uint8_t *reader, uint32_t position) {
+    field<uint32_t>(reader, READER_POSITION) = position;
+    return game_call<uint32_t>(base + READ_NAME, static_cast<void *>(reader), at<uint32_t>(base + NAME_KIND),
+                               at<uint64_t>(base + NAME_STEP));
+}
+// The names go through the game's own reader, which reports a wrong script to the game's log.
+U3X_FN void read_arguments(uintptr_t base, int32_t argc, uint64_t *argv, void *ctx, FightArguments &fight) {
+    alignas(16) uint8_t reader[0x28];
+    clear_bytes(reader, sizeof reader);
+    game_call<void>(base + OPEN_ARGUMENTS, static_cast<void *>(reader), argc, argv, ctx, int32_t{4});
+    fight.player = argc > 0 ? static_cast<uint32_t>(argv[0]) : 0;
+    fight.npc_name = read_name(base, reader, 1);
+    fight.damage = argc > 2 ? static_cast<uint32_t>(argv[2]) : 0;
+    fight.attack_name = read_name(base, reader, 3);
+}
+
+U3X_FN uint8_t *owner_character(uintptr_t base, uint32_t player_id) {
+    for (uint32_t i = 0; player_id && i < PLAYER_COUNT; i++) {
+        const uint8_t *player = player_at(base, i);
+        if (u3x_net_player_id(player) == player_id) return deal_with_object(player + PLAYER_CHARACTER);
+    }
+    return nullptr;
+}
+
+[[gnu::always_inline]] inline uint32_t fnv1a(uint32_t value) {   // the hash of the value's four bytes, lowest first
+    uint32_t hash = 0x811c9dc5u;
+    for (int i = 0; i < 4; i++, value >>= 8) hash = (hash ^ (value & 0xff)) * 0x01000193u;
+    return hash;
+}
+
+// The game's table entry for a story enemy, or null.
+U3X_FN uint8_t *find_npc_node(uintptr_t base, uint32_t name) {
+    uint8_t *const *buckets = at<uint8_t *const *>(base + NPC_BUCKETS);
+    const int32_t count = at<int32_t>(base + NPC_BUCKET_COUNT);
+    if (!buckets || count <= 0) return nullptr;
+    const uint32_t bucket_count = static_cast<uint32_t>(count);
+    uint8_t *const *mark = buckets + bucket_count;   // the pointer behind the last bucket stands for "the end"
+    const uint8_t *end = reinterpret_cast<const uint8_t *>(mark);
+    for (uint8_t *node = buckets[fnv1a(name) % bucket_count]; node; node = rd<uint8_t *>(node, 0)) {
+        if (node == end || node == *mark) return nullptr;
+        if (rd<uint32_t>(node, NODE_NAME) == name) return node;
+    }
+    return nullptr;
+}
+
+// Remembers who did how much damage; the game shares the reward for the kill by it.
+[[gnu::always_inline]] inline void remember_hit(uint8_t *node, uint32_t player, uint32_t damage) {
+    for (uint32_t k = 0; k < NOTE_COUNT; k++) {
+        uint32_t &attacker = field<uint32_t>(node, NODE_ATTACKERS + 4 * k);
+        uint32_t &total = field<uint32_t>(node, NODE_DAMAGE + 4 * k);
+        if (attacker && attacker != player) continue;
+        total = attacker ? total + damage : damage;
+        attacker = player;
+        return;
+    }
+}
+
+// Tells the other PCs that this NPC died and by whom.
+U3X_FN void announce_kill(uintptr_t base, uint32_t attack_name, uint8_t *character, uint8_t *npc) {
+    alignas(16) uint8_t hit[0x90];
+    clear_bytes(hit, sizeof hit);
+    field<uint32_t>(hit, 0x10) = field<uint32_t>(hit, 0x14) = NO_VALUE;
+    field<uint32_t>(hit, 0x4c) = field<uint32_t>(hit, 0x6c) = F_ONE;
+    game_call<void>(base + WRITE_ATTACKER, static_cast<void *>(hit), character);
+    const int32_t time = at<int32_t>(base + NETWORK_TIME);
+    constexpr uint64_t none = 0;
+    game_call<void>(base + SEND_KILL, attack_name, character, npc, &time, none, none, none, none, none,
+                    static_cast<void *>(hit));
+    npc[NPC_DEATH_FLAGS] |= 1;
+    ext_ea()[47]++;
+}
+
+}  // namespace
+
+extern "C" U3X_FN int64_t u3x_native_npc_fight(int32_t argc, uint64_t *argv, void *ctx) {
+    const uintptr_t base = rd<uint64_t>(u3h_ext(), EXT_IMAGE_BASE);
+    if (!base || !at<uint8_t>(base + NETWORK_RUNS)) return 0;
+
+    FightArguments fight;
+    read_arguments(base, argc, argv, ctx, fight);
+    uint8_t *character = owner_character(base, fight.player);
+    uint8_t *node = character ? find_npc_node(base, fight.npc_name) : nullptr;
+    uint8_t *npc = node ? deal_with_object(node + NODE_NPC) : nullptr;
+    if (!npc) return 0;
+
+    const uint8_t *match = image(base, MATCH);
+    const bool leads = !rd<uint64_t>(match, SESSION_ROOM) ||
+                       rd<uint32_t>(match, SESSION_OWN_ID) == rd<uint32_t>(match, SESSION_LEADER_ID);
+    if (leads) remember_hit(node, fight.player, fight.damage);   // first: the game looks at it when the NPC dies
+
+    uint8_t *health_part = rd<uint8_t *>(npc, NPC_HEALTH_PART);
+    if (!health_part) return 0;
+    // Another PC leads: here the NPC only takes a hit that ends it; smaller ones come from the leading PC.
+    if (!leads && static_cast<int64_t>(fight.damage) < table_call<int32_t>(health_part, HEALTH_OF_PART)) return 0;
+
+    const bool was_alive = !table_call<uint8_t>(npc, NPC_IS_DEAD);
+    table_call<void>(npc, NPC_TAKE_DAMAGE, fight.damage);
+    ext_ea()[46]++;
+    const bool killed = was_alive && table_call<uint8_t>(npc, NPC_IS_DEAD);
+    if (leads && killed) announce_kill(base, fight.attack_name, character, npc);
+    return 0;
+}
+
+}  // namespace session_bits
+// ===== r2 end session-bits/part.cpp (1 of 3: chapters 1 to 6, 9 to 12) =====
 namespace r2_G21 {
 // ===== r2 begin G21/part_a.cpp =====
 // G21 part A: party join, requests and messages. "Join Party" on the selected player, the pump that sorts the
@@ -8059,7 +9099,6 @@ int32_t u3h_mq_send(uintptr_t base, const uint8_t *id, uint32_t type, const void
 int32_t u3h_mq_find(uintptr_t base, uint32_t type, uint32_t *index, int remove);
 int32_t u3h_mq_get_np(uintptr_t base, uint32_t index, uint8_t *npid, void *data, uint32_t *len);
 void *u3h_join_state(void);
-uint32_t u3h_members(uint8_t *session, uint8_t **out);
 int u3x_party_leader(uintptr_t base);
 uint8_t *u3h_gt_entry_by_id(uintptr_t base, int32_t id);
 int32_t u3h_gt_conn_state(uintptr_t base, int32_t id);
@@ -8107,7 +9146,6 @@ constexpr uintptr_t S_ID_FLAG = 0x1374;          // u8
 constexpr uintptr_t MEMBER_SIZE = 0x120;
 constexpr int MEMBER_SLOTS = 10;
 constexpr uintptr_t M_IN_USE = 0x25;             // u8
-constexpr uintptr_t M_INDEX = 0x28;              // s32
 constexpr uintptr_t M_ID = 0x2c;                 // u32
 constexpr uintptr_t M_CONNECTION = 0x34;         // s32
 
@@ -8354,19 +9392,20 @@ U3X_FN void went_offline(uintptr_t base, void *s) {
     failed_dialog(base, s);
 }
 
-// 5.9 step 5: our own party follows us into the friend's room
+// December 2026, written from spec/S17_session_bits.md only; copy: reimpl2/S17/part.cpp
+// ===== r2 begin session-bits/part.cpp (3 of 3: chapter 8) =====
+// ---- 8. the leader goes into a friend's room and the rest of the party comes along
+
 U3X_FN void tell_our_party(uintptr_t base, uint64_t room) {
-    uint8_t *ses = party(base);
-    uint8_t *list[MEMBER_SLOTS];
-    const uint32_t n = u3h_members(ses, list);
-    if (field<uint64_t>(ses, S_ROOM) == 0) return;
-    uint8_t *me = member_by_id(ses, field<uint32_t>(ses, S_OWN_ID));
-    if (!me) return;
-    for (uint32_t k = 0; k < n; ++k) {
-        const int32_t my_index = field<int32_t>(me, M_INDEX);   // read again for every member
-        if (field<int32_t>(list[k], M_INDEX) != my_index) u3h_mq_send(base, list[k], 0x116, &room, 8);
-    }
+    constexpr uint32_t MESSAGE_COME_ALONG = 0x116;
+    uint8_t *party = session_bits::image(base, session_bits::PARTY);
+    uint8_t *members[session_bits::SLOT_COUNT];
+    const uint32_t count = u3x_session_members(party, members);
+    const uint32_t own_id = rd<uint32_t>(party, session_bits::SESSION_OWN_ID);
+    if (!count || rd<uint32_t>(members[0], session_bits::SLOT_ID) != own_id) return;   // we are not in it ourselves
+    for (uint32_t i = 1; i < count; i++) u3h_mq_send(base, members[i], MESSAGE_COME_ALONG, &room, sizeof room);
 }
+// ===== r2 end session-bits/part.cpp (3 of 3: chapter 8) =====
 
 // v7.304: the last join request as sent, to ask the same player again after a refusal. A PS3 host answers "no party
 // room" while it starts a match (its party is busy until the match runs) and lets the same request in a few seconds
@@ -12995,8 +14034,6 @@ void u3x_lan_delete_profile(uintptr_t base, void *s, uint32_t action);
 namespace g28c {
 
 // image offsets
-constexpr uintptr_t IMG_NAMED_COLOUR = 0x5b9580;    // (out[4], colour id), alpha factor in xmm0
-constexpr uintptr_t IMG_FILL_RECT = 0x647470;       // (a0, a1, rect[4], colour[4])
 constexpr uintptr_t IMG_RECORD_DEFAULTS = 0x662812; // 8 entries of 12 bytes inside the game's code
 constexpr uintptr_t IMG_VIEWED_PROFILE = 0x17c3568;
 constexpr uintptr_t IMG_SELECTED_ID = 0x17c3871;
@@ -13034,10 +14071,6 @@ U3X_FN void clear_bytes(uint8_t *to, uint32_t n) {
     }
 }
 
-U3X_FN void fill_rect(uintptr_t base, void *a0, void *a1, const Quad *rect, const Quad *colour) {
-    game_call<void>(base + IMG_FILL_RECT, a0, a1, rect->f, colour->f);
-}
-
 // "empty the file of slot": open for writing with truncation, close again
 U3X_FN void empty_file(void *s, uint32_t slot, int coop) {
     char path[64];
@@ -13061,79 +14094,83 @@ U3X_FN void shift_files(void *s, uint32_t index, uint32_t n, int coop) {
 
 }  // namespace g28c
 
-// 4.12: draws one stat bar (track, base fill, second segment). Always 1.
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (5 of 13: weapon bar) =====
+// ---- 4. a bar on the weapon pages: track, the weapon's own value, what the mods add ------------------------------------
+extern "C" uint32_t u3h_active_page(uintptr_t base);
+
+namespace {
+namespace weapon_bar {
+
+using menu_bits::bits;
+
+// `percent` of a width
+[[gnu::always_inline]] inline uint32_t share(uint32_t width, uint32_t percent) {
+    return f_div(f_mul(f_from_int(static_cast<int32_t>(percent)), width), bits(100.0f));
+}
+// a colour part from 0..255 to 0..1; `value` holds it in its lowest byte
+[[gnu::always_inline]] inline uint32_t colour_part(uint32_t value) {
+    return f_div(f_from_int(static_cast<int32_t>(value)), bits(255.0f));
+}
+
+}  // namespace weapon_bar
+}  // namespace
+
 extern "C" U3X_FN int u3x_i02_bar(uintptr_t base, const uint64_t *r, uint32_t *counters) {
-    using namespace g28c;
-    uint8_t *frame = reinterpret_cast<uint8_t *>(r[0]);
-    uint8_t *item = reinterpret_cast<uint8_t *>(r[1]);
+    using namespace weapon_bar;
+    const uintptr_t frame = r[0], item = r[1];
     if (!frame || !item) return 1;
 
-    const uint32_t red = static_cast<uint32_t>(r[2] >> 16) & 0xff;
-    const uint32_t blue = static_cast<uint32_t>(r[3]) & 0xff;
-    const uint32_t alpha = static_cast<uint32_t>(r[4] >> 8) & 0xff;
-    const uint32_t green = static_cast<uint32_t>(r[5] >> 8) & 0xff;
+    // First of all, because float register 0 still holds the opacity of the list, which this call multiplies in.
+    alignas(16) uint32_t track_colour[4];
+    game_call<void>(base + 0x5b9580, track_colour, 0xb9f73e49u);
 
-    // Track colour: a plain two-integer call, made before any vector instruction of this function, so the game
-    // function finds in xmm0 what the item draw left there (shipped behaviour, kept).
-    Quad track;
-    track.f[0] = 0; track.f[1] = 0; track.f[2] = 0; track.f[3] = 0;
-    game_call<void>(base + IMG_NAMED_COLOUR, track.f, 0xb9f73e49u);
+    const auto fill = [&](const uint32_t *rectangle, const uint32_t *colour) __attribute__((always_inline)) {
+        game_call<void>(base + 0x647470, at<void *>(frame - 0x2060), at<void *>(frame - 0x2070), rectangle, colour);
+    };
+    const uint32_t *bar = reinterpret_cast<const uint32_t *>(frame - 0x1eb0);
+    alignas(16) uint32_t rectangle[4] = {bar[0], bar[1], bar[2], bar[3]};
+    fill(rectangle, track_colour);
 
-    void *a0 = rd<void *>(frame - 0x2060, 0);
-    void *a1 = rd<void *>(frame - 0x2070, 0);
-    Quad outer;
-    for (int i = 0; i < 4; i++) outer.f[i] = rd<uint32_t>(frame - 0x1eb0, 4 * i);
-    fill_rect(base, a0, a1, &outer, &track);
+    const uint32_t values = at<uint32_t>(item + 0x10);
+    const uint32_t weapon = values & 0xffff, with_mods = values >> 16;
+    const uint32_t red = r[2] >> 16 & 0xff, green = r[5] >> 8 & 0xff, blue = r[3] & 0xff, alpha = r[4] >> 8 & 0xff;
 
-    // element colour, each part n * (1/255)
-    constexpr uint32_t INV_255 = 0x3b808081u;
-    Quad colour;
-    colour.f[0] = f_mul(f_from_int(static_cast<int32_t>(red)), INV_255);
-    colour.f[1] = f_mul(f_from_int(static_cast<int32_t>(green)), INV_255);
-    colour.f[2] = f_mul(f_from_int(static_cast<int32_t>(blue)), INV_255);
-    colour.f[3] = f_mul(f_from_int(static_cast<int32_t>(alpha)), INV_255);
+    if (weapon) {
+        // both parts lie inside the track, with 2 left free on every side
+        const uint32_t inside = f_sub(rectangle[2], bits(4.0f));
+        rectangle[0] = f_add(rectangle[0], bits(2.0f));
+        rectangle[1] = f_add(rectangle[1], bits(2.0f));
+        rectangle[3] = f_sub(rectangle[3], bits(4.0f));
 
-    // inner rectangle: 2 units in on every side
-    const uint32_t x = f_add(outer.f[0], 0x40000000u);
-    const uint32_t y = f_add(outer.f[1], 0x40000000u);
-    const uint32_t w = f_sub(outer.f[2], 0x40800000u);
-    const uint32_t h = f_sub(outer.f[3], 0x40800000u);
+        // a weak weapon still shows a thin line
+        const uint32_t width = share(inside, weapon);
+        rectangle[2] = f_less(width, F_ONE) ? F_ONE : width;
+        alignas(16) uint32_t colour[4] = {colour_part(red), colour_part(green), colour_part(blue), colour_part(alpha)};
+        fill(rectangle, colour);
+        counters[1]++;
 
-    const uint32_t packed = rd<uint32_t>(item, 0x10);
-    const uint32_t lo = packed & 0xffff, hi = packed >> 16;
-    counters[0] += 1;
-    counters[3] = packed;
-    counters[4] = alpha << 24 | red << 16 | green << 8 | blue;
-    const uint32_t page = u3h_active_page(base);
-    counters[7] = page;
-    if (page == 0x35957e36u) counters[5] += 1;
-    if (page == 0x6d627b29u) counters[6] += 1;
-    if (!lo) return 1;
-
-    // base fill: lo percent of the inner width, at least 1.0 wide
-    const uint32_t per_unit = f_mul(w, 0x3c23d70au);
-    uint32_t fill = f_mul(f_from_int(static_cast<int32_t>(lo)), per_unit);
-    if (f_less(fill, F_ONE)) fill = F_ONE;
-    Quad rect;
-    rect.f[0] = x; rect.f[1] = y; rect.f[2] = fill; rect.f[3] = h;
-    fill_rect(base, a0, a1, &rect, &colour);
-    counters[1] += 1;
-    if (!hi) return 1;
-
-    // second segment: the part the mods add, in a darker colour, right of the base fill
-    const uint32_t extra = f_mul(f_from_int(static_cast<int32_t>(hi) - static_cast<int32_t>(lo)), per_unit);
-    if (f_less(0, extra)) {
-        Quad dark;
-        rect.f[0] = f_add(x, fill); rect.f[1] = y; rect.f[2] = extra; rect.f[3] = h;
-        dark.f[0] = f_mul(colour.f[0], 0x3f4ccccdu);
-        dark.f[1] = f_mul(colour.f[1], 0x3f4ccccdu);
-        dark.f[2] = f_mul(colour.f[2], 0x3ecccccdu);
-        dark.f[3] = colour.f[3];
-        fill_rect(base, a0, a1, &rect, &dark);
-        counters[2] += 1;
+        if (with_mods > weapon) {
+            rectangle[0] = f_add(rectangle[0], rectangle[2]);
+            rectangle[2] = share(inside, with_mods - weapon);
+            colour[0] = f_mul(colour[0], bits(0.8f));
+            colour[1] = f_mul(colour[1], bits(0.8f));
+            colour[2] = f_mul(colour[2], bits(0.4f));
+            fill(rectangle, colour);
+            counters[2]++;
+        }
     }
+
+    const uint32_t page = u3h_active_page(base);
+    counters[0]++;
+    counters[3] = values;
+    counters[4] = alpha << 24 | red << 16 | green << 8 | blue;
+    if (page == 0x35957e36u) counters[5]++;
+    if (page == 0x6d627b29u) counters[6]++;
+    counters[7] = page;
     return 1;
 }
+// ===== r2 end menu-bits/part.cpp (5 of 13: weapon bar) =====
 
 // 4.13: makes the multiplayer record inside the object a fresh one (the load state is not touched).
 extern "C" U3X_FN void u3x_stats_defaults(uintptr_t base, void *s, uint8_t *object) {
@@ -14137,7 +15174,7 @@ extern "C" U3X_FN int u3x_layer_replicated(uintptr_t base, uint32_t id) {
 }
 // ===== r2 end G49/part_b.cpp =====
 // ===== r2 begin G49/part_c.cpp =====
-// G49 part C: the animation state packer (spec G49_anim_packer.md, 2.3, 3.8, 4.14 to 4.16).
+// G49 part C: the animation state packer without its command list (spec G49_anim_packer.md, 2.3, 3.8, 4.14, 4.15).
 
 extern "C" {
 // parts A and B of this group
@@ -14149,11 +15186,6 @@ void u3x_loc_rel(uint32_t *o, const uint32_t *a, const uint32_t *b);
 void u3x_bf_world(uintptr_t base, uint8_t *f, uint32_t *o);
 uint8_t *u3x_bind_root(uintptr_t base, uint8_t *obj);
 uint64_t u3x_ev_query(uintptr_t base, uint32_t sid, uint8_t *obj);
-int32_t u3x_tab_find(uint8_t *t, uint32_t key);
-uint8_t *u3x_art_tab(uint8_t *g);
-int u3x_anim_lookup(uintptr_t base, uint32_t *tab, int32_t *idx, uint32_t id, uint8_t *anim, uint8_t **tabs);
-uint8_t *u3x_stream_root(uintptr_t base, uint8_t *x, uint32_t *phase);
-int u3x_layer_replicated(uintptr_t base, uint32_t id);
 // other groups and the C part
 uint8_t *u3x_np_by_id(uintptr_t base, uint32_t id);
 uint8_t *u3h_repl_frame(int i);
@@ -14178,78 +15210,23 @@ constexpr uint32_t CMD_CAPACITY = 0x2000;          // words
 constexpr uint32_t EV_IS_CARRIED = 0x660778e0u;
 constexpr uint32_t EV_CARRY_PLAYER = 0xfbd8cf95u;
 constexpr uint32_t QUERY_AIM = 0x3a83fc57u;
-constexpr uint32_t LAYER_BASE = 0x7339d08cu;
-constexpr uint32_t ANIM_BINDPOSE = 0x1a1c52d3u;
-constexpr uint32_t ANIM_TENSE_IDLE = 0x86dfee10u;
 
-constexpr uint32_t F_15 = 0x41700000u;
-constexpr uint32_t F_255 = 0x437f0000u;
-constexpr uint32_t F_65535 = 0x477fff00u;
 constexpr uint32_t FRAME_NAN = 0x7fccccccu;
 
 constexpr uint32_t MAX_NOTES = 64;    // table entries and uses
-constexpr int32_t MAX_LAYERS = 36;    // layers with a command total
-
-enum : uint32_t {
-    K_LAYER_BEGIN = 3, K_LAYER_END = 4, K_ANIM = 8, K_BLEND = 9, K_BLEND_PREV = 0xa, K_SNAPSHOT = 0xc,
-    K_EMPTY_POSE = 0xd, K_LAYER_MARK = 0x19, K_COUNTED = 0x1a, K_ANIM_MIRROR = 0x1b
-};
-
-// a command field: not aligned
-template <typename T> [[gnu::always_inline]] inline T field(const uint8_t *cmd, uintptr_t off) {
-    struct [[gnu::packed]] Raw { T v; };
-    return reinterpret_cast<const Raw *>(cmd + off)->v;
-}
 
 [[gnu::always_inline]] inline uint32_t *ec() { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450); }
 
-// what the first pass finds out
+// the animations of a pose and the table that names them
 struct Notes {
     uint32_t index[MAX_NOTES];     // table: index in the art group's animation table
     uint32_t group[MAX_NOTES];     // table: art group code
-    uint32_t use[MAX_NOTES];       // entry number of each animation use, in order
     uint32_t sid[MAX_NOTES];       // table: the animation's name id (wide form)
     uint32_t gsid[MAX_NOTES];      // table: the art group's name id (wide form)
     bool wide;                     // the wide form: ids and groups by name, every phase in 16 bits
     uint32_t entries;              // E
     uint32_t uses;                 // R
-    int32_t total[MAX_LAYERS];     // counted commands per layer
 };
-
-// where a pass stands among the layers
-struct Layers {
-    int32_t number;     // L
-    int32_t count;      // C
-    bool muted;
-};
-
-// the list being read
-struct List {
-    const uint8_t *words;
-    uint32_t n;       // words the game wrote
-    uint32_t at;      // word offset of the next command
-};
-
-// next command, or null at the end of what is read (word count, empty command, layer end)
-U3X_FN const uint8_t *next_command(List *l) {
-    if (l->at >= l->n) return nullptr;
-    const uint8_t *cmd = l->words + static_cast<uintptr_t>(l->at) * 4;
-    const uint32_t length = field<uint16_t>(cmd, 2);
-    if (length == 0 || field<uint16_t>(cmd, 0) == K_LAYER_END) {
-        l->at = l->n;     // stops for good
-        return nullptr;
-    }
-    l->at += length;
-    return cmd;
-}
-
-U3X_FN void enter_layer(uintptr_t base, Layers *s, uint32_t id) {
-    s->count = 0;
-    s->number += 1;
-    s->muted = !u3x_layer_replicated(base, id);
-}
-
-U3X_FN uint32_t frame_count(const uint8_t *anim) { return rd<uint16_t>(rd<const uint8_t *>(anim, 0x28), 0x22); }
 
 // 4.15: the actor's bound frame, relative to the carrying player's character when attached
 U3X_FN void pack_actor_frame(uintptr_t base, uint8_t *bs, uint8_t *actor) {
@@ -14312,73 +15289,11 @@ U3X_FN bool pack_camera(uintptr_t base, uint8_t *bs, uint8_t *actor) {
     return true;
 }
 
-// notes one use of the pair (index, art group code)
-U3X_FN void note(Notes *t, uint32_t index, uint32_t group, uint32_t sid, uint32_t gsid) {
-    uint32_t e = 0;
-    while (e < t->entries && !(t->index[e] == index && t->group[e] == group)) e++;
-    if (e == t->entries) {
-        if (t->entries < MAX_NOTES) {
-            t->index[e] = index;
-            t->group[e] = group;
-            t->sid[e] = sid;
-            t->gsid[e] = gsid;
-            t->entries += 1;
-        } else {
-            e = MAX_NOTES;
-        }
-    }
-    if (t->uses < MAX_NOTES) t->use[t->uses++] = e;
-}
-
-// v7.280: the name id of an art group code: one of the actor's 8 groups (its +0x18, as u3x_anim_lookup compares), or a
-// code that already is a name id (a group outside the 8)
-U3X_FN uint32_t group_sid(uint8_t **tabs, uint32_t code) {
-    if (code >= 8) return code;
-    return tabs[code] ? rd<uint32_t>(tabs[code], 0x18) : 0;
-}
-
 U3X_FN bool not_found(uint32_t id) {
     uint32_t *e = ec();
     e[75] += 1;
     e[76] = id;
     return false;
-}
-
-// 4.16 first pass: which animations are used; false when one is not found
-U3X_FN [[clang::minsize]] bool collect(uintptr_t base, List list, uint8_t **tabs, int32_t param5, int32_t param6, Notes *t) {
-    Layers s;
-    s.number = -1;
-    s.count = 0;
-    s.muted = false;
-    while (const uint8_t *cmd = next_command(&list)) {
-        const uint32_t kind = field<uint16_t>(cmd, 0);
-        const bool dropped = s.muted || s.count >= param6;
-        if (kind == K_LAYER_MARK) {
-            enter_layer(base, &s, field<uint32_t>(cmd, 4));
-        } else if (kind == K_COUNTED) {
-            s.count += 1;
-            if (s.number >= 0 && s.number < MAX_LAYERS) t->total[s.number] += 1;
-        } else if ((kind == K_ANIM || kind == K_ANIM_MIRROR) && !dropped) {
-            uint8_t *anim = field<uint8_t *>(cmd, 4);
-            uint32_t unused_phase = 0;
-            uint8_t *whole = u3x_stream_root(base, anim, &unused_phase);
-            if (!whole) whole = anim;
-            const uint32_t id = rd<uint32_t>(whole, 0x18);
-            uint32_t group = 0;
-            int32_t index = -1;
-            if (!u3x_anim_lookup(base, &group, &index, id, whole, tabs) || index == -1 ||
-                (static_cast<uint32_t>(index) & ~0xfffu))
-                return not_found(id);
-            note(t, static_cast<uint32_t>(index), group, id, group_sid(tabs, group));
-        } else if (kind == K_SNAPSHOT && !dropped) {
-            const uint32_t pose = param5 ? ANIM_TENSE_IDLE : ANIM_BINDPOSE;
-            uint8_t *table = u3x_art_tab(tabs[0]);
-            const int32_t index = table ? u3x_tab_find(table, pose) : -1;
-            if (index == -1) return not_found(pose);
-            note(t, static_cast<uint32_t>(index), 0, pose, group_sid(tabs, 0));
-        }
-    }
-    return true;
 }
 
 U3X_FN void write_group_code(uint8_t *bs, uint32_t code) {
@@ -14416,155 +15331,8 @@ U3X_FN void write_table(uint8_t *bs, const Notes *t) {
     }
 }
 
-// state of the second pass besides the layers
-struct Out {
-    uintptr_t base;
-    uint8_t *bs;
-    const Notes *t;
-    int32_t last_slot;      // LS
-    uint32_t use;           // U
-    int32_t depth;          // D
-    uint32_t prev_layer;    // PL
-};
-
-U3X_FN void depth_check(const Out *o) {
-    if (o->depth > 5) ec()[69] += 1;
-}
-
-// which table entry the current use means (left out when every use has its own entry)
-U3X_FN void write_entry(const Out *o) {
-    const uint32_t e = o->t->entries;
-    if (e == o->t->uses) return;
-    const uint32_t entry = o->use < MAX_NOTES ? o->t->use[o->use] : 0;
-    if (entry >= e) ec()[69] += 1;
-    u3x_bsw(o->bs, entry, e <= 2 ? 1 : e <= 4 ? 2 : e <= 8 ? 3 : e <= 16 ? 4 : 5);
-}
-
-// the phase of an animation command, in 4, 8 or 16 bits by the animation's frame count
-U3X_FN void write_phase(Out *o, const uint8_t *cmd) {
-    uint8_t *anim = field<uint8_t *>(cmd, 4);
-    uint32_t phase = field<uint32_t>(cmd, 0x10);
-    uint32_t stream_phase = 0;
-    uint8_t *whole = u3x_stream_root(o->base, anim, &stream_phase);
-    if (whole)
-        phase = f_mul(stream_phase, f_sub(f_from_int(static_cast<int32_t>(frame_count(whole))), F_ONE));
-    else
-        whole = anim;
-
-    const uint32_t frames = frame_count(whole);
-    // the wide form: every phase in 16 bits, as both readers take it
-    const uint32_t bits = o->t->wide ? 16 : frames < 9 ? 4 : frames > 64 ? 16 : 8;
-    const uint32_t scale = o->t->wide ? F_65535 : frames < 9 ? F_15 : frames > 64 ? F_65535 : F_255;
-    const uint32_t q =
-        u3x_ppc_ctiwz(f_div(f_mul(phase, scale), f_sub(f_from_int(static_cast<int32_t>(frames)), F_ONE)));
-    o->depth += 1;
-    u3x_bsw(o->bs, q, bits);
-    o->use += 1;
-}
-
-U3X_FN void write_blend(Out *o, const uint8_t *cmd) {
-    const uint32_t a = field<uint32_t>(cmd, 4), b = field<uint32_t>(cmd, 8), result = field<uint32_t>(cmd, 0xc);
-    const uint32_t mode = field<uint32_t>(cmd, 0x10), weight = field<uint32_t>(cmd, 0x14);
-    const bool full = weight == F_ONE;
-
-    u3x_bsw(o->bs, full ? 1 : 0, 2);
-    if (b < a) u3x_bsw(o->bs, 1, 1);
-    else if (a < b) u3x_bsw(o->bs, 0, 1);
-    else ec()[69] += 1;
-
-    if (result == a) {
-        u3x_bsw(o->bs, 1, 1);
-        if (a < b) o->depth -= 1;
-    } else if (result == b) {
-        u3x_bsw(o->bs, 0, 1);
-        if (b < a) o->depth -= 1;
-    } else {
-        ec()[69] += 1;
-    }
-
-    o->last_slot = static_cast<int32_t>(result);
-    depth_check(o);
-    u3x_bsw(o->bs, mode == 2 ? 1 : mode == 6 ? 2 : 0, 2);
-    if (!full) u3x_bsw(o->bs, u3x_ppc_ctiwz(f_mul(weight, F_255)), 8);
-}
-
-// 4.16 second pass: the commands and the end code
-U3X_FN [[clang::minsize]] void write_commands(uintptr_t base, uint8_t *bs, List list, int32_t param6, const Notes *t, uint8_t **tabs) {
-    Layers s;
-    s.number = -1;
-    s.count = 0;
-    s.muted = false;
-    Out o = {base, bs, t, 0, 0, 0, 0};
-    while (const uint8_t *cmd = next_command(&list)) {
-        const uint32_t kind = field<uint16_t>(cmd, 0);
-        const bool over = s.count >= param6;
-        const bool dropped = s.muted || over;
-        if (kind == K_LAYER_MARK) {
-            const uint32_t id = field<uint32_t>(cmd, 4);
-            if (o.prev_layer == LAYER_BASE || id == LAYER_BASE) {
-                u3x_bsw(bs, 3, 2);
-                u3x_bsw(bs, 2, 3);
-            }
-            enter_layer(base, &s, id);
-            o.prev_layer = id;
-        } else if (kind == K_COUNTED) {
-            s.count += 1;
-        } else if (kind == K_BLEND) {
-            const bool last_of_layer =
-                s.number >= 0 && s.number < MAX_LAYERS && s.count == t->total[s.number];
-            if (!s.muted && o.depth >= 2 && (!over || last_of_layer)) write_blend(&o, cmd);
-        } else if (dropped) {
-            // nothing of a muted layer or beyond the layer's limit
-        } else if (kind == K_ANIM || kind == K_ANIM_MIRROR) {
-            depth_check(&o);
-            o.last_slot = field<int32_t>(cmd, 0xc);
-            if (kind == K_ANIM) {
-                u3x_bsw(bs, 2, 2);
-            } else {
-                u3x_bsw(bs, 3, 2);
-                u3x_bsw(bs, 5, 3);
-            }
-            write_entry(&o);
-            write_phase(&o, cmd);
-        } else if (kind == K_SNAPSHOT) {
-            depth_check(&o);
-            o.last_slot = field<int32_t>(cmd, 4);
-            u3x_bsw(bs, 2, 2);
-            write_entry(&o);
-            o.depth += 1;
-            // v7.242: the phase (0) in the width the receiver reads for this animation entry: 4, 8 or 16 bits by the pose
-            // animation's frame count, as for any animation. A fixed 4 bits (PS3, whose pose animations have at most 8
-            // frames) put the receiver 4 or 12 bits ahead on PS4 NPCs, so their states ran off the end (decode errors 1,
-            // 2, 11 at the last bits; NPCs flying or T-posing on co-op guests).
-            const uint32_t e = o.use < MAX_NOTES ? t->use[o.use] : MAX_NOTES;
-            const uint8_t *pose = e < t->entries && t->group[e] < 7 ? u3x_anim_by_index(tabs[t->group[e]], static_cast<int32_t>(t->index[e])) : nullptr;
-            const uint32_t frames = pose ? u3x_v_frames(pose) : 0;
-            u3x_bsw(bs, 0, t->wide || frames > 64 ? 16 : frames > 8 ? 8 : 4);
-            o.use += 1;
-        } else if (kind == K_EMPTY_POSE) {
-            depth_check(&o);
-            o.last_slot = field<int32_t>(cmd, 4);
-            u3x_bsw(bs, 3, 2);
-            u3x_bsw(bs, 3, 3);
-            o.depth += 1;
-        } else if (kind == K_BLEND_PREV) {
-            depth_check(&o);
-            const uint32_t back = static_cast<uint32_t>(o.last_slot) - field<uint32_t>(cmd, 4);
-            // v7.239: a slot the receiver's stack does not reach (PS4 NPC lists, after commands beyond the layer limit
-            // were left out) is not written: the receiver would give the whole state up. The receiver skips it too.
-            if ((back & 3u) > static_cast<uint32_t>(o.depth - 1)) continue;
-            u3x_bsw(bs, 3, 2);
-            u3x_bsw(bs, 0, 3);
-            if (back & ~3u) ec()[69] += 1;
-            u3x_bsw(bs, back, 2);
-        }
-    }
-    u3x_bsw(bs, 3, 2);
-    u3x_bsw(bs, 1, 3);
-}
-
 // 4.14 steps 3 to 14 (the "packing" byte is set around this)
-U3X_FN uint32_t pack(uintptr_t base, uint8_t *msg, uint8_t *bs, uint8_t *actor, uint8_t **tabs, int32_t param5, int32_t param6, uint8_t **buf) { return u3x_pack_network_pose<Notes, List>(base, msg, bs, actor, tabs, param5, param6, buf); }
+U3X_FN uint32_t pack(uintptr_t base, uint8_t *msg, uint8_t *bs, uint8_t *actor, uint8_t **tabs, int32_t param5, int32_t param6, uint8_t **buf) { return u3x_pack_network_pose(base, msg, bs, actor, tabs, param5, param6, buf); }
 
 }  // namespace g49c
 
@@ -14584,7 +15352,7 @@ extern "C" U3X_FN uint32_t u3x_anim_pack_body(uintptr_t base, uint8_t *msg, uint
 
 namespace r2_G50 {
 // ===== r2 begin G50/part.cpp =====
-// G50: anim state decoder and its entry points (written from spec/G50_anim_decoder.md).
+// G50: the entry points of the anim state decoder (written from spec/G50_anim_decoder.md).
 
 extern "C" {
 uint8_t *u3h_ext(void);
@@ -14594,29 +15362,12 @@ uint64_t u3h_call_f32(uintptr_t fn, uint32_t f0, uint64_t a0, uint64_t a1, uint6
 uint32_t u3h_anim_pack(uintptr_t base, uint8_t *msg, uint8_t *stream, uint8_t *actor, uint8_t **tabs);
 uint32_t *u3h_repl_error(void);
 void u3h_repl_loop(uintptr_t base, uint8_t *actor, uint8_t **tabs, uint8_t *msg, uint32_t bits);
-void u3x_bits_init(void *reader, uint8_t *buf, uint32_t nbytes);
-uint32_t u3x_bits_read(void *reader, uint32_t n);
-void u3x_bits_frame(uintptr_t base, void *reader, uint8_t *frame);
-void u3x_bits_vector(uintptr_t base, void *reader, uint8_t *vec);
-void u3x_frame_fresh(uint8_t *frame);
-uint8_t *u3x_art_group_sid(uintptr_t base, uint32_t sid);
-uint8_t *u3x_anim_by_index(uint8_t *group, int32_t index);
-uint8_t *u3x_anim_by_sid(uint8_t *group, uint32_t sid);
-uint8_t *u3x_stream_record(uintptr_t base, uint32_t id);
 uint32_t u3x_v_frames(const uint8_t *anim);
-void u3x_v_begin(void *visitor);
-void u3x_v_blend(void *visitor, uint32_t weight, uint32_t a, uint32_t b, uint32_t into, uint32_t mode);
-void u3x_v_mark(void *visitor, uint32_t phase, uint8_t *anim, uint32_t depth, int32_t a7);
-void u3x_v_sub0(void *visitor, uint32_t x);
-void u3x_v_sub2(void *visitor);
-void u3x_v_sub4(void *visitor);
 void u3x_v_push(void *visitor, uint32_t phase, uint8_t *anim);
 void u3x_v_pose(void *visitor, uint32_t frame, uint8_t *anim, uint32_t index);
 void u3x_v_bind(void *visitor, uint32_t index);
 void u3x_v_sample(void *visitor, uint32_t phase, uint8_t *anim, uint32_t depth);
 
-void u3x_decode_anim(void *visitor, uint8_t *bits, uint32_t nbytes, uint32_t flags, uint8_t **tabs, int32_t a4,
-                     int32_t a5, int32_t a6, int32_t a7);
 void u3x_apply_decode(uintptr_t base, const uint64_t *regs);
 int u3x_blended_locator(uintptr_t base, uint64_t *regs);
 void u3x_npc_bits(uintptr_t base, const uint64_t *regs);
@@ -14651,13 +15402,6 @@ static_assert(__builtin_offsetof(Visitor, abort) == 0x14c);
 static_assert(__builtin_offsetof(Visitor, kind) == 0x150);
 static_assert(__builtin_offsetof(Visitor, error) == 0x154);
 
-// G51's bit reader record: only its position and error words are read here
-struct alignas(8) Reader {
-    uint8_t raw[0x20];
-    uint32_t position() const { return rd<uint32_t>(raw, 8); }
-    bool failed() const { return rd<uint32_t>(raw, 0x18) != 0; }
-};
-
 // the bit stream block the packer writes through
 struct alignas(16) PackBlock {
     uint8_t *buffer;
@@ -14672,32 +15416,12 @@ struct alignas(16) Locator {
 constexpr uint32_t SNAPSHOT_SIZE = 0x3f0, SNAPSHOT_COUNT = 6, SNAPSHOTS_AT = 0xb0;
 constexpr uint32_t ENTRY_AREA_AT = 0x10, ENTRY_AREA_SIZE = 0x214;
 constexpr uint32_t TABS_AT = 0x68;
-constexpr uint32_t DEFAULT_ANIM = 0xfff;
 
 inline uint32_t *ec() { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450); }
-
-// a w-bit quantised value as a float pattern: q * (1 / (2^w - 1)), the constant rounded to float first
-inline uint32_t dequantise(uint32_t q, uint32_t width) {
-    const uint32_t step = width == 4 ? 0x3d888889u : width == 8 ? 0x3b808081u : 0x37800080u;
-    return f_mul(f_from_int(static_cast<int32_t>(q)), step);
-}
 
 // frame of a phase: phase * (frames - 1), the subtraction first
 inline uint32_t frame_of_phase(uint32_t phase, const uint8_t *anim) {
     return f_mul(phase, f_sub(f_from_int(static_cast<int32_t>(u3x_v_frames(anim))), F_ONE));
-}
-
-// a type field: 3 bits, 7 = replaced by the 32 bits that follow
-inline uint32_t read_type(Reader *r) {
-    const uint32_t t = u3x_bits_read(r, 3);
-    return t == 7 ? u3x_bits_read(r, 32) : t;
-}
-
-// a command code; the sub code changes only with code 3
-inline uint32_t read_command(Reader *r, uint32_t *sub) {
-    const uint32_t code = u3x_bits_read(r, 2);
-    if (code == 3) *sub = u3x_bits_read(r, 3);
-    return code;
 }
 
 inline void zero_bytes(uint8_t *p, uint32_t n) {
@@ -14752,125 +15476,6 @@ extern "C" U3X_FN void u3x_v_sub3(void *visitor, uint32_t depth) {
     if (v->kind != 1) return;
     if (depth + static_cast<uint32_t>(v->depth_base) > 6) u3x_v_error(v, 6);
     else u3x_v_bind(v, depth + static_cast<uint32_t>(v->instance_base));
-}
-
-extern "C" U3X_FN void u3x_decode_anim(void *visitor, uint8_t *bits, uint32_t nbytes, uint32_t flags, uint8_t **tabs,
-                                       int32_t a4, int32_t a5, int32_t a6, int32_t a7) {
-    using namespace g50;
-    Visitor *v = static_cast<Visitor *>(visitor);
-    const uintptr_t base = v->base;   // image base as it is before u3x_v_begin
-    u3x_v_begin(v);
-    v->instance_base = a4;
-    v->depth_base = a5;
-    if (!nbytes) { u3x_v_error(v, 12); return; }
-
-    // ---- header (no error test: failed reads give 0 and the walk goes on)
-    Reader reader;
-    Reader *r = &reader;
-    u3x_bits_init(r, bits, nbytes);
-    const bool wide = u3x_bits_read(r, 1) != 0;
-    // v7.292: with a PS3 player in the session every PC sends the wide form (v7.280), so a state in the short form is
-    // a PS3's, and its positions count the animations a PS3 1.19 holds (u3x_ps3_anim_index)
-    const bool ps3_positions = !wide && u3x_xp_ps3_present();
-    v->attach_id = u3x_bits_read(r, 1) ? u3x_bits_read(r, 13) : 0;
-    u3x_bits_frame(base, r, v->frame);
-    if (flags & 1) {   // camera block: read and dropped
-        alignas(16) uint8_t camera[0x60];
-        alignas(16) uint8_t aim[0x10];
-        u3x_frame_fresh(camera);
-        u3x_bits_frame(base, r, camera);
-        u3x_bits_read(r, 8);
-        u3x_bits_vector(base, r, aim);
-    }
-    const uint32_t count = u3x_bits_read(r, 5);
-    const bool direct = u3x_bits_read(r, 1) != 0;
-    uint32_t ids[31], types[31];
-    for (uint32_t i = 0; i < count; ++i) ids[i] = u3x_bits_read(r, wide ? 32 : 12);
-    if (u3x_bits_read(r, 1)) {
-        const uint32_t t = read_type(r);
-        for (uint32_t i = 0; i < count; ++i) types[i] = t;
-    } else {
-        for (uint32_t i = 0; i < count; ++i) types[i] = read_type(r);
-    }
-    const uint32_t index_bits = count <= 2 ? 1 : count <= 4 ? 2 : count <= 8 ? 3 : count <= 16 ? 4 : 5;
-
-    // ---- commands
-    uint32_t sub = 6;
-    uint32_t code = read_command(r, &sub);
-    uint32_t entry = 0, depth = 0;
-    while (!v->abort && sub != 1) {
-        if (reader.failed()) { u3x_v_error(v, 1); break; }
-        if (v->error) break;
-
-        const bool marker_anim = code == 3 && sub == 5;
-        if (code == 2 || marker_anim) {
-            if (!direct) entry = u3x_bits_read(r, index_bits);
-            if (entry >= count) { u3x_v_error(v, 11); break; }
-            const uint32_t type = types[entry], id = ids[entry];
-            uint8_t *group = type < 7 ? tabs[type] : u3x_art_group_sid(base, type);
-            if (!group) { u3x_v_error(v, 3); break; }
-            uint8_t *anim;
-            if (id == DEFAULT_ANIM) anim = tabs[0] ? u3x_anim_by_index(tabs[0], a6) : nullptr;
-            else if (wide) anim = u3x_anim_by_sid(group, id);
-            else if (ps3_positions) anim = u3x_anim_by_index(group, u3x_ps3_anim_index(group, id));
-            else anim = u3x_anim_by_index(group, static_cast<int32_t>(id));
-            if (!anim || !rd<uint8_t *>(anim, 0x28)) { u3x_v_error(v, 4); break; }
-
-            uint32_t width = 16;
-            if (!wide) {
-                const uint32_t frames = u3x_v_frames(anim);
-                width = frames <= 8 ? 4 : frames <= 64 ? 8 : 16;
-            }
-            uint32_t phase = dequantise(u3x_bits_read(r, width), width);
-
-            if (rd<uint32_t>(anim, 0x24) & 4) {   // streamed: the game's record gives phase and chunk
-                const uint32_t anim_id = rd<uint32_t>(anim, 0x18);
-                const uint8_t *record = u3x_stream_record(base, anim_id);
-                if (record) {
-                    phase = rd<uint32_t>(record, 0x20);
-                    anim = game_call<uint8_t *>(base + 0xfd4c60, anim, anim_id, &phase);
-                } else {
-                    phase = 0;
-                    anim = nullptr;
-                }
-            }
-            if (reader.failed()) { u3x_v_error(v, 1); break; }
-            entry += 1;
-            if (marker_anim) u3x_v_mark(v, phase, anim, depth, a7);
-            else u3x_v_anim(v, phase, anim, depth);
-            depth += 1;
-        } else if (code < 2) {   // blend: code 0 with a weight, code 1 with weight 1.0
-            if (depth < 2) { u3x_v_error(v, 2); break; }
-            const uint32_t low = depth - 2, high = depth - 1;
-            const bool swapped = u3x_bits_read(r, 1) != 0;
-            const uint32_t a = swapped ? high : low, b = swapped ? low : high;
-            const uint32_t into = u3x_bits_read(r, 1) ? a : b;
-            if (into == low) depth -= 1;
-            const uint32_t wire_mode = u3x_bits_read(r, 2);
-            const uint32_t mode = wire_mode == 1 ? 2 : wire_mode == 2 ? 6 : 1;
-            const uint32_t weight = code == 0 ? dequantise(u3x_bits_read(r, 8), 8) : F_ONE;
-            if (reader.failed()) { u3x_v_error(v, 1); break; }
-            u3x_v_blend(v, weight, a, b, into, mode);
-        } else if (sub == 0) {   // reference to an earlier slot (depth 0 wraps and never fails)
-            const uint32_t back = u3x_bits_read(r, 2);
-            // v7.239: a reference below the bottom of the stack is left out and the walk goes on. PS3 only asserts here
-            // (its packer never wrote one); PS4 NPC command lists make older packers write it, and stopping the whole
-            // snapshot (former error 5) left every NPC on a co-op guest in the fallback pose (flying / T-posing).
-            if (depth - 1 >= back) u3x_v_sub0(v, depth - back - 1);
-        } else if (sub == 2) {
-            u3x_v_sub2(v);
-        } else if (sub == 3) {
-            u3x_v_sub3(v, depth);
-            depth += 1;
-        } else if (sub == 4) {
-            depth -= 1;
-            u3x_v_sub4(v);
-        }
-        code = read_command(r, &sub);
-    }
-
-    if (reader.failed() && !v->error) u3x_v_error(v, 1);
-    ec()[101] = reader.position();
 }
 
 extern "C" U3X_FN void u3x_apply_decode(uintptr_t base, const uint64_t *regs) {
@@ -14960,6 +15565,438 @@ extern "C" U3X_FN void u3x_npc_bits(uintptr_t base, const uint64_t *regs) {
 }
 // ===== r2 end G50/part.cpp =====
 }  // namespace r2_G50
+// December 2026, written from spec/S15_pose_stream.md only; copy: reimpl2/S15/part.cpp
+// ===== r2 begin pose-stream/part.cpp =====
+// pose-stream: the animations of a network pose, written (send_animations) and read (u3x_decode_anim).
+// The section numbers below are those of spec/S15_pose_stream.md.
+// minsize: the helper has little room left (3.5 KB instead of 4 KB).
+
+// the shared tools and the kept functions of section 3
+extern "C" {
+void u3x_bsw(uint8_t *bs, uint32_t val, uint32_t n);
+int u3x_layer_replicated(uintptr_t base, uint32_t layer);
+uint8_t *u3x_stream_root(uintptr_t base, uint8_t *anim, uint32_t *phase);
+int u3x_anim_lookup(uintptr_t base, uint32_t *group, int32_t *position, uint32_t id, uint8_t *anim, uint8_t **tabs);
+uint8_t *u3x_art_tab(uint8_t *group);
+int32_t u3x_tab_find(uint8_t *table, uint32_t id);
+uint8_t *u3x_anim_by_index(uint8_t *group, int32_t position);
+uint32_t u3x_v_frames(const uint8_t *anim);
+void u3x_bits_init(void *reader, uint8_t *buf, uint32_t nbytes);
+uint32_t u3x_bits_read(void *reader, uint32_t n);
+void u3x_frame_fresh(uint8_t *f);
+void u3x_bits_frame(uintptr_t base, void *reader, uint8_t *f);
+void u3x_bits_vector(uintptr_t base, void *reader, uint8_t *v);
+uint8_t *u3x_art_group_sid(uintptr_t base, uint32_t id);
+uint8_t *u3x_anim_by_sid(uint8_t *group, uint32_t id);
+int u3x_xp_ps3_present(void);
+int32_t u3x_ps3_anim_index(uint8_t *group, uint32_t position);
+uint8_t *u3x_stream_record(uintptr_t base, uint32_t id);
+void u3x_v_begin(void *visitor);
+void u3x_v_error(void *visitor, int code);
+void u3x_v_blend(void *visitor, uint32_t weight, uint32_t first, uint32_t second, uint32_t into, uint32_t mode);
+void u3x_v_anim(void *visitor, uint32_t phase, uint8_t *anim, uint32_t slot);
+void u3x_v_mark(void *visitor, uint32_t phase, uint8_t *anim, uint32_t slot, int32_t a7);
+void u3x_v_sub0(void *visitor, uint32_t slot);
+void u3x_v_sub2(void *visitor);
+void u3x_v_sub3(void *visitor, uint32_t slot);
+void u3x_v_sub4(void *visitor);
+}
+
+// ---- what both directions share
+namespace pose_stream {
+namespace {
+
+constexpr uint32_t max_entries = 31;           // a table has a 5-bit count
+constexpr uint32_t default_animation = 0xfff;  // T3: "the default animation of the character"
+constexpr uint32_t own_groups = 7;             // group codes 0..6; 7 = a group by its name id
+
+// The commands of 4.3. The short ones have two bits, the long ones `11` and three more.
+enum Short : uint32_t { s_blend = 0, s_blend_full = 1, s_pose = 2, s_long = 3 };
+enum Long : uint32_t { l_mirror = 0, l_end = 1, l_edge = 2, l_empty = 3, l_drop = 4, l_other = 5 };
+
+[[gnu::always_inline]] inline uint32_t &diagnostic(uint32_t i) {
+    return reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450)[i];
+}
+
+[[gnu::always_inline]] inline uint32_t name_id(const uint8_t *animation_or_group) {
+    return rd<uint32_t>(animation_or_group, 0x18);
+}
+
+[[gnu::always_inline]] inline uint32_t entry_width(uint32_t entries) {
+    uint32_t n = 1;
+    while ((1u << n) < entries) ++n;
+    return n;
+}
+
+[[gnu::always_inline]] inline uint32_t phase_width(bool wide, uint32_t frames) {
+    if (wide || frames > 64) return 16;
+    return frames > 8 ? 8 : 4;
+}
+
+// A number 0.0..1.0 and its field of n bits (all ones = 1.0).
+[[gnu::always_inline]] inline uint32_t to_field(uint32_t number, uint32_t n) {
+    return static_cast<uint32_t>(f_to_int(f_mul(number, f_from_int((1 << n) - 1))));
+}
+[[gnu::always_inline]] inline uint32_t from_field(uint32_t field, uint32_t n) {
+    return f_div(f_from_int(static_cast<int32_t>(field)), f_from_int((1 << n) - 1));
+}
+
+}  // namespace
+}  // namespace pose_stream
+
+// ---- sending (section 5)
+namespace r2_G49::g49c {
+namespace pose_send {
+namespace {
+
+using pose_stream::max_entries, pose_stream::name_id, pose_stream::entry_width, pose_stream::phase_width, pose_stream::to_field;
+using enum pose_stream::Short;
+using enum pose_stream::Long;
+
+constexpr uint32_t base_layer = 0x7339d08cu;
+constexpr uint32_t max_uses = 63;
+
+enum Kind : uint32_t {
+    k_end = 4, k_pose = 8, k_blend = 9, k_mirror = 0xa, k_ready = 0xc, k_empty = 0xd,
+    k_layer = 0x19, k_state = 0x1a, k_other = 0x1b
+};
+
+[[gnu::always_inline]] inline uint32_t kind_of(const uint8_t *command) { return rd<uint16_t>(command, 0); }
+
+// The table stands in front of the commands and its form depends on all of them. So the list is walked twice with the
+// same rules: the first time the used animations are noted, the second time the commands are written.
+struct Sender {
+    uintptr_t base;
+    uint8_t *bs;
+    uint8_t **tabs;
+    const uint8_t *words, *words_end;
+    int32_t limit;
+    uint32_t stand_in;   // name id of the animation that is sent for a ready pose
+    bool writing;
+    bool too_many;       // more entries or uses than a stream can have
+    uint32_t written;    // uses written so far
+    struct Use { uint16_t phase; uint8_t width, entry; } use[max_uses];
+    Notes notes;
+
+    // the command at c, or null behind the end of the list
+    [[gnu::always_inline]] const uint8_t *command(const uint8_t *c) const {
+        return c < words_end && kind_of(c) != k_end && rd<uint16_t>(c, 2) ? c : nullptr;
+    }
+    [[gnu::always_inline]] const uint8_t *next(const uint8_t *c) const { return command(c + 4 * rd<uint16_t>(c, 2)); }
+
+    // Does a state mark of the same layer stand behind this command?
+    [[gnu::always_inline]] bool state_follows(const uint8_t *c) const {
+        while ((c = next(c)) && kind_of(c) != k_layer)
+            if (kind_of(c) == k_state) return true;
+        return false;
+    }
+
+    [[gnu::always_inline]] void put(uint32_t value, uint32_t n) {
+        if (writing) u3x_bsw(bs, value, n);
+    }
+
+    // First walk: one use of an animation (5.4). False when the animation cannot be named.
+    [[clang::minsize]] U3X_FN bool note(const uint8_t *c) {
+        uint32_t id = stand_in, group = 0, phase = 0;
+        uint32_t frames = 1;         // a stand-in without an animation at its position is sent like one with one frame
+        int32_t position = -1;
+        if (kind_of(c) == k_ready) {
+            if (uint8_t *const table = u3x_art_tab(tabs[0])) position = u3x_tab_find(table, id);
+            const uint8_t *const anim = position >= 0 ? u3x_anim_by_index(tabs[0], position) : nullptr;
+            if (anim) frames = u3x_v_frames(anim);
+        } else {
+            uint8_t *anim = rd<uint8_t *>(c, 4);
+            uint8_t *const whole = u3x_stream_root(base, anim, &phase);
+            if (whole) anim = whole;
+            id = name_id(anim);
+            if (!u3x_anim_lookup(base, &group, &position, id, anim, tabs)) return not_found(id);
+            frames = u3x_v_frames(anim);
+            if (frames < 2) phase = 0;   // also for a streamed animation
+            else if (!whole) phase = f_div(rd<uint32_t>(c, 0x10), f_from_int(static_cast<int32_t>(frames - 1)));
+        }
+        if (static_cast<uint32_t>(position) > 0xfff) return not_found(id);
+        if (too_many) return true;   // the pose is lost, but a missing animation further on counts more (5.6)
+
+        uint32_t e = 0;
+        while (e < notes.entries && (notes.group[e] != group || notes.index[e] != static_cast<uint32_t>(position))) ++e;
+        if (e == max_entries || notes.uses == max_uses) {
+            too_many = true;
+            return true;
+        }
+        if (e == notes.entries) {
+            notes.index[e] = static_cast<uint32_t>(position);
+            notes.group[e] = group;
+            notes.sid[e] = id;
+            notes.gsid[e] = group < 8 ? name_id(tabs[group]) : group;
+            ++notes.entries;
+        }
+        Use &u = use[notes.uses++];
+        const uint32_t width = phase_width(notes.wide, frames);
+        u.entry = static_cast<uint8_t>(e);
+        u.width = static_cast<uint8_t>(width);
+        u.phase = static_cast<uint16_t>(to_field(phase, width));
+        return true;
+    }
+
+    // Second walk: the fields of the next use.
+    [[gnu::always_inline]] void put_use() {
+        const Use &u = use[written++];
+        if (notes.entries != notes.uses) put(u.entry, entry_width(notes.entries));
+        put(u.phase, u.width);
+    }
+
+    // One walk over the list (5.2, 5.3). False when an animation of a sent command cannot be named.
+    [[clang::minsize]] U3X_FN bool walk() {
+        uint32_t layer = 0;
+        int32_t states = 0;        // state marks of this layer so far
+        bool silent = false;
+        uint32_t depth = 0;        // slots the receiver has in use
+        uint32_t newest = 0;       // slot of the newest sent result
+        for (const uint8_t *c = command(words); c; c = next(c)) {
+            const uint32_t kind = kind_of(c);
+            if (kind == k_layer) {
+                const uint32_t id = rd<uint32_t>(c, 4);
+                if (id == base_layer || layer == base_layer) put(s_long << 3 | l_edge, 5);
+                layer = id;
+                states = 0;
+                silent = !u3x_layer_replicated(base, id);
+                continue;
+            }
+            if (kind == k_state) ++states;
+            if (silent) continue;
+            const bool late = states >= limit;
+
+            if (kind == k_blend) {
+                // the last blend of a layer mixes the whole layer into the body, so it is never late
+                if (depth < 2 || (late && state_follows(c))) continue;
+                const uint32_t a = rd<uint32_t>(c, 4), b = rd<uint32_t>(c, 8), into = rd<uint32_t>(c, 0xc);
+                const uint32_t mode = rd<uint32_t>(c, 0x10), weight = rd<uint32_t>(c, 0x14);
+                const bool full = weight == F_ONE;
+                put(full ? s_blend_full : s_blend, 2);
+                put(b < a, 1);
+                put(into == a, 1);
+                put(mode == 2 ? 1 : mode == 6 ? 2 : 0, 2);
+                if (!full) put(to_field(weight, 8), 8);
+                if (into == (a < b ? a : b)) --depth;
+                newest = into;
+                continue;
+            }
+            if (late) continue;
+
+            if (kind == k_mirror) {
+                const uint32_t back = (newest - rd<uint32_t>(c, 4)) & 3;
+                if (back < depth) put((s_long << 3 | l_mirror) << 2 | back, 7);
+                continue;
+            }
+            const bool named = kind == k_pose || kind == k_other;
+            if (!named && kind != k_ready && kind != k_empty) continue;
+            if (kind == k_empty) {
+                put(s_long << 3 | l_empty, 5);
+            } else if (!writing) {
+                if (!note(c)) return false;
+            } else {
+                if (kind == k_other) put(s_long << 3 | l_other, 5);
+                else put(s_pose, 2);
+                put_use();
+            }
+            ++depth;
+            newest = rd<uint32_t>(c, named ? 0xc : 4);
+        }
+        return true;
+    }
+};
+
+}  // namespace
+}  // namespace pose_send
+
+[[clang::minsize]] U3X_FN bool send_animations(uintptr_t base, uint8_t *bs, const uint8_t *words, uint32_t count, uint8_t **tabs,
+                            int32_t player, int32_t limit, bool wide) {
+    pose_send::Sender s;
+    s.base = base;
+    s.bs = bs;
+    s.tabs = tabs;
+    s.words = words;
+    s.words_end = words + 4ull * count;
+    s.limit = limit;
+    s.stand_in = player ? 0x86dfee10u : 0x1a1c52d3u;
+    s.too_many = false;
+    s.written = 0;
+    s.notes.wide = wide;
+    s.notes.entries = s.notes.uses = 0;
+    s.notes.group[0] = s.notes.gsid[0] = 0;   // an empty table still has one group code, 0
+
+    s.writing = false;
+    if (!s.walk()) return false;
+    if (s.too_many) {
+        ++pose_stream::diagnostic(70);
+        return false;
+    }
+    if (wide && !u3x_shared_animation_notes(base, s.notes, tabs, s.stand_in)) return false;
+
+    write_table(bs, &s.notes);
+    s.writing = true;
+    s.walk();
+    u3x_bsw(bs, pose_stream::s_long << 3 | pose_stream::l_end, 5);
+    return true;
+}
+
+}  // namespace r2_G49::g49c
+
+// ---- receiving (section 6)
+namespace pose_stream {
+namespace {
+
+// The defects of 6.4.
+enum Defect : int { d_none = 0, d_cut_off = 1, d_no_slots = 2, d_no_group = 3, d_no_animation = 4, d_no_entry = 11, d_empty = 12 };
+
+struct Receiver {
+    alignas(8) uint8_t reader[0x20];
+    uint8_t *visitor;
+    uintptr_t base;
+    uint8_t **tabs;
+    int32_t default_position, skeleton;
+    bool wide, in_order, one_group;
+    uint32_t entries;
+    uint32_t used;                       // animation commands so far
+    uint32_t name[max_entries];
+    uint8_t *group[max_entries];         // null: not there
+
+    [[gnu::always_inline]] uint32_t take(uint32_t n) { return u3x_bits_read(reader, n); }
+    [[gnu::always_inline]] bool cut_off() const { return rd<uint32_t>(reader, 0x18) != 0; }
+    [[gnu::always_inline]] uint32_t position() const { return rd<uint32_t>(reader, 8); }
+    // the visitor is done, or one of its functions has set an error
+    [[gnu::always_inline]] bool stopped() const { return rd<uint8_t>(visitor, 0x14c) || rd<int32_t>(visitor, 0x154); }
+
+    // P1 to P7 (4.1)
+    [[gnu::always_inline]] void read_head(bool camera) {
+        wide = take(1);
+        const bool attached = take(1);
+        *reinterpret_cast<uint32_t *>(visitor + 0x140) = attached ? take(13) : 0;
+        u3x_bits_frame(base, reader, visitor);
+        if (!camera) return;
+        alignas(16) uint8_t unused[0x60];
+        u3x_frame_fresh(unused);
+        u3x_bits_frame(base, reader, unused);
+        take(8);
+        u3x_bits_vector(base, reader, unused);
+    }
+
+    // T1 to T5 (4.2)
+    [[gnu::always_inline]] void read_table() {
+        entries = take(5);
+        in_order = take(1);
+        for (uint32_t i = 0; i < entries; ++i) name[i] = take(wide ? 32 : 12);
+        one_group = take(1);
+        for (uint32_t i = 0; i < (one_group ? 1 : entries); ++i) {
+            const uint32_t code = take(3);
+            group[i] = code < own_groups ? tabs[code] : u3x_art_group_sid(base, take(32));
+        }
+    }
+
+    // The fields of an animation command: the animation and the phase for the visitor (6.3).
+    [[gnu::always_inline]] Defect read_animation(uint8_t *&anim, uint32_t &phase) {
+        const uint32_t entry = in_order ? used++ : take(entry_width(entries));
+        if (entry >= entries) return d_no_entry;
+        uint8_t *const from = group[one_group ? 0 : entry];
+        if (!from) return d_no_group;
+
+        const uint32_t called = name[entry];
+        if (called == default_animation) anim = tabs[0] ? u3x_anim_by_index(tabs[0], default_position) : nullptr;
+        else if (wide) anim = u3x_anim_by_sid(from, called);
+        else anim = u3x_anim_by_index(from, u3x_xp_ps3_present() ? u3x_ps3_anim_index(from, called)
+                                                                 : static_cast<int32_t>(called));
+        if (!anim || !rd<const void *>(anim, 0x28)) return d_no_animation;
+
+        const uint32_t width = phase_width(wide, u3x_v_frames(anim));
+        phase = from_field(take(width), width);
+        if (rd<uint32_t>(anim, 0x24) & 4) {   // streamed: played by the clock of its own record
+            const uint32_t id = name_id(anim);
+            const uint8_t *const record = u3x_stream_record(base, id);
+            phase = record ? rd<uint32_t>(record, 0x20) : 0;
+            anim = record ? game_call<uint8_t *>(base + 0xfd4c60, anim, id, &phase) : nullptr;
+        }
+        return d_none;
+    }
+
+    // The commands (4.3) up to the end command, a defect, or a visitor that stops the reading.
+    [[gnu::always_inline]] Defect read_commands() {
+        uint32_t n = 0;   // slots in use
+        while (!stopped()) {
+            const uint32_t op = take(2);
+            const uint32_t sub = op == s_long ? take(3) : 0;
+
+            // All fields first: no call is made for a command that is cut off.
+            uint32_t order = 0, target = 0, mode = 0, back = 0, weight = F_ONE, phase = 0;
+            uint8_t *anim = nullptr;
+            const bool other = op == s_long && sub == l_other;
+            if (op == s_blend || op == s_blend_full) {
+                order = take(1);
+                target = take(1);
+                mode = take(2);
+                if (op == s_blend) weight = from_field(take(8), 8);
+            } else if (op == s_pose || other) {
+                if (const Defect d = read_animation(anim, phase)) return d;
+            } else if (sub == l_mirror) {
+                back = take(2);
+            }
+            if (cut_off()) return d_cut_off;
+
+            if (op == s_blend || op == s_blend_full) {
+                if (n < 2) return d_no_slots;
+                const uint32_t lower = n - 2, upper = n - 1;
+                const uint32_t first = order ? upper : lower, second = order ? lower : upper;
+                const uint32_t into = target ? first : second;
+                if (into == lower) --n;
+                u3x_v_blend(visitor, weight, first, second, into, mode == 1 ? 2 : mode == 2 ? 6 : 1);
+            } else if (op == s_pose) {
+                u3x_v_anim(visitor, phase, anim, n++);
+            } else if (other) {
+                u3x_v_mark(visitor, phase, anim, n++, skeleton);
+            } else if (sub == l_end) {
+                break;
+            } else if (sub == l_mirror) {
+                if (back < n) u3x_v_sub0(visitor, n - 1 - back);
+            } else if (sub == l_edge) {
+                u3x_v_sub2(visitor);
+            } else if (sub == l_empty) {
+                u3x_v_sub3(visitor, n++);
+            } else if (sub == l_drop && n) {
+                --n;
+                u3x_v_sub4(visitor);
+            }
+        }
+        return d_none;
+    }
+};
+
+}  // namespace
+}  // namespace pose_stream
+
+extern "C" [[clang::minsize]] U3X_FN void u3x_decode_anim(void *visitor, uint8_t *bits, uint32_t nbytes, uint32_t flags, uint8_t **tabs,
+                                       int32_t a4, int32_t a5, int32_t a6, int32_t a7) {
+    uint8_t *const v = static_cast<uint8_t *>(visitor);
+    u3x_v_begin(visitor);
+    *reinterpret_cast<int32_t *>(v + 0x138) = a4;
+    *reinterpret_cast<int32_t *>(v + 0x13c) = a5;
+    if (!nbytes) {
+        u3x_v_error(visitor, pose_stream::d_empty);
+        return;
+    }
+    pose_stream::Receiver r;
+    r.visitor = v;
+    r.base = rd<uintptr_t>(v, 0x120);
+    r.tabs = tabs;
+    r.default_position = a6;
+    r.skeleton = a7;
+    r.used = 0;
+    u3x_bits_init(r.reader, bits, nbytes);
+    r.read_head(flags & 1);
+    r.read_table();
+    const pose_stream::Defect defect = r.read_commands();
+    pose_stream::diagnostic(101) = r.position();   // before the error is reported: its log line shows the position
+    if (defect) u3x_v_error(visitor, r.cut_off() ? pose_stream::d_cut_off : defect);
+}
+// ===== r2 end pose-stream/part.cpp =====
 
 namespace r2_G51 {
 // ===== r2 begin G51/part.cpp =====
@@ -14972,16 +16009,7 @@ int32_t u3x_tab_find(uint8_t *table, uint32_t key);
 uint8_t *u3h_find_art_group_name(uintptr_t base, const char *name);
 const char *u3h_civ_package(int which);
 int32_t u3h_pick_snapshot(uintptr_t base, uint8_t *generator, uint32_t *blend);
-uint8_t *u3h_net_art_group(uintptr_t base, uint32_t row, uint32_t col);
-uint8_t *u3h_anim_by_sid(uint8_t *group, uint32_t sid);
-int32_t u3h_skeleton(uint8_t *generator);
-uint64_t u3h_call_f32(uintptr_t fn, uint32_t f0, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
-void u3h_decode(void *visitor, uint8_t *snapshot, uint8_t *generator, int32_t a4, int32_t a5);
-void u3h_v_pose(void *visitor, uint32_t frame, uint8_t *anim, uint32_t index);
-void u3h_v_ice(void *visitor, uint16_t type, uint32_t index, uint64_t p1, uint64_t p2, uint64_t p3);
-void u3h_v_bind(void *visitor, uint32_t index);
 void u3h_v_blend(void *visitor, uint32_t factor, uint32_t a, uint32_t b, uint32_t into, uint32_t mode);
-void u3h_v_error(void *visitor, int code);
 
 // this group
 uint32_t u3x_float_call(uintptr_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
@@ -15047,80 +16075,14 @@ U3X_FN const char *cell_name(uintptr_t base, uint32_t row, uint32_t col) {
     return off ? reinterpret_cast<const char *>(base + off) : no_name;
 }
 
-// the ice copy (of the generator's two) whose time equals the pattern, or null
-U3X_FN uint8_t *copy_holding(uint8_t *generator, uint32_t time) {
-    for (uintptr_t off = 0x08; off <= 0x28; off += 0x20)
-        if (u3x_float_equal(rd<uint32_t>(generator, off + 0x1c), time)) return generator + off;
-    return nullptr;
-}
-
-// the first ice copy whose time is neither of the two patterns, or null
-U3X_FN uint8_t *copy_free(uint8_t *generator, uint32_t time, uint32_t other_time) {
-    for (uintptr_t off = 0x08; off <= 0x28; off += 0x20) {
-        const uint32_t t = rd<uint32_t>(generator, off + 0x1c);
-        if (!u3x_float_equal(t, time) && !u3x_float_equal(t, other_time)) return generator + off;
-    }
-    return nullptr;
-}
-
-// an ice command with a copy's pointers: P1, P2, then P0
-[[gnu::always_inline]] inline void ice_command(uint8_t *visitor, uint16_t type, uint32_t instance, uint8_t *copy) {
-    u3h_v_ice(visitor, type, instance, rd<uint64_t>(copy, 8), rd<uint64_t>(copy, 0x10), rd<uint64_t>(copy, 0));
-}
-
 [[gnu::always_inline]] inline int32_t error_of(uint8_t *visitor) {
     return *reinterpret_cast<const volatile int32_t *>(visitor + 0x154);
 }
 
-// one snapshot of a pair: play its finished ice copy, or decode it and ice the result into a copy
+// the pose of a remote player: written again in December 2026 (block film-play)
 U3X_FN void snapshot_step(uint8_t *visitor, uint8_t *generator, uint8_t *snap, uint8_t *other, uint32_t instance,
-                          int32_t depth, uint32_t group) {
-    const uint32_t time = rd<uint32_t>(snap, 4);
-    uint8_t *copy = copy_holding(generator, time);
-    if (copy && rd<uint8_t>(copy, 0x18) == 0) {
-        ice_command(visitor, 0xc, instance, copy);
-        return;
-    }
-    u3h_decode(visitor, snap, generator, static_cast<int32_t>(instance), depth);
-    if (error_of(visitor) != 0) return;
-    if (!copy) {
-        const uint32_t new_time = rd<uint32_t>(snap, 4);   // read again after the decode call
-        copy = copy_free(generator, new_time, rd<uint32_t>(other, 4));
-        if (!copy) {
-            u3h_v_error(visitor, 9);
-            return;
-        }
-        field<uint8_t>(copy, 0x18) = 1;
-        field<uint32_t>(copy, 0x1c) = new_time;
-    } else if (group == 1) {
-        field<uint8_t>(copy, 0x18) = 0;
-    }
-    ice_command(visitor, 0xe, instance, copy);
-}
-
-// no snapshot pair: the generator's pose anim
-U3X_FN void pose_commands(uintptr_t base, uint8_t *visitor, uint8_t *generator, uint32_t first) {
-    uint8_t *group = u3h_net_art_group(base, rd<uint32_t>(generator, 0x60), rd<uint32_t>(generator, 0x2178));
-    uint8_t *anim = group ? u3h_anim_by_sid(group, rd<uint32_t>(generator, 0x217c)) : nullptr;
-    const int32_t skeleton = u3h_skeleton(generator);
-    if (anim) {
-        if (rd<int32_t>(anim, 0x40) == skeleton) {
-            u3h_v_pose(visitor, 0, anim, first);
-            return;
-        }
-        // made for another skeleton: retarget
-        uint64_t joints = 0, valid = 0;
-        const uint64_t done = u3h_call_f32(base + 0xdc4240, 0, reinterpret_cast<uint64_t>(anim),
-                                           static_cast<uint32_t>(skeleton), reinterpret_cast<uint64_t>(&joints),
-                                           reinterpret_cast<uint64_t>(&valid));
-        if (done & 0xff) {
-            ec()[103] += 1;
-            u3h_v_ice(visitor, 0xc, first, joints, 0, valid);
-            return;
-        }
-    }
-    u3h_v_bind(visitor, first);
-}
+                          int32_t depth, uint32_t group);
+U3X_FN void pose_commands(uintptr_t base, uint8_t *visitor, uint8_t *generator, uint32_t first);
 
 }  // namespace g51
 
@@ -15619,7 +16581,7 @@ constexpr uint32_t LOCATOR_SIZE = 0x30, LOCATOR_COUNT = 4;
 constexpr uintptr_t CB_WORDS = 0, CB_CAPACITY = 8, CB_POSITION = 0xc, CB_HIGHEST = 0x10;
 
 // snapshot entry area (3.3)
-constexpr uint32_t ENTRY_SIZE = 0x18, ENTRY_LIMIT = 22;
+constexpr uint32_t ENTRY_SIZE = 0x18;
 constexpr uintptr_t ENTRIES_COUNT = 0x210;
 
 enum : int { ERR_NO_ANIM = 4, ERR_DEPTH = 6, ERR_FULL = 7, ERR_SLOT = 8, ERR_ICE_ALIGN = 10 };
@@ -15754,34 +16716,62 @@ extern "C" U3X_FN void u3x_v_begin(void *visitor) {
     }
 }
 
-// state visitor: one entry of the snapshot list for an anim that has effects
+// December 2026, written from spec/S18_small_rest.md only; copy: reimpl2/S18/part.cpp
+// ===== r2 begin small-rest/part.cpp (3 of 9: animations of a pose) =====
+// ---- 3. Sounds and other effects of another player's animations ------------------------------------------------------
+
+extern "C" uint8_t *u3h_stream_root(uintptr_t base, uint8_t *anim, uint32_t *phase);
+
+namespace effect_list {
+
+struct Entry {
+    uint32_t key;
+    uint8_t *animation;
+    uint32_t phase;
+    uint8_t valid, referred_to;
+};
+static_assert(sizeof(Entry) == 0x18);
+
+struct List {
+    Entry entries[22];
+    uint32_t used;
+};
+
+struct Visitor {
+    uint8_t unknown0[0x120];
+    uintptr_t base;
+    List *list;
+    uint8_t unknown1[0x14];
+    uint32_t last_key;   // the animation seen last; 0 = it had no effects
+};
+static_assert(__builtin_offsetof(List, used) == 0x210 && __builtin_offsetof(Visitor, last_key) == 0x144);
+
+}  // namespace effect_list
+
 extern "C" U3X_FN void u3x_v_push(void *visitor, uint32_t phase, uint8_t *anim) {
-    using namespace g52;
-    field<uint32_t>(visitor, V_KEY) = 0;
-    if (!anim) return;
-    const uint8_t *effects = rd<const uint8_t *>(anim, 0x48);
-    if (!effects || rd<uint32_t>(effects, 4) == 0 || !rd<const uint8_t *>(anim, 0x28)) return;
-    field<uint32_t>(visitor, V_KEY) = rd<uint32_t>(effects, 0);
+    using namespace effect_list;
+    auto &v = *static_cast<Visitor *>(visitor);
+    v.last_key = 0;
+    if (!anim || !rd<const void *>(anim, 0x28)) return;   // an animation without movement does not count
+    const auto *effects = rd<const uint32_t *>(anim, 0x48);
+    if (!effects || effects[1] == 0) return;
+    v.last_key = effects[0];
 
-    // a chunk of a streaming animation is stored as that streaming animation
-    uint32_t root_phase = 0;   // reported, not used
-    uint8_t *root = u3h_stream_root(field<uintptr_t>(visitor, V_BASE), anim, &root_phase);
-    uint8_t *stored = root ? root : anim;
-
-    uint8_t *entries = field<uint8_t *>(visitor, V_ENTRIES);
-    const uint32_t count = rd<uint32_t>(entries, ENTRIES_COUNT);
-    if (count >= ENTRY_LIMIT) {   // list full: the key stays set
-        *diag(102) += 1;
+    List &list = *v.list;
+    if (list.used >= 22) {
+        ++reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450)[102];   // no room: the effects of this one are not played
         return;
     }
-    uint8_t *entry = entries + count * ENTRY_SIZE;
-    field<uint32_t>(entries, ENTRIES_COUNT) = count + 1;   // count first, then the fields
-    field<uint32_t>(entry, 0) = field<uint32_t>(visitor, V_KEY);
-    field<uint8_t *>(entry, 8) = stored;
-    field<uint32_t>(entry, 0x10) = phase;
-    field<uint8_t>(entry, 0x14) = 1;   // set
-    field<uint8_t>(entry, 0x15) = 0;   // referenced again
+    uint32_t unused = 0;
+    uint8_t *whole = u3h_stream_root(v.base, anim, &unused);
+    Entry &entry = list.entries[list.used++];
+    entry.key = effects[0];
+    entry.animation = whole ? whole : anim;
+    entry.phase = phase;
+    entry.valid = 1;
+    entry.referred_to = 0;
 }
+// ===== r2 end small-rest/part.cpp (3 of 9: animations of a pose) =====
 
 // locator visitor: sample the channel of the anim into locator number depth
 extern "C" U3X_FN void u3x_v_sample(void *visitor, uint32_t phase, uint8_t *anim, uint32_t depth) {
@@ -16441,168 +17431,6 @@ extern "C" U3X_FN void u3x_slider_track(uintptr_t base, const uint64_t *r) {
     w[3] = size_word(rd<uint32_t>(item, 0x3c), rd<uint32_t>(item, 0x40));
 }
 // ===== r2 end G61/part_b.cpp =====
-// ===== r2 begin G61/part_c.cpp =====
-// G61 part C: submesh draw diagnostic (spec G61_territory_items_misc.md, Part C). Runs on several render threads:
-// every counter update is one atomic operation.
-
-extern "C" uint8_t *u3h_f4_state(void);
-extern "C" uint32_t *u3h_f4_current(void);
-extern "C" volatile uint8_t *u3h_f4_entry(uint8_t *instance);
-extern "C" int u3x_f4_submesh(uintptr_t base, uint64_t *r);
-
-namespace g61c {
-
-constexpr uintptr_t VARIANT_TABLE = 0x13a7bf0;   // u32 per draw type, 27 entries, read from the game
-constexpr uint32_t VARIANT_TYPES = 27;
-constexpr uintptr_t NO_OVERRIDE = 0x18c6994;     // u8
-constexpr uintptr_t MP_ACTIVE = 0x17d5c61, MP_LAN = 0x17d5c60;   // u8 each
-constexpr int64_t SUBMESH_SIZE = 0x3a0;
-
-// reasons a submesh is not drawn
-constexpr uint32_t WHY_NO_GEOMETRY = 1, WHY_PASS = 2, WHY_HIDDEN = 4, WHY_NO_SHADER = 8, WHY_MODE4 = 0x10,
-                   WHY_TYPE_1A = 0x20, WHY_VARIANT_RANGE = 0x40;
-
-// the experiment's candidates, in this order (the helper's own choice, not a game table)
-U3X_RO const uint8_t BORROW_FROM[5] = {0, 1, 2, 3, 9};
-
-[[gnu::always_inline]] inline void count(uint32_t *word) { __atomic_fetch_add(word, 1u, __ATOMIC_RELAXED); }
-[[gnu::always_inline]] inline void set_bits(volatile uint8_t *byte, uint32_t bits) {
-    __atomic_fetch_or(byte, static_cast<uint8_t>(bits), __ATOMIC_RELAXED);
-}
-
-// the shader word of variant v of a submesh (v is a signed index)
-[[gnu::always_inline]] inline uint64_t *shader_slot(uint8_t *sub, int32_t v) {
-    return reinterpret_cast<uint64_t *>(sub + 0x40 + static_cast<int64_t>(v) * 8);
-}
-[[gnu::always_inline]] inline bool has_shader(uint8_t *sub, int32_t v) { return *shader_slot(sub, v) != 0; }
-
-}  // namespace g61c
-
-extern "C" U3X_FN int u3x_f4_submesh(uintptr_t base, uint64_t *r) {
-    using namespace g61c;
-
-    const uint32_t pass = static_cast<uint32_t>(r[6]);
-    const uint32_t type = static_cast<uint32_t>(r[7]);
-    const int32_t selector = static_cast<int32_t>(r[14]);
-    const uint32_t row = pass & 15;
-
-    uint8_t *state = u3h_f4_state();
-    uint32_t *hdr = reinterpret_cast<uint32_t *>(state);
-    uint32_t *why = reinterpret_cast<uint32_t *>(state + 0x280);
-    uint32_t *ring = reinterpret_cast<uint32_t *>(state + 0x2c0);
-
-    // 1. every call
-    count(&hdr[4]);
-
-    // 2, 3. the submesh must be an element of its instance's array
-    uint8_t *sub = reinterpret_cast<uint8_t *>(r[4]);
-    uint8_t *inst = reinterpret_cast<uint8_t *>(r[3] - 0x170);
-    bool accepted = ptr_ok(sub) && ptr_ok(inst);
-    int64_t offset = 0;
-    if (accepted) {
-        uint8_t *array = rd<uint8_t *>(inst, 0x168);
-        const int32_t n = rd<int32_t>(inst, 0x164);
-        accepted = ptr_ok(array) && n > 0 && n <= 4096;
-        if (accepted) {
-            offset = static_cast<int64_t>(reinterpret_cast<uintptr_t>(sub) - reinterpret_cast<uintptr_t>(array));
-            accepted = reinterpret_cast<uintptr_t>(sub) >= reinterpret_cast<uintptr_t>(array) &&
-                       offset < n * SUBMESH_SIZE && offset % SUBMESH_SIZE == 0;
-        }
-    }
-    if (!accepted) {
-        count(&hdr[5]);
-        return 0;
-    }
-
-    // 4. index of the submesh, bit of the pass
-    const uint32_t index = static_cast<uint32_t>(offset / SUBMESH_SIZE);
-    const uint32_t pass_bit = pass < 7 ? 1u << pass : 0x80u;
-
-    // 5. asked for in this pass
-    volatile uint8_t *entry = u3h_f4_entry(inst);
-    uint32_t *cur = u3h_f4_current() + row * 8;
-    set_bits(entry + 2, pass_bit);
-    count(&cur[5]);
-    if (rd<int32_t>(sub, 0x328) >= 0) count(&why[7]);   // has an LOD index (not a reason)
-
-    // 6. the reasons that need no variant
-    uint32_t reason = 0;
-    if (!rd<uint64_t>(sub, 0x10) || !rd<uint64_t>(sub, 0x18)) {
-        reason = WHY_NO_GEOMETRY;
-    } else if (type == 0x1a) {
-        reason = WHY_TYPE_1A;
-    } else if (!(rd<uint64_t>(sub, 0x240 + 8 * static_cast<uintptr_t>(pass / 64)) >> (pass % 64) & 1)) {
-        reason = WHY_PASS;
-    } else if (!rd<uint8_t>(sub, 0x256)) {
-        reason = WHY_HIDDEN;
-    } else {
-        // 7. the variant this draw type takes
-        int32_t v = type < VARIANT_TYPES ? static_cast<int32_t>(at<uint32_t>(base + VARIANT_TABLE + 4 * type)) : 0;
-        const bool sel = selector == 1;
-        const bool ovr = rd<uint8_t>(sub, 0x255) != 0 && at<uint8_t>(base + NO_OVERRIDE) == 0;
-
-        if (type == 0) {
-            if (sel && has_shader(sub, 0x1b)) v = 8;
-        } else if (type == 1) {
-            if (sel && has_shader(sub, 0x1b)) v = 0x1b;
-        } else if (type == 3) {
-            if (ovr) {
-                v = 2;
-                if (sel && has_shader(sub, 3)) v = 3;
-            } else if (sel && has_shader(sub, 1)) {
-                v = 1;
-            }
-            if (has_shader(sub, 0x1f) && v != 1) v = 0x1f;
-        } else if (type == 4 || type == 5) {
-            if (sel && has_shader(sub, 0x1c)) v = 0x1c;
-        } else if (type == 9) {
-            v = 0x11;
-            if (sel && has_shader(sub, 0x12)) v = 0x12;
-        } else if (type == 0xe) {
-            if (rd<int32_t>(sub, 0x250) == 4) reason = WHY_MODE4;
-            v = 0xe;
-        } else if (type == 0xf) {
-            if (ovr) v = 0x14;
-        }
-
-        if (!reason) {
-            if (v >= 0x20) {
-                reason = WHY_VARIANT_RANGE;
-            } else {
-                if (!has_shader(sub, v) && type == 3 && has_shader(sub, 9)) v = 9;
-                if (!has_shader(sub, v)) {
-                    reason = WHY_NO_SHADER;
-                    const uint32_t i = __atomic_fetch_add(&hdr[7], 1u, __ATOMIC_RELAXED) & 31;
-                    ring[i] = (rd<uint32_t>(inst, 0xd4) & 0x3ff) | (index & 63) << 10 | row << 16 |
-                              (static_cast<uint32_t>(v) & 63) << 20 | (type & 63) << 26;
-                    count(&cur[7]);
-                    // the opt-in experiment: borrow the first shader present among variants 0, 1, 2, 3, 9
-                    const bool multiplayer = at<uint8_t>(base + MP_ACTIVE) || at<uint8_t>(base + MP_LAN);
-                    if (multiplayer && (ext_eb()[3] & (1u << 4))) {
-                        for (int32_t from : BORROW_FROM) {
-                            if (!has_shader(sub, from)) continue;
-                            *shader_slot(sub, v) = *shader_slot(sub, from);
-                            reason = 0;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 8. the outcome
-    if (reason) {
-        set_bits(entry + 4, reason);
-        for (uint32_t j = 0; j < 7; ++j)
-            if (reason >> j & 1) count(&why[j]);
-    } else {
-        set_bits(entry + 3, pass_bit);
-        count(&cur[6]);
-    }
-    return 0;
-}
-// ===== r2 end G61/part_c.cpp =====
 // ===== r2 begin G61/part_d.cpp =====
 // G61 part D: net anim groups (spec G61_territory_items_misc.md, Part D; search of G51_anim_lookups.md 4.6).
 
@@ -16743,24 +17571,6 @@ template <typename T> [[gnu::always_inline]] inline T ld(const void *p, uintptr_
     return v >= 0x10000u && v < (1ull << 47) && !(v & 1);
 }
 
-// single-precision round to an integral value, toward -infinity / +infinity, no exception
-[[gnu::always_inline]] inline uint32_t f_floor(uint32_t a) {
-    uint32_t r;
-    __asm__("movd %1,%%xmm0\n\troundss $9,%%xmm0,%%xmm0\n\tmovd %%xmm0,%0" : "=r"(r) : "r"(a) : "xmm0");
-    return r;
-}
-[[gnu::always_inline]] inline uint32_t f_ceil(uint32_t a) {
-    uint32_t r;
-    __asm__("movd %1,%%xmm0\n\troundss $10,%%xmm0,%%xmm0\n\tmovd %%xmm0,%0" : "=r"(r) : "r"(a) : "xmm0");
-    return r;
-}
-// float pattern to signed 64-bit, truncated toward zero; NaN or out of range gives -2^63
-[[gnu::always_inline]] inline int64_t f_to_int64(uint32_t a) {
-    int64_t r;
-    __asm__("movd %1,%%xmm0\n\tcvttss2si %%xmm0,%0" : "=r"(r) : "r"(a) : "xmm0");
-    return r;
-}
-
 // ---- grid header
 [[gnu::always_inline]] inline uint32_t grid_type(const uint8_t *g) { return ld<uint32_t>(g, 0); }
 [[gnu::always_inline]] inline int32_t grid_low(const uint8_t *g, int axis) { return ld<int32_t>(g, 4 + 8 * axis); }
@@ -16801,16 +17611,24 @@ inline uint32_t *death_words() { return reinterpret_cast<uint32_t *>(u3h_ext() +
 
 U3X_FN int u3x_vis_ok(const void *p) { return g41::ok(p) ? 1 : 0; }
 
-// lower and upper cell number of one coordinate
-U3X_FN void u3x_vis_axis(uint32_t p, uint32_t sc, uint32_t o, int64_t out[2]) {
-    const uint32_t a = f_mul(f_sub(p, o), sc);
-    const uint32_t bound[2] = {g41::f_floor(a), g41::f_ceil(a)};
-    for (int i = 0; i < 2; i++) {
-        // the game's round trip: divide, add the origin, subtract it, multiply
-        const uint32_t q = f_mul(f_sub(f_add(f_div(bound[i], sc), o), o), sc);
-        out[i] = g41::f_to_int64(q);
+// December 2026, written from spec/S18_small_rest.md only; copy: reimpl2/S18/part.cpp
+// ===== r2 begin small-rest/part.cpp (8 of 9: grid cells) =====
+// ---- 8. The game knows when somebody leaves the playable area --------------------------------------------------------
+
+// The two grid cells next to a place, in one direction. They are the same cell when the place is exactly on one.
+extern "C" U3X_FN void u3x_vis_axis(uint32_t p, uint32_t sc, uint32_t o, int64_t out[2]) {
+    const uint32_t cells = f_mul(f_sub(p, o), sc);
+    constexpr uint32_t kTooFar = 0x4f000000, kTooFarBack = 0xcf000000;   // 2^31 and -2^31
+    if (f_less(cells, kTooFarBack) || !f_less(cells, kTooFar)) {          // the second is also true for "no number"
+        out[0] = out[1] = int64_t{1} << 40;                               // a cell that no grid has
+        return;
     }
+    const int32_t whole = f_to_int(cells);   // the fraction is cut off, so this is the cell on the side of 0
+    const uint32_t cut = f_from_int(whole);
+    out[0] = int64_t{whole} - f_less(cells, cut);
+    out[1] = int64_t{whole} + f_less(cut, cells);
 }
+// ===== r2 end small-rest/part.cpp (8 of 9: grid cells) =====
 
 // state of one cell: 2 = outside the grid, 1 = playable, 0 = out of bounds
 U3X_FN int u3x_vis_cell(const uint8_t *g, const int64_t c[3]) {
@@ -17674,29 +18492,17 @@ extern "C" U3X_FN void u3x_camera_tick(uintptr_t base, void *s, uint8_t *p, int)
 
 namespace r2_G43 {
 // ===== r2 begin G43/part_a.cpp =====
-// G43 part A: co-op hunter spectate (entity tag value, "spoiler" net message, camera kill, spectate).
-// Written from spec G43_coop_spectate.md, sections 3.1 to 3.4, 3.7, 3.9, 4.1 to 4.4.
+// G43 part A: co-op hunter spectate (entity tag value, "spoiler" net message, camera kill).
+// Written from spec G43_coop_spectate.md, sections 3.1 to 3.4, 3.7, 3.9, 4.1 to 4.3.
 
 extern "C" {
 uint8_t *u3h_ext(void);
 uint32_t u3h_crc_sid(const char *p);
-int u3h_cam_fixed(uintptr_t base, void *s, uint8_t *p, int32_t idx);
 uint32_t u3x_net_player_id(const uint8_t *np);
-uint32_t u3x_hunter_count(uintptr_t base);
-int32_t u3x_hunter_id(uintptr_t base, uint32_t i);
-uint32_t u3x_hunter_index(uintptr_t base, int32_t id);
-uint32_t u3x_pad_pressed(uintptr_t base, int32_t screen);
-int u3x_spawner_occupied(uintptr_t base, void *s, int32_t id);
-int u3x_menu_open(const uint8_t *m);
-uint32_t u3x_menu_page(const uint8_t *m);
-void u3x_menu_show(uintptr_t base, uint8_t *m, uint32_t page);
-int u3x_menu_back(uintptr_t base, uint8_t *m, int silent);
-void u3x_menu_close(uintptr_t base, uint8_t *m);
 
 uint32_t u3x_entity_tag(const uint8_t *e, uint32_t tag, uint32_t fallback);
 void u3x_send_spoiler(uintptr_t base, uint32_t code);
 void u3x_camera_kill(uint8_t *p);
-int u3x_coop_spectate(uintptr_t base, void *s, uint8_t *p, uint8_t *menu);
 }
 
 namespace g43a {
@@ -17707,12 +18513,9 @@ constexpr uintptr_t MSG_TABLE = 0x16d3770;      // function table of net message
 constexpr uintptr_t FN_MSG_ALLOC = 0xd9e990;
 constexpr uintptr_t FN_MSG_SEND = 0x733d90;
 constexpr uintptr_t FN_MSG_HANDLER = 0x6d2e80;
-constexpr uint32_t CLASS_PAGE = 0xd3a938b7u;    // the hunter class page
-constexpr uint32_t PAD_RIGHT = 0x20, PAD_LEFT = 0x80;
 
 // net player record fields
-constexpr uintptr_t P_SCREEN = 0x1e8, P_CAMERA = 0x388, P_ASKED = 0x5fd, P_WATCHED = 0x600, P_CLASS_POS = 0x608,
-                    P_CLASS_PICKED = 0x60c;
+constexpr uintptr_t P_CAMERA = 0x388, P_ASKED = 0x5fd, P_WATCHED = 0x600, P_CLASS_POS = 0x608;
 
 // the first 12 code bytes the three game functions must begin with
 U3X_RO const uint8_t code_alloc[12] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
@@ -17839,232 +18642,7 @@ extern "C" U3X_FN void u3x_camera_kill(uint8_t *p) {
     if (camera) game_call<void>(slot_of(camera, 0x158), camera);
 }
 
-// One frame of a dead co-op hunter: 1 = spectating a hunter AI, 0 = not.
-extern "C" U3X_FN int u3x_coop_spectate(uintptr_t base, void *s, uint8_t *p, uint8_t *menu) {
-    using namespace g43a;
-    const uint32_t n = u3x_hunter_count(base);
-    const int32_t screen = field<int32_t>(p, P_SCREEN);
-    int32_t &sel = field<int32_t>(p, P_WATCHED);
-    counter(13) = n;
-
-    if (rd<int32_t>(reinterpret_cast<const uint8_t *>(base + MANAGER), 0x6808) != 2 || !n) {
-        if (u3x_menu_page(menu) == CLASS_PAGE) {
-            u3x_menu_back(base, menu, 0);
-            u3x_menu_close(base, menu);
-        }
-        if (sel) u3x_camera_kill(p);
-        sel = 0;
-        return 0;
-    }
-
-    counter(3) += 1;
-    if (!sel || u3x_hunter_index(base, sel) == n) {
-        sel = u3x_hunter_id(base, 0);
-        u3x_camera_kill(p);
-    }
-    if (!handle_object(p + P_CAMERA)) u3h_cam_fixed(base, s, p, 0);
-
-    if (u3x_menu_page(menu) == CLASS_PAGE && u3x_menu_open(menu) != 0) {
-        // cycle through the hunter AIs with left / right
-        const uint32_t pressed = u3x_pad_pressed(base, screen);
-        const int step = pressed & PAD_RIGHT ? 1 : pressed & PAD_LEFT ? -1 : 0;
-        if (step) {
-            int64_t target = int64_t{u3x_hunter_index(base, sel)} + step;
-            if (target < 0) target = int64_t{n} - 1;
-            else if (target >= int64_t{n}) target = 0;
-            sel = u3x_hunter_id(base, static_cast<uint32_t>(target));
-            counter(6) += 1;
-            u3h_cam_fixed(base, s, p, 0);
-        }
-    } else if (!p[P_CLASS_PICKED] && menu && u3x_menu_open(menu) == 0) {
-        // open the class page
-        u3x_menu_show(base, menu, CLASS_PAGE);
-        field<int32_t>(menu, 0x2694) = screen;
-        counter(4) += 1;
-        u3h_cam_fixed(base, s, p, 0);
-    } else if (u3x_menu_open(menu) == 0 && !p[P_ASKED] && p[P_CLASS_PICKED] &&
-               u3x_spawner_occupied(base, s, sel) == 0) {
-        // ask the host for the AI, once per pick
-        p[P_ASKED] = 1;
-        u3x_send_spoiler(base, u3x_net_player_id(p));
-    }
-
-    counter(12) = static_cast<uint32_t>(sel);
-    return 1;
-}
 // ===== r2 end G43/part_a.cpp =====
-// ===== r2 begin G43/part_b.cpp =====
-// G43 part B: the script native "net-apply-npc-fight-damage" (melee damage of a net player on a tracked NPC).
-// Written from spec G43_coop_spectate.md, sections 3.1 to 3.3, 3.5, 3.6, 3.9, 4.5.
-
-extern "C" {
-uint8_t *u3h_ext(void);
-uint32_t u3x_net_player_id(const uint8_t *np);
-
-int64_t u3x_native_npc_fight(int32_t argc, uint64_t *argv, void *ctx);
-}
-
-namespace g43b {
-namespace {
-
-constexpr uintptr_t MANAGER = 0x17cb060;      // the net game manager
-constexpr uintptr_t NET_CLOCK = 0x17b4ca4;
-constexpr uintptr_t MP_ACTIVE = 0x17d5c61;
-constexpr uintptr_t SESSION = 0x17d6420;      // the match session
-constexpr uintptr_t NAME_DESC_1 = 0x16f0ae0;  // the reader's "argument is a name" descriptor, word 1
-constexpr uintptr_t NAME_DESC_2 = 0x16f0ae8;  // word 2, also the reader's "step" switch
-constexpr uintptr_t FN_READER_INIT = 0x11cc560;
-constexpr uintptr_t FN_READER_NAME = 0x11cc9d0;
-constexpr uintptr_t FN_HIT_ATTACKER = 0x55cb20;
-constexpr uintptr_t FN_SEND_NPC_KILLED = 0x6ae7a0;
-
-template <typename T> [[gnu::always_inline]] inline T &field(uint8_t *p, uintptr_t off) {
-    return *reinterpret_cast<T *>(p + off);
-}
-
-// the object of a handle (pointer, then u32 id 8 bytes later), or null when the handle is not valid
-U3X_FN uint8_t *handle_object(const uint8_t *handle) {
-    const uint8_t *const *holder = rd<const uint8_t *const *>(handle, 0);
-    const uint32_t id = rd<uint32_t>(handle, 8);
-    if (!holder || !id) return nullptr;
-    const uint8_t *object = *holder;
-    if (!object || rd<uint32_t>(object, 0x7c) != id) return nullptr;
-    return const_cast<uint8_t *>(object);
-}
-
-// the function in slot `slot` (a byte offset) of an object's function table
-[[gnu::always_inline]] inline uintptr_t slot_of(const uint8_t *object, uintptr_t slot) {
-    return rd<uintptr_t>(rd<const uint8_t *>(object, 0), slot);
-}
-
-// the game's script argument reader block (40 bytes)
-struct Reader {
-    uint32_t count;        // number of arguments
-    uint32_t pad;
-    const uint64_t *args;  // the argument values
-    uint32_t next;         // position of the next argument
-    uint32_t expected;
-    void *ctx;
-    uint64_t error;
-};
-
-// the next argument as a number
-U3X_FN uint32_t take_number(Reader *r, uint64_t step) {
-    if (r->next >= r->count) return 0;
-    const uint32_t v = static_cast<uint32_t>(r->args[r->next]);
-    if (step) r->next += 1;
-    return v;
-}
-
-// 32-bit FNV-1a over the four bytes of a name id, lowest byte first
-U3X_FN uint32_t name_hash(uint32_t name) {
-    uint32_t h = 0x811c9dc5u;
-    for (int i = 0; i < 4; i++) {
-        h ^= (name >> (8 * i)) & 0xff;
-        h *= 0x01000193u;
-    }
-    return h;
-}
-
-// the tracker of the NPC with that name, or null
-U3X_FN uint8_t *find_tracker(uint8_t *manager, uint32_t name) {
-    const int32_t buckets = rd<int32_t>(manager, 0x655c);
-    uint8_t *const *array = rd<uint8_t *const *>(manager, 0x6520);
-    if (buckets <= 0 || !array) return nullptr;
-    uint8_t *node = array[name_hash(name) % static_cast<uint32_t>(buckets)];
-    if (!node) return nullptr;                             // empty bucket
-    uint8_t *const end = array[buckets];                   // the chain's end marker, read before the walk
-    while (node && rd<uint32_t>(node, 0x10) != name) node = rd<uint8_t *>(node, 0);
-    if (!node || node == end) return nullptr;              // not there, or the end marker
-    return node + 0x18;
-}
-
-// the host notes who did how much damage: three attacker slots per tracker
-U3X_FN void note_damage(uint8_t *tracker, uint32_t player, uint32_t damage) {
-    for (int i = 0; i < 3; i++) {
-        uint32_t &who = field<uint32_t>(tracker, 0x50 + 4 * i);
-        uint32_t &sum = field<uint32_t>(tracker, 0x80 + 4 * i);
-        if (who == player) {
-            sum += damage;
-            return;
-        }
-        if (who == 0) {
-            who = player;
-            sum = damage;
-            return;
-        }
-    }
-}
-
-U3X_FN bool npc_dead(uint8_t *npc) { return game_call<uint8_t>(slot_of(npc, 0x3a8), npc) != 0; }
-
-}  // namespace
-}  // namespace g43b
-
-// Script arguments: (net player id, NPC name, damage, attack name).
-extern "C" U3X_FN int64_t u3x_native_npc_fight(int32_t argc, uint64_t *argv, void *ctx) {
-    using namespace g43b;
-    const uintptr_t base = rd<uint64_t>(u3h_ext(), 0x21b0);
-    if (!base) return 0;
-    if (!at<uint8_t>(base + MP_ACTIVE)) return 0;
-
-    Reader reader;
-    game_call<void>(base + FN_READER_INIT, &reader, argc, argv, ctx, int32_t{4});
-    const uint32_t desc1 = at<uint32_t>(base + NAME_DESC_1);
-    const uint64_t desc2 = at<uint64_t>(base + NAME_DESC_2);
-    const uint32_t player = take_number(&reader, desc2);
-    const uint32_t npc_name = game_call<uint32_t>(base + FN_READER_NAME, &reader, desc1, desc2);
-    const uint32_t damage = take_number(&reader, desc2);
-    const uint32_t attack = game_call<uint32_t>(base + FN_READER_NAME, &reader, desc1, desc2);
-
-    // the attacker: the character of the first record with that id
-    if (!player) return 0;
-    uint8_t *manager = reinterpret_cast<uint8_t *>(base + MANAGER);
-    uint8_t *rec = nullptr;
-    for (int i = 0; i < 10 && !rec; i++) {
-        uint8_t *r = manager + 0x390 + 0x9c0 * i;
-        if (u3x_net_player_id(r) == player) rec = r;
-    }
-    if (!rec) return 0;
-    uint8_t *attacker = handle_object(rec + 0x10);
-    if (!attacker) return 0;
-
-    uint8_t *tracker = find_tracker(manager, npc_name);
-    if (!tracker) return 0;
-    uint8_t *npc = handle_object(tracker);
-    if (!npc) return 0;
-
-    const uint8_t *session = reinterpret_cast<const uint8_t *>(base + SESSION);
-    const bool host = rd<uint64_t>(session, 0x18) == 0 || rd<uint32_t>(session, 0x12e4) == rd<uint32_t>(session, 0x12e8);
-    if (host) note_damage(tracker, player, damage);
-
-    uint8_t *health_part = rd<uint8_t *>(npc, 0x310);
-    if (!health_part) return 0;
-    const int32_t health = game_call<int32_t>(slot_of(health_part, 0x78), health_part);
-    // a guest applies only a hit of at least the remaining health
-    if (!host && int64_t{damage} < int64_t{health}) return 0;
-
-    const bool dead_before = npc_dead(npc);
-    game_call<void>(slot_of(npc, 0x5e0), npc, damage);
-    const bool dead_after = npc_dead(npc);
-    ext_ea()[46] += 1;
-    if (dead_before == dead_after || !host) return 0;
-
-    // the host tells the others that this hit killed the NPC
-    alignas(16) uint32_t hit[0x90 / 4];
-    for (uint32_t &w : hit) w = 0;
-    hit[0x10 / 4] = hit[0x14 / 4] = 0x7fccccccu;   // the game's "not set" pattern
-    hit[0x4c / 4] = hit[0x6c / 4] = 0x3f800000u;   // 1.0
-    game_call<void>(base + FN_HIT_ATTACKER, hit, attacker);
-
-    int32_t now = at<int32_t>(base + NET_CLOCK);
-    game_call<void>(base + FN_SEND_NPC_KILLED, attack, attacker, npc, &now, uint64_t{0}, uint64_t{0}, uint64_t{0},
-                    uint64_t{0}, uint64_t{0}, hit);
-    npc[0x70a] |= 1;   // kill sent
-    ext_ea()[47] += 1;
-    return 0;
-}
-// ===== r2 end G43/part_b.cpp =====
 // ===== r2 begin G43/part_c.cpp =====
 // G43 part C: Co-op Adventure story heroes (co-op slot of a net player, hero look of a slot from the net game
 // table, repair of that table's looks, and the lobby placement / spawn that take the look).
@@ -18542,48 +19120,26 @@ extern "C" U3X_FN int32_t u3x_ai_kill_points(uintptr_t base, uint32_t w, uint32_
 }
 // ===== r2 end G44/part_a.cpp =====
 // ===== r2 begin G44/part_b.cpp =====
-// G44 part B: booster rewards of a kill and the category medals (spec G44_kill_rewards.md, sections 4.15 to 4.21).
+// G44 part B: weapon definitions and the medal for three of each (spec G44_kill_rewards.md, sections 4.17 and 4.21).
 // Written from the behaviour description only.
 
 extern "C" {
 // C part and other groups (spec 2.4)
 uint32_t u3x_net_player_id(const uint8_t *np);
 uint32_t u3h_kr_statw(uintptr_t base, uint32_t index);
-uint8_t *u3h_kr_np_by_id(uintptr_t base, uint32_t id);
 uint8_t *u3h_kr_prec(uint8_t *S, uint8_t *np);
 void u3h_kr_stat(uintptr_t base, void *s, uint32_t id, uint32_t amount, uint8_t *np);
 uint32_t u3h_crc_sid(const char *name);
-uint32_t u3x_float_call(uintptr_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
 
 // this part (spec 2.2)
 uint8_t *u3x_weapon_definition(uintptr_t base, uint32_t w);
-void u3x_give_grenades(uintptr_t base, uint8_t *inventory, int32_t n, void *out);
-void u3x_booster_kill(uintptr_t base, void *s, uint8_t *knp, uint32_t flags, uint32_t w);
-void u3x_weapon_boosters(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
-void u3x_category_medals(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, const uint8_t *info, int team_mode);
 void u3x_three_of_each(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
 }
 
 namespace g44b {
 
 // ---- image offsets (spec 3.3 to 3.5)
-constexpr uintptr_t NET_GAME_MANAGER = 0x17cb060;
 constexpr uintptr_t SCRIPT_SYMBOL_FN = 0x11f2e30;
-constexpr uintptr_t WEAPON_DATA_FN = 0xd415e0;
-constexpr uintptr_t OBJECT_DEFINITION_FN = 0xd436b0;
-constexpr uintptr_t BOOSTER_VALUE_FN = 0x689d20;
-constexpr uintptr_t BOOSTER_OWNER = 0x17c3b78;
-constexpr uintptr_t IDENTITY_ROTATION = 0x1402ac0;
-constexpr uintptr_t KICKBACK_POINTS = 0x17d79f0;
-constexpr uintptr_t KICKBACK_STRIDE = 0x20;   // per local user, as the spec states it (section 6, note 4)
-
-// ---- helper state block counters, switch word of the state object
-constexpr uintptr_t COUNT_BOOSTER_VALUES = 0x2d90;
-constexpr uintptr_t COUNT_AMMUNITION = 0x2d94;
-constexpr uintptr_t COUNT_GRENADES = 0x2d98;
-constexpr uintptr_t COUNT_KICKBACK = 0x2d9c;
-constexpr uintptr_t SWITCHES = 0x3d78;
-constexpr uint32_t SWITCH_NO_BOOSTERS = 0x10000;
 
 // ---- score keeper and kill records
 constexpr uintptr_t KILL_COUNT = 0xe0;
@@ -18594,126 +19150,10 @@ constexpr uintptr_t SETS_REWARDED = 0x4c;
 
 // ---- ids without a known name (spec 3.7)
 constexpr uint32_t SYMBOL_WEAPON_DEFINITIONS = 0x61d589d9;
-constexpr uint32_t WEAPON_HAND_GRENADE = 0x0b8bd6d6;
-constexpr uint32_t WEAPON_SINGLE_STAT = 0x159df996;      // its kill is one stat event
-constexpr uint32_t WEAPON_AMMO_ALWAYS = 0xc92d29c1;      // ammunition booster for every kill
-constexpr uint32_t WEAPON_AMMO_KIND_1 = 0x5136f850;      // ammunition booster for a kill of kind 1
-constexpr uint32_t WEAPON_COUNTED = 0x33e29a1b;          // its kills are counted over the history
-constexpr uint32_t STAT_SINGLE_WEAPON = 0xa828aa55;
-constexpr uint32_t STAT_COUNTED_WEAPON = 0xcc5567c6;
-constexpr uint32_t EFFECT_AMMO_SHARE = 0x0a1b799a;
-constexpr uint32_t EFFECT_GRENADE_KILL = 0xfca72e93;
-constexpr uint32_t EFFECT_STEALTH_KICKBACK = 0x8e5e947e;
-constexpr uint32_t EFFECT_WEAPON_AMMO = 0x966ccd32;
-constexpr uint32_t EFFECT_STEALTH_LONG_GUN = 0xed737cfb;
-constexpr uint32_t EFFECT_STEALTH_GRENADES = 0x43d8284d;
-constexpr uint32_t CATEGORY_NONE = 0xfffffffd;
 
-// ---- ids that are the string ids of these names
-U3X_RO const char name_stealth[] = {'n','e','t','-','k','i','l','l','-','s','t','e','a','l','t','h',0};
-U3X_RO const char name_propane[] = {'p','r','o','p','a','n','e',0};
-U3X_RO const char name_sniper_kills[] = {'n','e','t','-','s','n','i','p','e','r','-','k','i','l','l','s',0};
-U3X_RO const char name_sniper_streak[] = {'n','e','t','-','s','n','i','p','e','r','-','s','t','r','e','a','k',0};
-U3X_RO const char name_power_kills[] = {'n','e','t','-','p','o','w','e','r','-','w','e','a','p','o','n','-','k','i','l','l','s',0};
-U3X_RO const char name_kill_propane[] = {'n','e','t','-','k','i','l','l','-','p','r','o','p','a','n','e',0};
 U3X_RO const char name_triple_threat[] = {'n','e','t','-','k','i','l','l','-','t','r','i','p','l','e','-','t','h','r','e','a','t',0};
-U3X_RO const char name_ammo_award[] = {'a','m','m','o','-','a','w','a','r','d',0};
-
-// the stat name of each weapon category; an empty name = the category has no stat
-constexpr uint32_t CATEGORIES = 6;
-U3X_RO const char category_stat_names[CATEGORIES][20] = {
-    {'n','e','t','-','k','i','l','l','-','p','i','s','t','o','l',0},
-    {'n','e','t','-','k','i','l','l','-','l','o','n','g','g','u','n',0},
-    {'n','e','t','-','k','i','l','l','-','g','r','e','n','a','d','e',0},
-    {0},
-    {'n','e','t','-','k','i','l','l','-','t','u','r','r','e','t',0},
-    {'n','e','t','-','k','i','l','l','-','h','e','a','v','y',0},
-};
 
 // ---- small pieces
-
-U3X_FN void count(uintptr_t offset) {
-    ++*reinterpret_cast<uint32_t *>(u3h_ext() + offset);
-}
-
-[[gnu::always_inline]] inline bool switch_set(const void *s, uint32_t bit) {
-    return (rd<uint32_t>(s, SWITCHES) & bit) != 0;
-}
-
-// one of the two local players' records
-U3X_FN bool is_local(uintptr_t base, const uint8_t *np) {
-    const uintptr_t ngm = base + NET_GAME_MANAGER;
-    return np == at<const uint8_t *>(ngm + 0x370) || np == at<const uint8_t *>(ngm + 0x378);
-}
-
-// the character a net player's handle still points at, or null
-U3X_FN uint8_t *character_of(const uint8_t *np) {
-    uint8_t *const *handle = rd<uint8_t *const *>(np, 0x10);
-    const uint32_t handle_id = rd<uint32_t>(np, 0x18);
-    if (!handle || !handle_id) return nullptr;
-    uint8_t *who = *handle;
-    if (!who || rd<uint32_t>(who, 0x7c) != handle_id) return nullptr;
-    return who;
-}
-
-// the inventory of a net player's character, or null
-U3X_FN uint8_t *inventory_of(const uint8_t *np) {
-    const uint8_t *who = character_of(np);
-    return who ? rd<uint8_t *>(who, 0x520) : nullptr;
-}
-
-// the function in slot `slot` of an object's virtual table
-[[gnu::always_inline]] inline uintptr_t virtual_slot(const uint8_t *object, uintptr_t slot) {
-    return rd<uintptr_t>(rd<const uint8_t *>(object, 0), slot);
-}
-
-// the value of a booster effect for a player, as a float pattern
-U3X_FN uint32_t booster_value(uintptr_t base, uint32_t effect, uint8_t *np, void *scratch) {
-    const uint32_t value = u3x_float_call(base + BOOSTER_VALUE_FN, base + BOOSTER_OWNER, effect,
-                                          reinterpret_cast<uintptr_t>(np), reinterpret_cast<uintptr_t>(scratch));
-    count(COUNT_BOOSTER_VALUES);
-    return value;
-}
-
-[[gnu::always_inline]] inline bool positive(uint32_t value) { return f_less(0, value); }
-
-// whole part of (integer × float value)
-[[gnu::always_inline]] inline int32_t scaled(int32_t amount, uint32_t value) {
-    return f_to_int(f_mul(f_from_int(amount), value));
-}
-
-U3X_FN void add_ammunition(uint8_t *inventory, uint32_t weapon, int32_t amount, void *scratch) {
-    struct Order { uint32_t weapon; int32_t amount; uint64_t zero; } order;
-    order.weapon = weapon;
-    order.amount = amount;
-    order.zero = 0;
-    game_call<void>(virtual_slot(inventory, 0xe8), inventory, &order, scratch);
-    count(COUNT_AMMUNITION);
-}
-
-U3X_FN void add_kickback_points(uintptr_t base, const uint8_t *np, int32_t points) {
-    int32_t &word = at<int32_t>(base + KICKBACK_POINTS + KICKBACK_STRIDE * rd<uint32_t>(np, 0x1e8));
-    const int32_t sum = static_cast<int32_t>(static_cast<uint32_t>(word) + static_cast<uint32_t>(points));
-    word = sum < 0 ? 0 : sum;
-    count(COUNT_KICKBACK);
-}
-
-U3X_FN uint8_t *weapon_data(uintptr_t base, uint32_t weapon) {
-    return game_call<uint8_t *>(base + WEAPON_DATA_FN, weapon);
-}
-
-// weapon data (not null) of a sniper rifle
-[[gnu::always_inline]] inline bool is_sniper(const uint8_t *data) {
-    const uint8_t *tuning = rd<const uint8_t *>(data, 0);
-    return tuning && rd<int32_t>(tuning, 0x17c) == 4;
-}
-
-[[gnu::always_inline]] inline bool is_power(const uint8_t *data) { return rd<int32_t>(data, 0x20) != 0; }
-
-// the definition of a weapon object (pick-up size at +0x58), or null
-U3X_FN const uint8_t *object_definition(uintptr_t base, const uint8_t *weapon) {
-    return game_call<const uint8_t *>(base + OBJECT_DEFINITION_FN, weapon);
-}
 
 [[gnu::always_inline]] inline const uint8_t *kill_record(const uint8_t *S, uint32_t i) {
     return S + KILL_RECORDS + KILL_RECORD_SIZE * static_cast<uintptr_t>(i);
@@ -18746,163 +19186,6 @@ U3X_FN uint8_t *u3x_weapon_definition(uintptr_t base, uint32_t w) {
         if (++slot == slots) slot = 0;
     }
     return nullptr;
-}
-
-// 4.16: a grenade pick-up of n grenades for an inventory
-U3X_FN void u3x_give_grenades(uintptr_t base, uint8_t *inventory, int32_t n, void *out) {
-    alignas(16) uint8_t block[0xa0];
-    for (uint32_t i = 0; i < sizeof block; ++i) block[i] = 0;
-    const uint8_t *rotation = reinterpret_cast<const uint8_t *>(base + g44b::IDENTITY_ROTATION);
-    for (uint32_t i = 0; i < 16; ++i) {
-        block[0x10 + i] = rotation[i];
-        block[0x30 + i] = rotation[i];
-    }
-    block[0x6c] = 0xff;
-    *reinterpret_cast<uint32_t *>(block + 0x78) = g44b::WEAPON_HAND_GRENADE;
-    *reinterpret_cast<int32_t *>(block + 0x7c) = n;
-    block[0x90] = 0xff;
-    game_call<void>(g44b::virtual_slot(inventory, 0xf0), inventory, static_cast<void *>(block), uint32_t{0}, uint32_t{0}, out);
-    g44b::count(g44b::COUNT_GRENADES);
-}
-
-// 4.18: what the boosters of the player linked to the killer give for this kill
-U3X_FN void u3x_booster_kill(uintptr_t base, void *s, uint8_t *knp, uint32_t flags, uint32_t w) {
-    using namespace g44b;
-    uint8_t *player = u3h_kr_np_by_id(base, rd<uint32_t>(knp, 0x674));
-    if (!player || !is_local(base, player) || switch_set(s, SWITCH_NO_BOOSTERS)) return;
-
-    if (uint8_t *inventory = inventory_of(player)) {
-        uint64_t scratch = 0;
-        if (!(flags & 0x20)) {
-            // a share of a pick-up for the weapon in hand
-            const uint32_t share = booster_value(base, EFFECT_AMMO_SHARE, player, &scratch);
-            if (positive(share)) {
-                const uint8_t *held = game_call<const uint8_t *>(virtual_slot(inventory, 0x80), inventory);
-                if (held) {
-                    const uint8_t *definition = object_definition(base, held);
-                    if (definition)
-                        add_ammunition(inventory, rd<uint32_t>(held, 0x6ec), scaled(rd<int32_t>(definition, 0x58), share), &scratch);
-                }
-            }
-        } else {
-            const int32_t grenades = f_to_int(booster_value(base, EFFECT_GRENADE_KILL, player, &scratch));
-            if (grenades) u3x_give_grenades(base, inventory, grenades, &scratch);
-        }
-    }
-
-    if (w == u3h_crc_sid(name_stealth))
-        add_kickback_points(base, player, f_to_int(booster_value(base, EFFECT_STEALTH_KICKBACK, player, nullptr)));
-}
-
-// 4.19: the boosters that depend on the weapon of the newest kill
-U3X_FN void u3x_weapon_boosters(uintptr_t base, void *s, uint8_t *S, uint8_t *knp) {
-    using namespace g44b;
-    if (switch_set(s, SWITCH_NO_BOOSTERS)) return;
-    const Kill newest{kill_record(S, 0)};
-    const uint32_t weapon = u3h_kr_statw(base, newest.weapon_index());
-    uint8_t *inventory = inventory_of(knp);
-    if (!inventory) return;
-    uint64_t scratch = 0;
-
-    if (weapon == WEAPON_AMMO_ALWAYS || (weapon == WEAPON_AMMO_KIND_1 && newest.kind() == 1)) {
-        const int32_t amount = f_to_int(booster_value(base, EFFECT_WEAPON_AMMO, knp, &scratch));
-        if (amount > 0) add_ammunition(inventory, weapon, amount, &scratch);
-    }
-
-    if (weapon == u3h_crc_sid(name_stealth)) {
-        // pick-ups for the long gun
-        const int32_t pickups = f_to_int(booster_value(base, EFFECT_STEALTH_LONG_GUN, knp, &scratch));
-        if (pickups) {
-            const uint8_t *long_gun = game_call<const uint8_t *>(virtual_slot(inventory, 0x78), inventory);
-            if (long_gun) {
-                const uint8_t *definition = object_definition(base, long_gun);
-                if (definition) {
-                    const uint32_t amount = static_cast<uint32_t>(pickups) * static_cast<uint32_t>(rd<int32_t>(definition, 0x58));
-                    add_ammunition(inventory, rd<uint32_t>(long_gun, 0x6ec), static_cast<int32_t>(amount), &scratch);
-                }
-            }
-        }
-        // grenades: as ammunition while the player still holds some, else as a pick-up
-        const int32_t grenades = f_to_int(booster_value(base, EFFECT_STEALTH_GRENADES, knp, &scratch));
-        if (grenades) {
-            const uint8_t *held = game_call<const uint8_t *>(virtual_slot(inventory, 0x70), inventory, uint32_t{2});
-            if (held && game_call<int32_t>(virtual_slot(held, 0x398), held) > 0)
-                add_ammunition(inventory, rd<uint32_t>(held, 0x6ec), grenades, &scratch);
-            else
-                u3x_give_grenades(base, inventory, grenades, &scratch);
-        }
-    }
-}
-
-// 4.20: the stat events counted over the killer's history, and the ammunition booster of every third / fifth kill
-U3X_FN void u3x_category_medals(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, const uint8_t *info, int team_mode) {
-    using namespace g44b;
-    if (!Kill{kill_record(S, 0)}.teams_differ()) return;
-
-    const uint32_t weapon = rd<uint32_t>(info, 0x38);
-    const uint16_t killer = static_cast<uint16_t>(rd<uint32_t>(info, 0x30));
-    const uint8_t *definition = u3x_weapon_definition(base, weapon);
-    const uint32_t category = definition ? rd<uint32_t>(definition, 8) : CATEGORY_NONE;
-
-    if (weapon == WEAPON_SINGLE_STAT) u3h_kr_stat(base, s, STAT_SINGLE_WEAPON, 1, knp);
-
-    uint32_t same_category = 0, sniper = 0, sniper_run = 0, power = 0, counted_weapon = 0;
-    bool run_ended = false;
-    // the kill count is read again every round: calls inside the loop may change it
-    for (uint32_t i = 0; i < rd<uint32_t>(S, KILL_COUNT); ++i) {
-        const Kill kill{kill_record(S, i)};
-        if (!kill.counted()) continue;
-        if (kill.killer() == killer && kill.teams_differ()) {
-            const uint32_t used = u3h_kr_statw(base, kill.weapon_index());
-            if (used == weapon) {
-                ++same_category;
-            } else {
-                const uint8_t *other = u3x_weapon_definition(base, used);
-                if (other && rd<uint32_t>(other, 8) == category) ++same_category;
-            }
-            const uint8_t *data = weapon_data(base, used);
-            if (data && is_sniper(data)) {
-                ++sniper;
-                if (!run_ended) ++sniper_run;
-            } else {
-                run_ended = true;
-            }
-            if (data && is_power(data)) ++power;
-            if (used == WEAPON_COUNTED) ++counted_weapon;
-        } else if (kill.victim() == killer) {
-            run_ended = true;
-        }
-    }
-
-    if (const uint8_t *data = weapon_data(base, weapon)) {
-        if (is_sniper(data)) {
-            u3h_kr_stat(base, s, u3h_crc_sid(name_sniper_kills), sniper, knp);
-            u3h_kr_stat(base, s, u3h_crc_sid(name_sniper_streak), sniper_run, knp);
-        }
-        if (is_power(data)) u3h_kr_stat(base, s, u3h_crc_sid(name_power_kills), power, knp);
-    }
-
-    if (weapon == WEAPON_COUNTED) u3h_kr_stat(base, s, STAT_COUNTED_WEAPON, counted_weapon, knp);
-
-    if (category < CATEGORIES && category_stat_names[category][0])
-        u3h_kr_stat(base, s, u3h_crc_sid(category_stat_names[category]), same_category, knp);
-
-    if (category <= 1 && !switch_set(s, SWITCH_NO_BOOSTERS)) {
-        const uint32_t every = team_mode ? 5 : 3;
-        if (same_category % every == 0 && is_local(base, knp)) {
-            uint64_t scratch = 0;
-            const uint32_t share = booster_value(base, u3h_crc_sid(name_ammo_award), knp, &scratch);
-            if (positive(share)) {
-                const uint8_t *data = weapon_data(base, weapon);
-                uint8_t *who = character_of(knp);
-                const uint8_t *tuning = data && !is_power(data) ? rd<const uint8_t *>(data, 0) : nullptr;
-                uint8_t *inventory = tuning && who ? rd<uint8_t *>(who, 0x520) : nullptr;
-                if (inventory) add_ammunition(inventory, weapon, scaled(rd<int32_t>(tuning, 4), share), &scratch);
-            }
-        }
-    }
-
-    if (weapon == u3h_crc_sid(name_propane)) u3h_kr_stat(base, s, u3h_crc_sid(name_kill_propane), 1, knp);
 }
 
 // 4.21: one stat event when the killer has a new set of three pistol, three explosive and three long gun kills
@@ -19556,840 +19839,12 @@ extern "C" U3X_FN void u3x_kr_37a32c(uintptr_t base, void *s, uint8_t *S, uint8_
 }  // namespace r2_G45
 
 namespace r2_G46 {
-// ===== r2 begin G46/part_a.cpp =====
-// G46 part A: the kill record (frame of one kill, history record, victim entity, betrayal credit, kill points,
-// enemy kill, player kill, assists). Written from spec G46_kill_record.md, sections 4.1 to 4.9.
-
-// The kill context shared with part B (spec 2.2).
-
-extern "C" {
-// this part
-void u3x_kr_port(uintptr_t base, uint8_t *info, void *s);
-// part B
-void u3x_kr_counted(U3xKill *k);
-void u3x_kr_aftermath(U3xKill *k);
-// C part, G44 and shared functions (spec 2.3)
-uint8_t *u3h_kr_np_by_id(uintptr_t base, uint32_t id);
-uint8_t *u3h_kr_prec(uint8_t *S, uint8_t *np);
-void u3h_kr_stat(uintptr_t base, void *s, uint32_t id, uint32_t amount, uint8_t *np);
-int u3h_kr_30feec(uintptr_t base);
-int32_t u3h_kr_mode_type(uintptr_t base);
-int u3x_kr_friendly(uintptr_t base, const uint8_t *a, const uint8_t *b);
-void u3x_kill_popup(uintptr_t base, void *s, uint8_t *np, uint8_t *other, const uint8_t *info, int32_t pts, uint32_t type, uint32_t dbl);
-void u3x_add_score(uintptr_t base, void *s, uint8_t *S, uint8_t *np, int32_t pts);
-void u3x_team_score(uintptr_t base, void *s, uint8_t *S, uint32_t team, int32_t pts);
-void u3x_award(uintptr_t base, void *s, uint8_t *S, uint8_t *np, int32_t pts, uint32_t type, uint32_t flag);
-int u3x_kr_34fc04(uintptr_t base);
-int32_t u3x_kr_37c984(uintptr_t base);
-int32_t u3x_kr_37c914(uintptr_t base);
-int32_t u3x_kr_37c9f4(uintptr_t base);
-int32_t u3x_kill_points(uintptr_t base, uint32_t fn, uint8_t *np);
-int u3x_double_points(uintptr_t base, const uint8_t *np);
-int u3x_kr_30ffa8(uintptr_t base, const uint8_t *np, int b);
-uint32_t u3x_weapon_stat_number(const uint32_t *fixed, const uint32_t *extra, uint32_t weapon);
-uint8_t *u3x_handle_obj(uint8_t *h);
-}
-
-namespace g46a {
-
-// image offsets: game data
-constexpr uintptr_t IMG_NGM = 0x17cb060;          // net game manager
-constexpr uintptr_t IMG_SCORE = 0x17dd780;        // score keeper
-constexpr uintptr_t IMG_CLOCK = 0x17c3580;        // pointer to the game clock object
-constexpr uintptr_t IMG_PAIR_RULE = 0x17dc230;    // first argument of 0x77c880
-constexpr uintptr_t IMG_STAT_WEAPONS = 0x13a6170; // the 19 fixed statistics weapons
-// image offsets: game functions
-constexpr uintptr_t FN_MODE_ENTRY = 0x721050;
-constexpr uintptr_t FN_COOP_FLAG = 0x722670;
-constexpr uintptr_t FN_ONLINE = 0x7270f0;
-constexpr uintptr_t FN_KILL_SCORES = 0x729b10;
-constexpr uintptr_t FN_PAIR_RULE = 0x77c880;
-constexpr uintptr_t FN_SYMBOL = 0x11f2bf0;
-constexpr uintptr_t FN_PLACES = 0x7aa560;
-// the game's kill point getters
-constexpr uint32_t KP_KILL = 0x6621a0;
-constexpr uint32_t KP_KILL_NO_SCORE = 0x662220;
-constexpr uint32_t KP_KILL_F_YES = 0x6622a0;
-constexpr uint32_t KP_KILL_F_NO = 0x662320;
-constexpr uint32_t KP_ASSIST = 0x6623a0;
-constexpr uint32_t KP_ASSIST_F_YES = 0x6624a0;
-constexpr uint32_t KP_ASSIST_F_NO = 0x662520;
-// ids
-constexpr uint32_t SYM_EXTRA_STAT_WEAPONS = 0x9e354807;
-constexpr uint32_t STAT_BONUS_KILLS = 0xb477093d;
-constexpr uint32_t STAT_AVENGED = 0x5258a989;
-constexpr uint32_t STAT_ASSISTS = 0x83daf02c;
-// mode types
-constexpr int32_t MODE_FFA = 0xe;
-constexpr int32_t MODE_F = 0xf;
-constexpr int32_t MODE_10 = 10;
-constexpr int32_t MODE_12 = 0x12;
-// message flags
-constexpr uint32_t FL_KILLER_PLAYER = 1;
-constexpr uint32_t FL_VICTIM_PLAYER = 2;
-constexpr uint32_t FL_KIND1 = 4;
-constexpr uint32_t FL_EXPLOSIVE = 0x20;
-constexpr uint32_t FL_KIND2 = 0x40;
-constexpr uint32_t FL_COOP_COUNTS = 0x200;
-constexpr uint32_t FL_BONUS = 0x4000;
-constexpr uint32_t FL_EXTRA_SCORE = 0x40000;
-constexpr uint32_t FL_FIXED_SCORE = 0x200000;
-// switches of the state object
-constexpr uintptr_t S_SWITCHES = 0x3d78;
-constexpr uint32_t SW_OFF = 0x200;
-constexpr uint32_t SW_NO_HISTORY = 0x400;
-constexpr uint32_t SW_NO_COUNTS = 0x800;
-constexpr uint32_t SW_NO_MEDALS = 0x2000;
-constexpr uint32_t SW_NO_UNCOUNTED_MARK = 0x10000000;
-// kill history
-constexpr uintptr_t S_COUNT = 0xe0;
-constexpr uintptr_t S_RECORDS = 0xe4;
-constexpr uintptr_t REC_SIZE = 0x28;
-constexpr uint32_t F_SIXTEEN = 0x41800000;
-constexpr int32_t AVENGE_TIME = 0x2ee;
-
-// everything one kill needs: the context for part B and the values only this part uses
-struct Run {
-    U3xKill k;
-    uint8_t *ext;    // the helper's state block
-    uint8_t *ngm;
-    uint8_t *r0;     // kill record 0
-    uint8_t *vrec;   // the victim's score record
-    const uint8_t *mode;  // the mode entry
-    bool ffa;
-};
-
-// the betrayal mark: record 0's byte 0x21, read from the record at every use
-[[gnu::always_inline]] inline bool betrayal(const Run &r) { return rd<uint8_t>(r.r0, 0x21) != 0; }
-
-template <typename T> [[gnu::always_inline]] inline T &fld(uint8_t *p, uintptr_t off) {
-    return *reinterpret_cast<T *>(p + off);
-}
-
-[[gnu::always_inline]] inline bool has(uint32_t word, uint32_t bit) { return (word & bit) != 0; }
-[[gnu::always_inline]] inline int32_t team_of(const uint8_t *np) { return rd<int32_t>(np, 0x21c); }
-[[gnu::always_inline]] inline uint32_t twice(int32_t v) { return static_cast<uint32_t>(v) << 1; }
-
-[[gnu::always_inline]] inline void stat(Run &r, uint32_t id, uint32_t amount, uint8_t *np) {
-    u3h_kr_stat(r.k.base, r.k.s, id, amount, np);
-}
-[[gnu::always_inline]] inline bool ask(Run &r) { return u3x_kr_friendly(r.k.base, r.k.knp, r.k.vnp) != 0; }
-
-// one of the two local players
-U3X_FN bool is_local(const Run &r, const uint8_t *np) {
-    return np == rd<uint8_t *>(r.ngm, 0x370) || np == rd<uint8_t *>(r.ngm, 0x378);
-}
-
-// the game is online, or co-op cash is shown
-U3X_FN bool online_or_shown(const Run &r) {
-    if (game_call<uint8_t>(r.k.base + FN_ONLINE, r.ngm)) return true;
-    return (rd<uint32_t>(u3h_ext(), 0x4824) & 1) != 0;
-}
-
-// 0 or 3 for a fixed-score kill, the game's normal kill score otherwise
-U3X_FN int32_t kill_score(const Run &r) {
-    if (has(r.k.flags, FL_FIXED_SCORE)) return u3x_kr_34fc04(r.k.base) ? 0 : 3;
-    return u3x_kr_37c9f4(r.k.base);
-}
-
-// one more bonus kill in a score record, and its stat event
-U3X_FN void bonus_count(Run &r, uint8_t *rec, uint8_t *np) {
-    fld<uint8_t>(rec, 0x57)++;
-    stat(r, STAT_BONUS_KILLS, fld<uint8_t>(rec, 0x57), np);
-}
-
-// a message coordinate in sixteenths, low 16 bits
-[[gnu::always_inline]] inline uint16_t sixteenths(const uint8_t *info, uintptr_t off) {
-    return static_cast<uint16_t>(f_to_int(f_mul(rd<uint32_t>(info, off), F_SIXTEEN)));
-}
-
-// 4.3: move the history down by one and write record 0
-U3X_FN void history(Run &r) {
-    U3xKill &k = r.k;
-    uint8_t *recs = k.S + S_RECORDS;
-    if (k.n) {
-        uint32_t i = k.n - 1 < 0x1fd ? k.n - 1 : 0x1fd;
-        for (;; i--) {
-            uint8_t *to = recs + REC_SIZE * (i + 1);
-            const uint8_t *from = recs + REC_SIZE * i;
-            for (uint32_t b = 0; b < 0x26; b++) to[b] = from[b];
-            if (!i) break;
-        }
-    }
-    uint8_t *r0 = r.r0;
-    const uint32_t fl = k.flags;
-    fld<uint16_t>(r0, 2) = has(fl, FL_KILLER_PLAYER) ? static_cast<uint16_t>(k.killer_id) : 0;
-    fld<uint16_t>(r0, 4) = has(fl, FL_VICTIM_PLAYER) ? static_cast<uint16_t>(k.victim_id) : 0;
-    fld<int32_t>(r0, 8) = rd<int32_t>(k.info, 0);
-    fld<uint8_t>(r0, 0) = 0;  // the kind byte is 0 while the game call below runs; its value is set further down
-    uint8_t *slot = game_call<uint8_t *>(k.base + FN_SYMBOL, SYM_EXTRA_STAT_WEAPONS);
-    const uint32_t *extra = slot ? rd<const uint32_t *>(slot, 0) : nullptr;
-    fld<uint8_t>(r0, 0xc) = static_cast<uint8_t>(
-        u3x_weapon_stat_number(reinterpret_cast<const uint32_t *>(k.base + IMG_STAT_WEAPONS), extra, k.weapon));
-    for (uint32_t a = 0; a < 3; a++) {
-        fld<uint16_t>(r0, 0xe + 2 * a) = sixteenths(k.info, 0x10 + 4 * a);
-        fld<uint16_t>(r0, 0x14 + 2 * a) = sixteenths(k.info, 0x20 + 4 * a);
-    }
-    fld<int8_t>(r0, 6) = -1;
-    fld<int8_t>(r0, 7) = -1;
-    fld<int32_t>(r0, 0x1c) = rd<int32_t>(k.info, 0x6c);
-    fld<uint8_t>(r0, 0x23) = (fl >> 27) & 1;
-    fld<uint8_t>(r0, 0x24) = (fl >> 13) & 1;
-    fld<uint8_t>(r0, 0) = has(fl, FL_EXPLOSIVE) ? 6 : has(fl, FL_KIND1) ? 1 : has(fl, FL_KIND2) ? 2 : 0;
-    fld<uint8_t>(r0, 0x25) = 0;
-    if (k.n < 0x200) {
-        k.n++;
-        fld<uint32_t>(k.S, S_COUNT) = k.n;
-    }
-    fld<uint32_t>(r.ext, 0x2bd0) = k.n;
-}
-
-// 4.4: the handle of a victim that is not a player
-U3X_FN void victim_entity(Run &r) {
-    U3xKill &k = r.k;
-    uint32_t h = 0x811c9dc5u;
-    for (uint32_t b = 0; b < 4; b++) h = (h ^ ((k.victim_id >> (8 * b)) & 0xff)) * 0x01000193u;
-    const uint32_t size = rd<uint32_t>(r.ngm, 0x655c);
-    uint8_t **table = rd<uint8_t **>(r.ngm, 0x6520);
-    k.victim_entity = nullptr;
-    if (size && table) {
-        uint8_t *node = table[h % size];
-        while (node && rd<uint32_t>(node, 0x10) != k.victim_id) node = rd<uint8_t *>(node, 0);
-        if (node && node != table[size]) k.victim_entity = node + 0x18;
-    }
-    if (k.victim_entity && !has(rd<uint32_t>(k.s, S_SWITCHES), SW_NO_UNCOUNTED_MARK)) {
-        const uint8_t *c = u3x_handle_obj(k.victim_entity);
-        if (c && ((rd<uint64_t>(c, 0x708) >> 48) & 1)) fld<uint8_t>(r.r0, 0x25) = 1;
-    }
-}
-
-// 4.6: the kill goes to the player who attacked the killer last
-U3X_FN void betrayal_credit(Run &r) {
-    U3xKill &k = r.k;
-    const uint8_t *clock = at<uint8_t *>(k.base + IMG_CLOCK);
-    const uint32_t now = clock ? rd<uint32_t>(clock, 0xc) : 0;
-    // still running: one signed comparison of the two clock values
-    const bool running = rd<int32_t>(k.knp, 0x9a0) > static_cast<int32_t>(now);
-    uint8_t *att = u3h_kr_np_by_id(k.base, running ? rd<uint32_t>(k.knp, 0x9a4) : 0);
-    if (!att) {
-        if (!has(k.flags, FL_BONUS)) {
-            const uint32_t other = static_cast<uint32_t>(1 - team_of(k.knp));
-            u3x_team_score(k.base, k.s, k.S, other, kill_score(r));
-        } else if (!u3x_kr_34fc04(k.base)) {
-            // the killer's team is read after u3x_kr_34fc04 has returned
-            const uint32_t other = static_cast<uint32_t>(1 - team_of(k.knp));
-            u3x_team_score(k.base, k.s, k.S, other, u3x_kr_37c984(k.base));
-        }
-        return;
-    }
-    if (team_of(att) == team_of(k.knp)) return;
-    uint8_t *rec = u3h_kr_prec(k.S, att);
-    if (k.counts) fld<int16_t>(rec, 8)++;
-    if (has(k.flags, FL_BONUS)) {
-        fld<uint8_t>(rec, 0x57)++;
-        u3x_add_score(k.base, k.s, k.S, att, u3x_kr_37c984(k.base));
-        stat(r, STAT_BONUS_KILLS, fld<uint8_t>(rec, 0x57), att);
-    } else {
-        u3x_add_score(k.base, k.s, k.S, att, kill_score(r));
-    }
-}
-
-// 4.7: score of the kill and the points to award; false = no award
-U3X_FN bool kill_points(Run &r, int32_t *points) {
-    U3xKill &k = r.k;
-    const int32_t t = rd<int32_t>(r.mode, 0xc);  // the mode type, read again from the mode entry
-    if (!game_call<uint8_t>(k.base + FN_KILL_SCORES, r.ngm)) {
-        if (t == MODE_10 && k.on) {
-            int32_t p = u3x_kill_points(k.base, KP_KILL, k.knp);
-            if (!(rd<uint32_t>(r.ext, 0x4450) & 1)) {
-                p = static_cast<int32_t>(twice(p));
-                fld<uint32_t>(r.ext, 0x4490)++;
-            }
-            *points = p;
-            return true;
-        }
-        if (r.ffa) {
-            u3x_add_score(k.base, k.s, k.S, k.knp, 1);
-            if (!k.on) return false;
-            *points = u3x_kill_points(k.base, KP_KILL, k.knp);
-            return true;
-        }
-        if (!k.on || k.coop) return false;
-        *points = u3x_kill_points(k.base, KP_KILL_NO_SCORE, k.knp);
-        return true;
-    }
-    u3x_add_score(k.base, k.s, k.S, k.knp, kill_score(r));
-    if (has(k.flags, FL_EXTRA_SCORE)) {
-        u3x_add_score(k.base, k.s, k.S, k.knp, u3x_kr_37c914(k.base));
-        bonus_count(r, k.krec, k.knp);
-    }
-    if (!k.on) return false;
-    if (t != MODE_F) {
-        *points = u3x_kill_points(k.base, KP_KILL, k.knp);
-    } else {
-        const uint8_t which = game_call<uint8_t>(k.base + FN_PAIR_RULE, reinterpret_cast<uint8_t *>(k.base + IMG_PAIR_RULE), k.knp, k.vnp);
-        *points = u3x_kill_points(k.base, which ? KP_KILL_F_YES : KP_KILL_F_NO, k.knp);
-    }
-    return true;
-}
-
-// 4.8: a player killed an enemy player
-U3X_FN void enemy_kill(Run &r) {
-    U3xKill &k = r.k;
-    if (!has(k.flags, FL_BONUS)) {
-        int32_t points = 0;
-        if (kill_points(r, &points) && points) {
-            uint32_t doubled = 0;
-            if (u3x_double_points(k.base, k.knp)) {
-                points = static_cast<int32_t>(twice(points));
-                doubled = 1;
-            }
-            if (betrayal(r)) {
-                points = static_cast<int32_t>(twice(points));
-                doubled = 1;
-            }
-            if (is_local(r, k.knp)) u3x_kill_popup(k.base, k.s, k.knp, k.vnp, k.info, points, 0, doubled);
-            u3x_award(k.base, k.s, k.S, k.knp, points, 0, 0);
-        }
-    } else {
-        u3x_add_score(k.base, k.s, k.S, k.knp, u3x_kr_37c984(k.base));
-        bonus_count(r, k.krec, k.knp);
-    }
-    if (r.ffa) return;
-    // avenged a team mate: the victim killed someone of the killer's team a moment ago
-    const uint32_t when = rd<uint32_t>(k.info, 0);
-    for (uint32_t i = 1; i < k.n; i++) {
-        const uint8_t *rec = k.S + S_RECORDS + REC_SIZE * i;
-        if (static_cast<int32_t>(when - rd<uint32_t>(rec, 8)) > AVENGE_TIME) break;
-        if (rd<int8_t>(rec, 6) != rd<int8_t>(rec, 7) && rd<uint16_t>(rec, 2) == static_cast<uint16_t>(k.victim_id) &&
-            rd<uint16_t>(rec, 4) != static_cast<uint16_t>(k.killer_id) && rd<int8_t>(rec, 7) == team_of(k.knp)) {
-            stat(r, STAT_AVENGED, 1, k.knp);
-            break;
-        }
-    }
-}
-
-// 4.5: killer and victim are players; true = the kill counts as a kill
-U3X_FN bool player_kill(Run &r) {
-    U3xKill &k = r.k;
-    if (ask(r)) {
-        if (k.counts) fld<int16_t>(k.krec, 0x12)++;
-        if (betrayal(r)) betrayal_credit(r);
-    }
-    k.on = online_or_shown(r);
-    bool own_side = k.self_kill != 0;
-    if (!own_side) {
-        if (ask(r)) {
-            own_side = true;
-        } else if (!ask(r)) {
-            enemy_kill(r);
-        }
-    }
-    if (own_side) {
-        if (!betrayal(r)) {
-            // the other team scores
-            const uint32_t t = team_of(k.vnp) == 0 ? 1 : 0;
-            if (has(k.flags, FL_BONUS)) {
-                u3x_team_score(k.base, k.s, k.S, t, u3x_kr_37c984(k.base));
-            } else if (has(k.flags, FL_FIXED_SCORE)) {
-                u3x_team_score(k.base, k.s, k.S, t, u3x_kr_34fc04(k.base) ? 0 : 3);
-            }
-        } else if (!k.self_kill) {
-            ask(r);
-        }
-    }
-    return !ask(r);
-}
-
-// 4.9: the assisting players
-U3X_FN void assists(Run &r) {
-    U3xKill &k = r.k;
-    if (r.ffa) return;
-    for (uint32_t i = 0; i < 8; i++) {
-        int32_t kt = rd<int8_t>(r.r0, 6);
-        if (u3h_kr_mode_type(k.base) == MODE_12 && kt == -1) kt = 1;
-        const uint32_t id = rd<uint32_t>(k.info, 0x40 + 4 * i);
-        uint8_t *a = id ? u3h_kr_np_by_id(k.base, id) : nullptr;
-        if (!a || team_of(a) == rd<int8_t>(r.r0, 7) || team_of(a) != kt) continue;
-        uint8_t *rec = u3h_kr_prec(k.S, a);
-        if (k.counts) {
-            fld<uint16_t>(rec, 0xe)++;
-            fld<uint32_t>(r.ext, 0x2bf8)++;
-        }
-        if (online_or_shown(r)) {
-            int32_t points;
-            if (u3h_kr_mode_type(k.base) == MODE_F) {
-                const uint8_t which = game_call<uint8_t>(k.base + FN_PAIR_RULE, reinterpret_cast<uint8_t *>(k.base + IMG_PAIR_RULE), a, k.vnp);
-                points = u3x_kill_points(k.base, which ? KP_ASSIST_F_YES : KP_ASSIST_F_NO, a);
-            } else {
-                const uint32_t p = static_cast<uint32_t>(u3x_kill_points(k.base, KP_ASSIST, a));
-                const uint32_t m = static_cast<uint32_t>(u3x_kr_30ffa8(k.base, k.knp, has(k.flags, FL_COOP_COUNTS) ? 1 : 0));
-                points = static_cast<int32_t>(p * m);
-            }
-            if (u3x_double_points(k.base, k.knp)) points = static_cast<int32_t>(twice(points));
-            if (is_local(r, a)) u3x_kill_popup(k.base, k.s, a, k.vnp, k.info, points, 1, 0);
-            u3x_award(k.base, k.s, k.S, a, points, 0, 0);
-        }
-        stat(r, STAT_ASSISTS, fld<uint16_t>(rec, 0xe), a);
-    }
-}
-
-}  // namespace g46a
-
-// 4.1 and 4.2: one kill
-extern "C" U3X_FN void u3x_kr_port(uintptr_t base, uint8_t *info, void *s) {
-    using namespace g46a;
-    Run r;
-    U3xKill &k = r.k;
-    k.base = base;
-    k.info = info;
-    k.s = static_cast<uint8_t *>(s);
-    r.ext = u3h_ext();
-    const uint32_t bits = rd<uint32_t>(k.s, S_SWITCHES);
-    fld<uint32_t>(r.ext, 0x2bc0)++;
-    if (has(bits, SW_OFF)) {
-        fld<uint32_t>(r.ext, 0x2bfc)++;
-        return;
-    }
-    r.ngm = reinterpret_cast<uint8_t *>(base + IMG_NGM);
-    r.mode = game_call<const uint8_t *>(base + FN_MODE_ENTRY, r.ngm);
-    if (!r.mode) return;
-    fld<uint32_t>(r.ext, 0x2bc4)++;
-    k.counts = !has(bits, SW_NO_COUNTS);
-    k.medals = !has(bits, SW_NO_MEDALS);
-    k.coop = game_call<uint8_t>(base + FN_COOP_FLAG, r.ngm) != 0;
-    const int32_t t0 = rd<int32_t>(r.mode, 0xc);
-    r.ffa = t0 == MODE_FFA;
-    k.flags = rd<uint32_t>(info, 0x60);
-    k.killer_id = rd<uint32_t>(info, 0x30);
-    k.victim_id = rd<uint32_t>(info, 0x34);
-    k.weapon = rd<uint32_t>(info, 0x38);
-    fld<uint32_t>(r.ext, 0x2bdc) = k.flags;
-    fld<uint32_t>(r.ext, 0x2be0) = k.killer_id;
-    fld<uint32_t>(r.ext, 0x2be8) = k.victim_id;
-    k.S = reinterpret_cast<uint8_t *>(base + IMG_SCORE);
-    k.n = rd<uint32_t>(k.S, S_COUNT);
-    r.r0 = k.S + S_RECORDS;
-    k.victim_entity = nullptr;
-    k.self_kill = 0;
-    k.on = 0;
-
-    if (!has(bits, SW_NO_HISTORY)) history(r);
-    k.knp = has(k.flags, FL_KILLER_PLAYER) ? u3h_kr_np_by_id(base, k.killer_id) : nullptr;
-    k.vnp = has(k.flags, FL_VICTIM_PLAYER) ? u3h_kr_np_by_id(base, k.victim_id) : nullptr;
-    if (!has(k.flags, FL_VICTIM_PLAYER)) victim_entity(r);
-    if (u3h_kr_30feec(base) && !has(k.flags, FL_COOP_COUNTS)) fld<uint8_t>(r.r0, 0x25) = 1;
-    k.krec = u3h_kr_prec(k.S, k.knp);
-    r.vrec = u3h_kr_prec(k.S, k.vnp);
-    if (k.knp) fld<uint8_t>(r.r0, 6) = static_cast<uint8_t>(team_of(k.knp));
-    if (k.vnp) fld<uint8_t>(r.r0, 7) = static_cast<uint8_t>(team_of(k.vnp));
-    fld<uint8_t>(r.r0, 0x22) = (k.flags >> 20) & 1;
-    fld<uint8_t>(r.r0, 0x21) = (k.flags >> 19) & 1;
-
-    bool kill;
-    if (k.knp && k.knp == k.vnp) {
-        // suicide
-        k.self_kill = 1;
-        if (k.counts) {
-            fld<int16_t>(r.vrec, 0xc)++;
-            fld<int16_t>(k.krec, 0x10)++;
-            fld<uint32_t>(r.ext, 0x2bd4)++;
-        }
-        kill = player_kill(r);
-    } else {
-        if (r.ffa) {
-            fld<uint8_t>(r.r0, 6) = 0;
-            fld<uint8_t>(r.r0, 7) = 1;
-        }
-        if (k.vnp && k.counts) {
-            fld<int16_t>(r.vrec, 0xc)++;
-            fld<uint32_t>(r.ext, 0x2bd4)++;
-        }
-        if (!k.knp) {
-            // no player killer: only the assists and the places
-            assists(r);
-            game_call<void>(base + FN_PLACES, k.S);
-            return;
-        }
-        if (k.vnp) {
-            kill = player_kill(r);
-        } else {
-            k.on = online_or_shown(r);
-            kill = true;
-        }
-    }
-    if (kill) u3x_kr_counted(&k);
-    u3x_kr_aftermath(&k);
-    assists(r);
-    game_call<void>(base + FN_PLACES, k.S);
-}
-// ===== r2 end G46/part_a.cpp =====
 // ===== r2 begin G46/part_b.cpp =====
-// G46 part B: the kill record's counted kill, kill statistics, co-op AI victim, aftermath, streaks and weapon groups.
-// Written from spec G46_kill_record.md (4.10 to 4.15).
-
-// The kill context, filled by part A and only read here (spec 2.2).
-
-extern "C" {
-// C part and other groups (spec 2.3)
-void u3h_kr_stat(uintptr_t base, void *s, uint32_t id, uint32_t amount, uint8_t *np);
-uint32_t u3h_crc_sid(const char *name);
-int u3x_kr_friendly(uintptr_t base, const uint8_t *a, const uint8_t *b);
-uint32_t u3x_kr_sid_cat(uintptr_t base, uint32_t h, const char *text);
-void u3x_kr_prof_add(uintptr_t base, const uint8_t *np, uint32_t n, uint32_t amount);
-void u3x_kill_popup(uintptr_t base, void *s, uint8_t *np, uint8_t *other, const uint8_t *info, int32_t pts, uint32_t type, uint32_t dbl);
-void u3x_award(uintptr_t base, void *s, uint8_t *S, uint8_t *np, int32_t pts, uint32_t type, uint32_t flag);
-int32_t u3x_ai_kill_points(uintptr_t base, uint32_t w, uint32_t id, uint8_t *knp, int b);
-void u3x_booster_kill(uintptr_t base, void *s, uint8_t *knp, uint32_t flags, uint32_t w);
-void u3x_weapon_boosters(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
-void u3x_category_medals(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, const uint8_t *info, int team_mode);
-void u3x_three_of_each(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
-int u3x_score_member(const uint8_t *S, uint32_t id);
-uint8_t *u3x_handle_obj(uint8_t *h);
-int u3x_has_tag(const uint8_t *bucket_head, const uint8_t *tags, uint32_t id);
-// the medal checks of G45
-void u3x_kr_379c18(uintptr_t base, void *s, uint8_t *knp, uint8_t *info);
-void u3x_kr_37952c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
-void u3x_kr_3817b8(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info, int team_mode);
-void u3x_kr_37992c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info);
-void u3x_kr_37ab00(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info);
-void u3x_kr_37a4bc(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
-void u3x_kr_379ed8(uintptr_t base, void *s, uint8_t *S);
-void u3x_kr_379ff0(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
-void u3x_kr_379430(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
-void u3x_kr_3791ec(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *vnp, uint8_t *info);
-void u3x_kr_37a914(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
-void u3x_kr_37a16c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
-void u3x_kr_37a32c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info);
-// this part
-void u3x_kr_counted(U3xKill *k);
-void u3x_kr_aftermath(U3xKill *k);
-int u3x_kr_weapon_group(uintptr_t base, uint32_t weapon);
-}
+// G46 part B: the group of a kill weapon (spec G46_kill_record.md, 12).
 
 namespace g46b {
-
-// image offsets
-constexpr uintptr_t NGM = 0x17cb060;               // net game manager
-constexpr uintptr_t MATCH_RUNS = 0x17d5c61;        // u8: a multiplayer match runs
 constexpr uintptr_t STAT_WEAPONS = 0x13a6170;      // 19 u32: the fixed statistics weapons
 constexpr uintptr_t WEAPON_SLOTS = 0x13a66d0;      // u32 entries 1 .. 0x1a: the weapon slots
-constexpr uintptr_t MISSION_TRACKERS = 0x17da200;  // one tracker of 0x1018 bytes per user
-constexpr uintptr_t AI_NOTE_OBJECT = 0x17c3404;
-constexpr uintptr_t TAG_TABLE = 0x1b3efd8;
-constexpr uintptr_t FN_COOP_FLAG = 0x722670;
-constexpr uintptr_t FN_WEAPON_KILL_NOTE = 0x773b50;
-constexpr uintptr_t FN_AI_KILLED_NOTE = 0x661ca0;
-
-// the helper's state block (u32 words)
-constexpr uintptr_t EXT_KILLS = 0x2bd8;
-constexpr uintptr_t EXT_CHECKS_1 = 0x2bec;
-constexpr uintptr_t EXT_CHECKS_2 = 0x2bf0;
-constexpr uintptr_t EXT_CHECKS_3 = 0x2bf4;
-constexpr uintptr_t EXT_AI_CHARACTERS = 0x31e0;
-constexpr uintptr_t EXT_AI_NOT_COUNTED = 0x31e4;   // low 16 bits only
-constexpr uintptr_t EXT_AI_STATS = 0x31e8;
-constexpr uintptr_t EXT_AI_LAST_STAT = 0x31ec;
-
-// switch bits of the u32 at s + 0x3d78
-constexpr uintptr_t SWITCHES = 0x3d78;
-constexpr uint32_t SW_NO_POINTS = 0x4000;
-constexpr uint32_t SW_NO_AI_CHARACTER = 0x8000000;
-
-// stat events
-constexpr uint32_t ST_MATCH_KILLS = 0x5c494554;
-constexpr uint32_t ST_FLAG_2000000 = 0x15fd6bcd;
-constexpr uint32_t ST_FLAG_40000000 = 0x1e8153a6;
-constexpr uint32_t ST_FLAG_8000000_COUNT = 0xd4f91f9a;
-constexpr uint32_t ST_FLAG_8000000_GROUP6 = 0xbb000af1;
-constexpr uint32_t ST_FLAG_8000000_GROUP4 = 0x5398047b;
-constexpr uint32_t ST_WEAPON_3D2F108B = 0xc2b00a95;
-constexpr uint32_t ST_FLAG_4000000 = 0x78573763;
-constexpr uint32_t ST_FLAG_10000000 = 0xd323c81d;
-constexpr uint32_t ST_FLAG_20000000 = 0xdc380255;
-constexpr uint32_t ST_FLAG_100 = 0x76f0c8c8;
-constexpr uint32_t ST_FLAG_200 = 0x77240247;
-constexpr uint32_t ST_FLAG_400 = 0xcff265ed;
-constexpr uint32_t ST_FLAG_8000 = 0x87cbf9cb;
-constexpr uint32_t ST_FLAG_800 = 0x3838b544;
-constexpr uint32_t ST_FLAG_1000 = 0x68774d94;
-constexpr uint32_t ST_FLAG_20000 = 0xb4210460;
-constexpr uint32_t ST_FLAG_400000 = 0x6685348e;
-constexpr uint32_t ST_FLAG_800000 = 0x0b854093;
-constexpr uint32_t ST_FLAG_1000000 = 0xcd644ff7;
-constexpr uint32_t ST_FLAG_2000_COUNT = 0xa622ff01;
-constexpr uint32_t ST_FLAG_10000 = 0xe5ad0b24;
-constexpr uint32_t ST_LONG_SHOT = 0xd294ccd1;
-constexpr uint32_t ST_FIRST_KILL = 0x1bdbd578;
-constexpr uint32_t ST_AI_MARKED = 0x0c65fecd;
-constexpr uint32_t ST_AI_SPECIAL_STATE = 0x9c498eb3;
-constexpr uint32_t ST_AI_KIND_2 = 0x35cfda1f;
-constexpr uint32_t ST_AI_KIND_4 = 0x38771768;
-constexpr uint32_t ST_FLAG_80 = 0x744a942b;
-constexpr uint32_t ST_FLAG_4 = 0xb759f1c7;
-constexpr uint32_t ST_FLAG_40 = 0xaa22db16;
-constexpr uint32_t ST_FLAG_10 = 0x5cff7436;
-constexpr uint32_t ST_OWN_SIDE_FLAG_100000 = 0xffc1c7b5;
-constexpr uint32_t ST_FLAG_8 = 0x89c96ded;
-constexpr uint32_t ST_KILLS_WITHOUT_DYING = 0x58b0d53d;
-constexpr uint32_t ST_DEATHS_WITHOUT_KILL = 0x6f593a9b;
-
-// single ids
-constexpr uint32_t WEAPON_GROUP4_SPECIAL = 0x3d2f108b;
-constexpr uint32_t WEAPON_KIND2_COUNT = 0xb934b2b2;
-constexpr uint32_t TAG_ID = 0xfd2c9c09;
-constexpr uintptr_t TAG_BUCKET = 0x9e8;            // that tag's bucket head inside the tag table
-
-constexpr uint32_t PROF_AI_KILLS = 0x17b;
-constexpr uint32_t PROF_GROUP6_KILLS = 0x17c;
-constexpr uint32_t PROF_STEALTH_KILLS = 0x17d;
-
-constexpr uint32_t F_900 = 0x44610000;             // 900.0 = 30 squared
-
-U3X_RO const char killed_suffix[] = {'-', 'k', 'i', 'l', 'l', 'e', 'd', 0};
-U3X_RO const char stealth_weapon_name[] = {'n', 'e', 't', '-', 'k', 'i', 'l', 'l', '-', 's', 't', 'e', 'a', 'l', 't', 'h', 0};
-
-template <typename T> [[gnu::always_inline]] inline T &field(uint8_t *p, uintptr_t off) { return *reinterpret_cast<T *>(p + off); }
-
-[[gnu::always_inline]] inline void count_ext(uintptr_t off) { ++field<uint32_t>(u3h_ext(), off); }
-
-[[gnu::always_inline]] inline void stat(const U3xKill *k, uint32_t id, uint32_t amount) {
-    u3h_kr_stat(k->base, k->s, id, amount, k->knp);
-}
-
-// kill record i of the score keeper (record 0 is the newest)
-[[gnu::always_inline]] inline uint8_t *record(const U3xKill *k, uint32_t i) { return k->S + 0xe4 + 0x28 * static_cast<uintptr_t>(i); }
-[[gnu::always_inline]] inline uint16_t rec_killer(const uint8_t *r) { return rd<uint16_t>(r, 2); }
-[[gnu::always_inline]] inline uint16_t rec_victim(const uint8_t *r) { return rd<uint16_t>(r, 4); }
-[[gnu::always_inline]] inline int8_t rec_killer_team(const uint8_t *r) { return rd<int8_t>(r, 6); }
-[[gnu::always_inline]] inline int8_t rec_victim_team(const uint8_t *r) { return rd<int8_t>(r, 7); }
-
-[[gnu::always_inline]] inline bool is_local(uintptr_t base, const uint8_t *np) {
-    const uint8_t *ngm = reinterpret_cast<const uint8_t *>(base + NGM);
-    return np == rd<const uint8_t *>(ngm, 0x370) || np == rd<const uint8_t *>(ngm, 0x378);
-}
-
-[[gnu::always_inline]] inline bool f_is_nan(uint32_t a) { return (a & 0x7fffffffu) > 0x7f800000u; }
-
-// 4.11 step 11: the squared distance between killer and victim is at least 900
-U3X_FN bool long_shot(const uint8_t *info) {
-    uint32_t sum = 0;
-    for (uintptr_t axis = 0; axis < 12; axis += 4) {
-        const uint32_t d = f_sub(rd<uint32_t>(info, 0x10 + axis), rd<uint32_t>(info, 0x20 + axis));
-        sum = f_add(sum, f_mul(d, d));
-    }
-    return !f_is_nan(sum) && !f_less(sum, F_900);
-}
-
-// 4.11: the kill statistics
-U3X_FN void kill_statistics(const U3xKill *k) {
-    const uintptr_t base = k->base;
-    const uint32_t flags = k->flags;
-    uint8_t *krec = k->krec;
-
-    if (flags & 0x2000000) stat(k, ST_FLAG_2000000, ++field<uint8_t>(krec, 0x65));
-    if (flags & 0x40000000) stat(k, ST_FLAG_40000000, 1);
-
-    bool weapon_step = true;
-    if (flags & 0x8000000) {
-        uint32_t c = 0;   // records of all killers
-        for (uint32_t i = 0; i < k->n; ++i)
-            if (rd<uint8_t>(record(k, i), 0x23)) ++c;
-        stat(k, ST_FLAG_8000000_COUNT, c);
-        const int group = u3x_kr_weapon_group(base, k->weapon);
-        if (group == 6) stat(k, ST_FLAG_8000000_GROUP6, 1);
-        else if (group == 4) stat(k, ST_FLAG_8000000_GROUP4, 1);
-        else weapon_step = false;
-    }
-    if (weapon_step && k->weapon == WEAPON_GROUP4_SPECIAL) stat(k, ST_WEAPON_3D2F108B, 1);
-
-    if (flags & 0x4000000) stat(k, ST_FLAG_4000000, 1);
-    if (flags & 0x10000000) stat(k, ST_FLAG_10000000, 1);
-    if (flags & 0x20000000) stat(k, ST_FLAG_20000000, 1);
-    if (flags & 0x100) stat(k, ST_FLAG_100, ++field<uint8_t>(krec, 0x56));
-    if (flags & 0x200) stat(k, ST_FLAG_200, ++field<uint16_t>(krec, 0x58));
-
-    if (flags & 0x400) stat(k, ST_FLAG_400, 1);
-    if (flags & 0x8000) stat(k, ST_FLAG_8000, 1);
-    if (flags & 0x800) stat(k, ST_FLAG_800, 1);
-    if (flags & 0x1000) stat(k, ST_FLAG_1000, 1);
-    if (flags & 0x20000) stat(k, ST_FLAG_20000, 1);
-    if (flags & 0x400000) stat(k, ST_FLAG_400000, 1);
-    if (flags & 0x800000) stat(k, ST_FLAG_800000, 1);
-    if (flags & 0x1000000) stat(k, ST_FLAG_1000000, 1);
-
-    // the victim kind's "...-killed" event
-    stat(k, u3x_kr_sid_cat(base, rd<uint32_t>(k->info, 0x70), killed_suffix), 1);
-
-    if (flags & 0x2000) {
-        const uint16_t me = static_cast<uint16_t>(k->killer_id);
-        uint32_t c = 0;
-        for (uint32_t i = 0; i < k->n; ++i) {
-            const uint8_t *r = record(k, i);
-            if (rd<uint8_t>(r, 0x24) && rec_killer(r) == me && rec_killer_team(r) != rec_victim_team(r)) ++c;
-        }
-        stat(k, ST_FLAG_2000_COUNT, c);
-    } else if (flags & 0x10000) {
-        stat(k, ST_FLAG_10000, 1);
-    }
-
-    if (u3x_kr_weapon_group(base, k->weapon) == 4 && long_shot(k->info)) stat(k, ST_LONG_SHOT, 1);
-
-    uint8_t &first_kill_done = at<uint8_t>(base + NGM + 0x31d);
-    if (!first_kill_done) {
-        stat(k, ST_FIRST_KILL, 1);
-        first_kill_done = 1;
-    }
-
-    if (k->medals) {
-        u3x_kr_379c18(base, k->s, k->knp, k->info);
-        u3x_kr_37952c(base, k->s, k->S, k->knp);
-        count_ext(EXT_CHECKS_1);
-    }
-}
-
-// a stat event of the co-op AI victim step, with its diagnostics
-U3X_FN void ai_stat(const U3xKill *k, uint32_t id, uint32_t amount) {
-    stat(k, id, amount);
-    count_ext(EXT_AI_STATS);
-    field<uint32_t>(u3h_ext(), EXT_AI_LAST_STAT) = id;
-}
-
-// 4.12: the co-op AI victim step
-U3X_FN void coop_ai_victim(const U3xKill *k) {
-    const uintptr_t base = k->base;
-
-    uint8_t *character = nullptr;
-    if (k->victim_entity && !(rd<uint32_t>(k->s, SWITCHES) & SW_NO_AI_CHARACTER)) character = u3x_handle_obj(k->victim_entity);
-    if (character) {
-        count_ext(EXT_AI_CHARACTERS);
-        if ((rd<uint64_t>(character, 0x708) >> 48) & 1) {   // not counted
-            ++field<uint16_t>(u3h_ext(), EXT_AI_NOT_COUNTED);
-            return;
-        }
-    }
-
-    int32_t time = rd<int32_t>(k->info, 0);
-    if (!(rd<uint32_t>(k->s, SWITCHES) & SW_NO_POINTS))
-        game_call<void>(base + FN_AI_KILLED_NOTE, reinterpret_cast<uint8_t *>(base + AI_NOTE_OBJECT),
-                        static_cast<uint32_t>(rd<uint8_t>(k->info, 0x64)), &time);
-
-    const int32_t points = u3x_ai_kill_points(base, k->weapon, rd<uint32_t>(k->info, 0x68), k->knp, (k->flags >> 9) & 1);
-    if (is_local(base, k->knp)) {
-        if (k->on) u3x_kill_popup(base, k->s, k->knp, nullptr, k->info, points, 0, 0);
-        u3x_kr_prof_add(base, k->knp, PROF_AI_KILLS, 1);
-    }
-    if (k->on) u3x_award(base, k->s, k->S, k->knp, points, 0, 0);
-
-    if (!character) return;
-
-    if ((rd<uint64_t>(character, 0x708) >> 49) & 1) ai_stat(k, ST_AI_MARKED, 1);
-
-    const uint8_t *special = rd<const uint8_t *>(character, 0xbf8);
-    if (special && rd<uint32_t>(special, 4)) {
-        ai_stat(k, ST_AI_SPECIAL_STATE, 1);
-        return;
-    }
-    const uint8_t *tags = rd<const uint8_t *>(character, 0x38);
-    const uint8_t *table = reinterpret_cast<const uint8_t *>(base + TAG_TABLE);
-    if (tags && rd<uint8_t>(table, 0) && u3x_has_tag(table + TAG_BUCKET, tags, TAG_ID)) return;
-
-    const int32_t kind = rd<int32_t>(character, 0xc60);
-    if (kind == 2) {
-        if (k->weapon == WEAPON_KIND2_COUNT) ai_stat(k, ST_AI_KIND_2, ++field<uint8_t>(k->krec, 0x64));
-    } else if (kind == 4) {
-        ai_stat(k, ST_AI_KIND_4, 1);
-    }
-}
-
-// 4.14: the streaks (the victim is a player)
-U3X_FN void streaks(const U3xKill *k) {
-    const uintptr_t base = k->base;
-    const uint8_t *r0 = record(k, 0);
-
-    if ((k->flags & 8) && rec_killer_team(r0) != rec_victim_team(r0)) {
-        stat(k, ST_FLAG_8, 1);
-        ++field<uint8_t>(k->krec, 0x6a);
-    }
-
-    // the killer's kills since his last death
-    const uint16_t killer = static_cast<uint16_t>(k->killer_id);
-    uint32_t c = 0;
-    for (uint32_t i = 0; i < k->n; ++i) {
-        const uint8_t *r = record(k, i);
-        if (rd<uint8_t>(r, 0x25)) continue;
-        if (rec_victim(r) == killer) break;
-        if (rec_killer(r) != killer) continue;
-        if (rec_victim_team(r) == rec_killer_team(r0)) break;  // R0 read again at every use
-        ++c;
-    }
-    stat(k, ST_KILLS_WITHOUT_DYING, c);
-
-    if (k->medals) u3x_kr_37a32c(base, k->s, k->S, k->knp, k->info);
-
-    // the victim's deaths since his last kill
-    const uint16_t victim = static_cast<uint16_t>(k->victim_id);
-    c = 0;
-    for (uint32_t i = 0; i < k->n; ++i) {
-        const uint8_t *r = record(k, i);
-        if (rd<uint8_t>(r, 0x25)) continue;
-        if (rec_killer(r) == victim) break;
-        if (rec_victim(r) != victim) continue;
-        if (rec_victim_team(r) == rec_killer_team(r0)) break;  // R0 read again at every use
-        ++c;
-    }
-    u3h_kr_stat(base, k->s, ST_DEATHS_WITHOUT_KILL, c, k->vnp);
-
-    if (k->medals) {
-        u3x_kr_3791ec(base, k->s, k->S, k->knp, k->vnp, k->info);
-        u3x_kr_37a914(base, k->s, k->S, k->knp);
-        u3x_three_of_each(base, k->s, k->S, k->knp);
-        u3x_kr_37a16c(base, k->s, k->S, k->knp);
-        count_ext(EXT_CHECKS_3);
-    }
-}
-
-// 4.13: what runs only for a counted record (byte 0x25 clear)
-U3X_FN void counted_aftermath(const U3xKill *k) {
-    const uintptr_t base = k->base;
-    const uint32_t flags = k->flags;
-    uint8_t *krec = k->krec;
-    const uint8_t *r0 = record(k, 0);
-
-    if (!k->self_kill) {
-        if (k->vnp && !u3x_kr_friendly(base, k->knp, k->vnp) && (flags & 0x80)) stat(k, ST_FLAG_80, ++field<uint16_t>(krec, 0x54));
-        if (flags & 4) stat(k, ST_FLAG_4, ++field<uint16_t>(krec, 0x48));
-        if (flags & 0x40) stat(k, ST_FLAG_40, ++field<uint16_t>(krec, 0x4e));
-    }
-    if (flags & 0x10) stat(k, ST_FLAG_10, 1);
-
-    if (k->medals) u3x_kr_3817b8(base, k->s, k->S, k->knp, k->info, k->coop);
-
-    if (u3x_kr_weapon_group(base, k->weapon) == 6) {
-        if (is_local(base, k->knp)) {
-            u3x_kr_prof_add(base, k->knp, PROF_GROUP6_KILLS, 1);
-            if (k->weapon == u3h_crc_sid(stealth_weapon_name)) u3x_kr_prof_add(base, k->knp, PROF_STEALTH_KILLS, 1);
-        }
-        if (k->medals) u3x_kr_37992c(base, k->s, k->S, k->knp, k->info);
-    } else if (k->medals) {
-        u3x_category_medals(base, k->s, k->S, k->knp, k->info, k->coop);
-    }
-
-    if (k->medals) {
-        u3x_kr_37ab00(base, k->s, k->S, k->knp, k->info);
-        u3x_kr_37a4bc(base, k->s, k->S, k->knp);
-        u3x_kr_379ed8(base, k->s, k->S);
-        u3x_kr_379ff0(base, k->s, k->S, k->knp);
-        u3x_kr_379430(base, k->s, k->S, k->knp);
-        count_ext(EXT_CHECKS_2);
-    }
-
-    if (rd<uint8_t>(r0, 0x22) && rec_killer_team(r0) == rec_victim_team(r0) && !k->self_kill && !rd<uint8_t>(r0, 0x21))
-        stat(k, ST_OWN_SIDE_FLAG_100000, 1);
-
-    if (k->vnp) streaks(k);
-}
-
 }  // namespace g46b
 
 // 4.15: 6 for a close-combat / stealth kill kind, 4 for a thrown explosive, else 0; both sets are read from the image
@@ -20404,55 +19859,625 @@ extern "C" U3X_FN int u3x_kr_weapon_group(uintptr_t base, uint32_t weapon) {
         if (slots[j] == weapon) return 4;
     return 0;
 }
+// ===== r2 end G46/part_b.cpp =====
+// December 2026, written from spec/G46_kill_record.md only; copy: reimpl2/G46/redone.cpp
+// ===== r2 begin g46-kill-record/part.cpp =====
+// g46-kill-record: the score manager's bookkeeping of one multiplayer kill.
+// One entry point, u3x_kr_port; everything else is file-private in namespace kill_book.
 
-// 4.10: a kill of an enemy player or of a non-player victim
-extern "C" U3X_FN void u3x_kr_counted(U3xKill *k) {
-    using namespace g46b;
-    const uintptr_t base = k->base;
-    uint8_t *krec = k->krec;
-    uint8_t *ngm = reinterpret_cast<uint8_t *>(base + NGM);
+extern "C" {
+// queries (no side effect)
+uint8_t *u3h_kr_np_by_id(uintptr_t base, uint32_t id);
+uint8_t *u3h_kr_prec(uint8_t *S, uint8_t *np);
+int u3h_kr_30feec(uintptr_t base);
+int u3x_kr_friendly(uintptr_t base, const uint8_t *a, const uint8_t *b);
+int u3x_kr_34fc04(uintptr_t base);
+int32_t u3x_kr_37c984(uintptr_t base);
+int32_t u3x_kr_37c914(uintptr_t base);
+int32_t u3x_kr_37c9f4(uintptr_t base);
+int32_t u3x_kill_points(uintptr_t base, uint32_t fn, uint8_t *np);
+int u3x_double_points(uintptr_t base, const uint8_t *np);
+int u3x_kr_30ffa8(uintptr_t base, const uint8_t *np, int b);
+int32_t u3x_ai_kill_points(uintptr_t base, uint32_t w, uint32_t id, uint8_t *knp, int b);
+uint32_t u3x_kr_sid_cat(uintptr_t base, uint32_t h, const char *text);
+int u3x_score_member(const uint8_t *S, uint32_t id);
+uint32_t u3x_weapon_stat_number(const uint32_t *fixed, const uint32_t *extra, uint32_t weapon);
+uint8_t *u3x_handle_obj(uint8_t *h);
+int u3x_has_tag(const uint8_t *bucket_head, const uint8_t *tags, uint32_t id);
+int u3x_kr_weapon_group(uintptr_t base, uint32_t weapon);
+// effects
+void u3h_kr_stat(uintptr_t base, void *s, uint32_t id, uint32_t amount, uint8_t *np);
+void u3x_add_score(uintptr_t base, void *s, uint8_t *S, uint8_t *np, int32_t pts);
+void u3x_team_score(uintptr_t base, void *s, uint8_t *S, uint32_t team, int32_t pts);
+void u3x_award(uintptr_t base, void *s, uint8_t *S, uint8_t *np, int32_t pts, uint32_t type, uint32_t flag);
+void u3x_kill_popup(uintptr_t base, void *s, uint8_t *np, uint8_t *other, const uint8_t *info, int32_t pts, uint32_t type,
+                    uint32_t dbl);
+void u3x_kr_prof_add(uintptr_t base, const uint8_t *np, uint32_t n, uint32_t amount);
+void u3x_booster_kill(uintptr_t base, void *s, uint8_t *knp, uint32_t flags, uint32_t w);
+void u3x_weapon_boosters(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
+void u3x_category_medals(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, const uint8_t *info, int team_mode);
+void u3x_three_of_each(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
+void u3x_kr_379c18(uintptr_t base, void *s, uint8_t *knp, uint8_t *info);
+void u3x_kr_37952c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
+void u3x_kr_3817b8(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info, int team_mode);
+void u3x_kr_37992c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info);
+void u3x_kr_37ab00(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info);
+void u3x_kr_37a4bc(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
+void u3x_kr_379ed8(uintptr_t base, void *s, uint8_t *S);
+void u3x_kr_379ff0(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
+void u3x_kr_379430(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
+void u3x_kr_3791ec(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *vnp, uint8_t *info);
+void u3x_kr_37a914(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
+void u3x_kr_37a16c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp);
+void u3x_kr_37a32c(uintptr_t base, void *s, uint8_t *S, uint8_t *knp, uint8_t *info);
+}
 
-    if (k->counts) {
-        ++field<int16_t>(krec, 8);
-        count_ext(EXT_KILLS);
+namespace kill_book {
+namespace {   // file-private: u3x_kr_port is the only exported name
 
-        if (at<uint8_t>(base + MATCH_RUNS) && game_call<uint8_t>(base + FN_COOP_FLAG, ngm) && rd<int32_t>(k->knp, 0x21c) == 1)
-            ++field<int16_t>(krec, 0x6c);
+U3X_RO const char killed_suffix[] = "-killed";
 
-        const int member = u3x_score_member(k->S, k->killer_id);
-        if (member >= 0) {
-            const uint32_t *slots = reinterpret_cast<const uint32_t *>(base + WEAPON_SLOTS);
-            uint32_t slot = 0;   // any other weapon
-            for (uint32_t j = 1; j <= 0x1a; ++j)
-                if (slots[j] == k->weapon) { slot = j; break; }
-            ++field<int16_t>(k->S, 0x60cc + 0x130 * static_cast<uintptr_t>(member) + 0xee + 2 * slot);
+// switch word bits (state object + 0x3d78)
+constexpr uint32_t SW_OFF = 0x200, SW_NO_LOG = 0x400, SW_NO_TALLY = 0x800, SW_NO_CHECKS = 0x2000,
+                   SW_NO_ENEMY_DOWN = 0x4000, SW_NO_CHARACTER = 0x8000000, SW_NO_IGNORE_MARK = 0x10000000;
+// kill message flag bits used in more than one place
+constexpr uint32_t MF_KILLER = 0x1, MF_VICTIM = 0x2, MF_AI_BONUS = 0x200, MF_ALT = 0x4000, MF_TRAITOR = 0x80000,
+                   MF_PRESET = 0x200000, MF_SNEAK = 0x8000000;
+constexpr uint32_t STEALTH_WEAPON = 0xc58ae515u;   // string id of "net-kill-stealth"
+constexpr uint32_t FLOAT_16 = 0x41800000u, FLOAT_900 = 0x44610000u;
+
+enum : uint32_t { WORLD_KILL, SUICIDE, ENTITY_VICTIM, TEAM_KILL, OPPONENT_KILL };
+
+// Everything one call works with; filled once by u3x_kr_port, then read by the steps.
+struct Kill {
+    uintptr_t base;
+    uint8_t *info;
+    void *s;
+    uint8_t *ext;        // helper extension block
+    uint8_t *ngm;        // network game object
+    uint8_t *sm;         // score manager
+    uint8_t *e0;         // log entry 0
+    uint8_t *kp, *vp;    // killer / victim net player (or null)
+    uint8_t *kr, *vr;    // their score records (spare record for null)
+    uint8_t *handle;     // victim handle from the entity table (or null)
+    uint32_t sw, mf, kid, vid, w, cls;
+    int32_t mt, mode;
+    bool solo, ai, paid, tallies, checks;
+};
+
+// ---- small tools
+template <typename T> [[gnu::always_inline]] inline uint32_t bump(uint8_t *p, uint32_t off) {   // "++", new value
+    T *f = reinterpret_cast<T *>(p + off);
+    *f = static_cast<T>(*f + 1u);
+    return static_cast<uint32_t>(*f);
+}
+template <typename T> [[gnu::always_inline]] inline void put(uint8_t *p, uint32_t off, T v) {
+    *reinterpret_cast<T *>(p + off) = v;
+}
+[[gnu::always_inline]] inline int32_t team_of(const uint8_t *np) { return rd<int32_t>(np, 0x21c); }
+[[gnu::always_inline]] inline uint8_t *log_entry(const Kill &k, uint32_t i) { return k.sm + 0xe4 + uintptr_t(i) * 0x28; }
+[[gnu::always_inline]] inline uint32_t log_size(const Kill &k) { return rd<uint32_t>(k.sm, 0xe0); }
+[[gnu::always_inline]] inline uint8_t *image(const Kill &k, uintptr_t off) { return reinterpret_cast<uint8_t *>(k.base + off); }
+[[gnu::always_inline]] inline void report(const Kill &k, uint32_t id, uint32_t amount, uint8_t *np) {
+    u3h_kr_stat(k.base, k.s, id, amount, np);
+}
+[[gnu::always_inline]] inline void award(const Kill &k, uint8_t *np, int32_t pts) { u3x_award(k.base, k.s, k.sm, np, pts, 0, 0); }
+[[gnu::always_inline]] inline void profile(const Kill &k, uint32_t n) { u3x_kr_prof_add(k.base, k.kp, n, 1); }
+[[gnu::always_inline]] inline int32_t points(const Kill &k, uint32_t getter, uint8_t *np) {
+    return u3x_kill_points(k.base, getter, np);
+}
+[[gnu::always_inline]] inline bool pair_rule(const Kill &k, uint8_t *p, uint8_t *q) {
+    return game_call<uint8_t>(k.base + 0x77c880, image(k, 0x17dc230), p, q) != 0;
+}
+
+U3X_FN bool is_local(const Kill &k, const uint8_t *np) {
+    return np && (np == rd<uint8_t *>(k.ngm, 0x370) || np == rd<uint8_t *>(k.ngm, 0x378));
+}
+
+U3X_FN int32_t base_kill_value(const Kill &k) {
+    if (k.mf & MF_PRESET) return u3x_kr_34fc04(k.base) ? 0 : 3;
+    return u3x_kr_37c9f4(k.base);
+}
+
+// ---- 6.4: the victim's game handle, looked up by id in the entity table (only for kills without a victim player)
+U3X_FN uint8_t *find_victim_handle(const Kill &k) {
+    if (k.mf & MF_VICTIM) return nullptr;
+    uint8_t **const buckets = rd<uint8_t **>(k.ngm, 0x6520);
+    const uint32_t size = rd<uint32_t>(k.ngm, 0x655c);
+    if (!buckets || size == 0) return nullptr;
+    uint32_t h = 0x811c9dc5u;   // FNV-1a over the id's four bytes, low byte first
+    for (uint32_t shift = 0; shift < 32; shift += 8) h = (h ^ ((k.vid >> shift) & 0xffu)) * 0x01000193u;
+    for (uint8_t *node = buckets[h % size]; node; node = rd<uint8_t *>(node, 0)) {
+        if (rd<uint32_t>(node, 0x10) != k.vid) continue;
+        return node == buckets[size] ? nullptr : node + 0x18;   // the end marker is no match
+    }
+    return nullptr;
+}
+
+U3X_FN bool victim_ignored(const Kill &k) {
+    if (!k.handle || (k.sw & SW_NO_IGNORE_MARK)) return false;
+    const uint8_t *ch = u3x_handle_obj(k.handle);
+    return ch && ((rd<uint64_t>(ch, 0x708) >> 48) & 1);
+}
+
+// ---- 6.2: the log step
+[[gnu::always_inline]] inline uint16_t sixteenths(uint32_t c) {
+    // cvttss2si gives 0x80000000 for NaN and anything outside the s32 range, whose low half is 0 as required
+    return static_cast<uint16_t>(f_to_int(f_mul(c, FLOAT_16)));
+}
+
+U3X_FN void age_log(const Kill &k) {   // entry i + 1 = old entry i (bytes 0 .. 0x25), newest last
+    const uint32_t n = log_size(k);
+    if (n == 0) return;
+    uint32_t i = n - 1 < 0x1fd ? n - 1 : 0x1fd;
+    for (;;) {
+        const uint8_t *from = log_entry(k, i);
+        uint8_t *to = log_entry(k, i + 1);
+        for (uint32_t b = 0; b < 0x24; b += 4) put<uint32_t>(to, b, rd<uint32_t>(from, b));
+        put<uint16_t>(to, 0x24, rd<uint16_t>(from, 0x24));
+        __asm__ volatile("" ::: "memory");   // keep it a plain loop (no library move)
+        if (i == 0) break;
+        --i;
+    }
+}
+
+U3X_FN void write_newest(const Kill &k) {
+    uint8_t *e = k.e0;
+    const uint8_t *m = k.info;
+    const uint32_t mf = k.mf;
+    e[0] = (mf & 0x20) ? 6 : (mf & 4) ? 1 : (mf & 0x40) ? 2 : 0;
+    put<uint16_t>(e, 2, (mf & MF_KILLER) ? static_cast<uint16_t>(k.kid) : 0);
+    put<uint16_t>(e, 4, (mf & MF_VICTIM) ? static_cast<uint16_t>(k.vid) : 0);
+    put<int32_t>(e, 8, k.mt);
+    const uint8_t *slot = game_call<uint8_t *>(k.base + 0x11f2bf0, 0x9e354807u);
+    const uint32_t *extra = slot ? rd<const uint32_t *>(slot, 0) : nullptr;
+    e[0xc] = static_cast<uint8_t>(
+        u3x_weapon_stat_number(reinterpret_cast<const uint32_t *>(k.base + 0x13a6170), extra, k.w));
+    for (uint32_t a = 0; a < 3; ++a) {
+        put<uint16_t>(e, 0xe + 2 * a, sixteenths(rd<uint32_t>(m, 0x10 + 4 * a)));
+        put<uint16_t>(e, 0x14 + 2 * a, sixteenths(rd<uint32_t>(m, 0x20 + 4 * a)));
+    }
+    put<int32_t>(e, 0x1c, rd<int32_t>(m, 0x6c));
+    e[0x23] = (mf & MF_SNEAK) ? 1 : 0;
+    e[0x24] = (mf & 0x2000) ? 1 : 0;
+}
+
+// ---- 6.3: bytes of entry 0 set in every call
+U3X_FN void mark_newest(const Kill &k, bool logged, bool exempt) {
+    uint8_t *e = k.e0;
+    e[0x22] = (k.mf & 0x100000) ? 1 : 0;
+    e[0x21] = (k.mf & MF_TRAITOR) ? 1 : 0;
+    if (k.solo && k.cls != SUICIDE) {
+        e[6] = 0;
+        e[7] = 1;
+    } else {
+        if (k.kp) e[6] = static_cast<uint8_t>(team_of(k.kp));
+        else if (logged) e[6] = 0xff;
+        if (k.vp) e[7] = static_cast<uint8_t>(team_of(k.vp));
+        else if (logged) e[7] = 0xff;
+    }
+    if (exempt) e[0x25] = 1;
+    else if (logged) e[0x25] = 0;
+}
+
+// ---- 6.5: deaths, suicides, team kills
+U3X_FN void count_casualties(const Kill &k) {
+    if (!k.tallies) return;
+    const bool death = k.cls == OPPONENT_KILL || k.cls == TEAM_KILL || k.cls == SUICIDE || (k.cls == WORLD_KILL && k.vp);
+    if (!death) return;
+    if (k.cls == TEAM_KILL || k.cls == SUICIDE) bump<uint16_t>(k.kr, 0x12);
+    if (k.cls == SUICIDE) bump<uint16_t>(k.kr, 0x10);
+    bump<uint16_t>(k.vr, 0xc);
+    bump<uint32_t>(k.ext, 0x2bd4);
+}
+
+// ---- 6.6: a suicide or team kill with the traitor flag; the last attacker of the killer gets the credit
+U3X_FN void credit_last_attacker(const Kill &k) {
+    const uint8_t *clock = at<uint8_t *>(k.base + 0x17c3580);
+    const int32_t now = clock ? rd<int32_t>(clock, 0xc) : 0;
+    const uint32_t attacker_id = rd<int32_t>(k.kp, 0x9a0) > now ? rd<uint32_t>(k.kp, 0x9a4) : 0;
+    uint8_t *h = u3h_kr_np_by_id(k.base, attacker_id);
+    const bool alt = (k.mf & MF_ALT) != 0;
+    if (h) {
+        if (team_of(h) == team_of(k.kp)) return;
+        uint8_t *hr = u3h_kr_prec(k.sm, h);
+        if (k.tallies) bump<uint16_t>(hr, 8);
+        if (alt) {
+            const uint32_t alt_kills = bump<uint8_t>(hr, 0x57);
+            u3x_add_score(k.base, k.s, k.sm, h, u3x_kr_37c984(k.base));
+            report(k, 0xb477093d, alt_kills, h);
+        } else {
+            u3x_add_score(k.base, k.s, k.sm, h, base_kill_value(k));
+        }
+        return;
+    }
+    if (alt && u3x_kr_34fc04(k.base)) return;
+    const uint32_t other_team = 1u - static_cast<uint32_t>(team_of(k.kp));
+    u3x_team_score(k.base, k.s, k.sm, other_team, alt ? u3x_kr_37c984(k.base) : base_kill_value(k));
+}
+
+// ---- 6.7: a suicide or team kill without the traitor flag
+U3X_FN void score_own_goal(const Kill &k) {
+    const uint32_t u = team_of(k.vp) != 0 ? 0 : 1;
+    if (k.mf & MF_ALT) u3x_team_score(k.base, k.s, k.sm, u, u3x_kr_37c984(k.base));
+    else if (k.mf & MF_PRESET) u3x_team_score(k.base, k.s, k.sm, u, u3x_kr_34fc04(k.base) ? 0 : 3);
+}
+
+// ---- 6.8: opponent kill
+U3X_FN void score_alt_kill(const Kill &k, int32_t pts) {   // Score, then the alt-score count and its report
+    u3x_add_score(k.base, k.s, k.sm, k.kp, pts);
+    report(k, 0xb477093d, bump<uint8_t>(k.kr, 0x57), k.kp);
+}
+
+U3X_FN void give_kill_points(const Kill &k, int32_t p) {
+    if (p == 0) return;
+    uint32_t shift = (k.mf & MF_TRAITOR) ? 1 : 0;
+    if (u3x_double_points(k.base, k.kp)) ++shift;
+    const int32_t paid_out = static_cast<int32_t>(static_cast<uint32_t>(p) << shift);
+    if (is_local(k, k.kp)) u3x_kill_popup(k.base, k.s, k.kp, k.vp, k.info, paid_out, 0, shift ? 1 : 0);
+    award(k, k.kp, paid_out);
+}
+
+U3X_FN bool revenge_for_mate(const Kill &k) {   // the victim lately killed a mate of the killer on another side
+    const uint32_t n = log_size(k);
+    const int32_t killer_team = team_of(k.kp);
+    const uint16_t kk = static_cast<uint16_t>(k.kid), vv = static_cast<uint16_t>(k.vid);
+    for (uint32_t i = 1; i < n; ++i) {
+        const uint8_t *e = log_entry(k, i);
+        if (static_cast<int32_t>(static_cast<uint32_t>(k.mt) - rd<uint32_t>(e, 8)) > 750) break;
+        const int8_t killer_side = rd<int8_t>(e, 6), victim_side = rd<int8_t>(e, 7);
+        if (victim_side == killer_team && victim_side != killer_side && rd<uint16_t>(e, 4) != kk &&
+            rd<uint16_t>(e, 2) == vv)
+            return true;
+    }
+    return false;
+}
+
+U3X_FN void score_opponent_kill(const Kill &k) {
+    if (k.mf & MF_ALT) {
+        score_alt_kill(k, u3x_kr_37c984(k.base));
+    } else {
+        int32_t p = 0;   // 0 = no award
+        if (game_call<uint8_t>(k.base + 0x729b10, k.ngm)) {   // kill-score mode
+            u3x_add_score(k.base, k.s, k.sm, k.kp, base_kill_value(k));
+            if (k.mf & 0x40000) score_alt_kill(k, u3x_kr_37c914(k.base));
+            if (k.paid) {
+                if (k.mode != 0xf) p = points(k, 0x6621a0, k.kp);
+                else p = points(k, pair_rule(k, k.kp, k.vp) ? 0x6622a0 : 0x662320, k.kp);
+            }
+        } else if (k.mode == 0xe) {
+            u3x_add_score(k.base, k.s, k.sm, k.kp, 1);
+            if (k.paid) p = points(k, 0x6621a0, k.kp);
+        } else if (k.mode == 10) {
+            if (k.paid) {
+                p = points(k, 0x6621a0, k.kp);
+                if (!(rd<uint32_t>(k.ext, 0x4450) & 1)) {
+                    p = static_cast<int32_t>(static_cast<uint32_t>(p) * 2u);
+                    bump<uint32_t>(k.ext, 0x4490);
+                }
+            }
+        } else if (k.paid && !k.ai) {
+            p = points(k, 0x662220, k.kp);
+        }
+        give_kill_points(k, p);
+    }
+    if (!k.solo && revenge_for_mate(k)) report(k, 0x5258a989, 1, k.kp);
+}
+
+// ---- 6.10: stat reports of a scored kill
+U3X_FN uint32_t sneak_entries(const Kill &k) {   // entries with byte 0x23, any killer
+    const uint32_t n = log_size(k);
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < n; ++i) count += log_entry(k, i)[0x23] ? 1 : 0;
+    return count;
+}
+
+U3X_FN uint32_t own_flagged_entries(const Kill &k) {   // this killer, across sides, byte 0x24
+    const uint32_t n = log_size(k);
+    const uint16_t kk = static_cast<uint16_t>(k.kid);
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint8_t *e = log_entry(k, i);
+        if (e[6] != e[7] && rd<uint16_t>(e, 2) == kk && e[0x24]) ++count;
+    }
+    return count;
+}
+
+U3X_FN bool far_kill(const uint8_t *m) {   // squared distance >= 900 in single precision
+    const uint32_t dx = f_sub(rd<uint32_t>(m, 0x10), rd<uint32_t>(m, 0x20));
+    const uint32_t dy = f_sub(rd<uint32_t>(m, 0x14), rd<uint32_t>(m, 0x24));
+    const uint32_t dz = f_sub(rd<uint32_t>(m, 0x18), rd<uint32_t>(m, 0x28));
+    const uint32_t d = f_add(f_add(f_mul(dx, dx), f_mul(dy, dy)), f_mul(dz, dz));
+    return d == FLOAT_900 || f_less(FLOAT_900, d);
+}
+
+U3X_FN void flag_report(const Kill &k, uint32_t bit, uint32_t id) {
+    if (k.mf & bit) report(k, id, 1, k.kp);
+}
+
+U3X_FN void stat_reports(const Kill &k) {
+    const uint32_t mf = k.mf;
+    const int group = u3x_kr_weapon_group(k.base, k.w);
+    if (mf & 0x2000000) report(k, 0x15fd6bcd, bump<uint8_t>(k.kr, 0x65), k.kp);
+    flag_report(k, 0x40000000, 0x1e8153a6);
+    if (mf & MF_SNEAK) {
+        report(k, 0xd4f91f9a, sneak_entries(k), k.kp);
+        if (group == 6) report(k, 0xbb000af1, 1, k.kp);
+        else if (group == 4) report(k, 0x5398047b, 1, k.kp);
+    }
+    if (k.w == 0x3d2f108bu && !((mf & MF_SNEAK) && group != 6 && group != 4)) report(k, 0xc2b00a95, 1, k.kp);
+    flag_report(k, 0x4000000, 0x78573763);
+    flag_report(k, 0x10000000, 0xd323c81d);
+    flag_report(k, 0x20000000, 0xdc380255);
+    if (mf & 0x100) report(k, 0x76f0c8c8, bump<uint8_t>(k.kr, 0x56), k.kp);
+    if (mf & MF_AI_BONUS) report(k, 0x77240247, bump<uint16_t>(k.kr, 0x58), k.kp);
+    flag_report(k, 0x400, 0xcff265ed);
+    flag_report(k, 0x8000, 0x87cbf9cb);
+    flag_report(k, 0x800, 0x3838b544);
+    flag_report(k, 0x1000, 0x68774d94);
+    flag_report(k, 0x20000, 0xb4210460);
+    flag_report(k, 0x400000, 0x6685348e);
+    flag_report(k, 0x800000, 0x0b854093);
+    flag_report(k, 0x1000000, 0xcd644ff7);
+    report(k, u3x_kr_sid_cat(k.base, rd<uint32_t>(k.info, 0x70), killed_suffix), 1, k.kp);
+    if (mf & 0x2000) report(k, 0xa622ff01, own_flagged_entries(k), k.kp);
+    else flag_report(k, 0x10000, 0xe5ad0b24);
+    if (group == 4 && far_kill(k.info)) report(k, 0xd294ccd1, 1, k.kp);
+    uint8_t *opening = k.ngm + 0x31d;
+    if (*opening == 0) {
+        report(k, 0x1bdbd578, 1, k.kp);
+        *opening = 1;
+    }
+    if (k.checks) {
+        u3x_kr_379c18(k.base, k.s, k.kp, k.info);
+        u3x_kr_37952c(k.base, k.s, k.sm, k.kp);
+        bump<uint32_t>(k.ext, 0x2bec);
+    }
+}
+
+// ---- 6.11: an AI enemy went down
+U3X_FN void enemy_report(const Kill &k, uint32_t id, uint32_t amount) {   // reports of steps 5 and 6
+    report(k, id, amount, k.kp);
+    bump<uint32_t>(k.ext, 0x31e8);
+    put<uint32_t>(k.ext, 0x31ec, id);
+}
+
+U3X_FN void ai_enemy_down(const Kill &k) {
+    const uint8_t *ch = (k.handle && !(k.sw & SW_NO_CHARACTER)) ? u3x_handle_obj(k.handle) : nullptr;
+    if (ch) {
+        bump<uint32_t>(k.ext, 0x31e0);
+        const uint64_t marks = rd<uint64_t>(ch, 0x708);
+        if ((marks >> 48) & 1) {
+            const uint32_t v = rd<uint32_t>(k.ext, 0x31e4);
+            put<uint32_t>(k.ext, 0x31e4, (v & 0xffff0000u) | ((v + 1) & 0xffffu));
+            return;
         }
     }
-
-    stat(k, ST_MATCH_KILLS, rd<uint16_t>(krec, 8));
-
-    if (is_local(base, k->knp)) {
-        uint8_t *tracker = reinterpret_cast<uint8_t *>(base + MISSION_TRACKERS + 0x1018 * static_cast<uintptr_t>(rd<uint32_t>(k->knp, 0x1e8)));
-        game_call<void>(base + FN_WEAPON_KILL_NOTE, tracker, k->weapon, static_cast<uint32_t>(1), static_cast<uint32_t>(0), k->weapon,
-                        static_cast<uint32_t>(rd<uint8_t>(k->info, 0x3c)));
+    const int32_t p = u3x_ai_kill_points(k.base, k.w, rd<uint32_t>(k.info, 0x68), k.kp, (k.mf & MF_AI_BONUS) ? 1 : 0);
+    if (!(k.sw & SW_NO_ENEMY_DOWN)) {
+        int32_t when = k.mt;   // a copy of the message time, never the message itself
+        game_call<void>(k.base + 0x661ca0, image(k, 0x17c3404), static_cast<uint32_t>(k.info[0x64]), &when);
     }
-
-    if (!rd<uint8_t>(record(k, 0), 0x25)) kill_statistics(k);
-
-    u3x_booster_kill(base, k->s, k->knp, k->flags, k->weapon);
-
-    if (k->victim_entity && k->counts) ++field<int16_t>(krec, 0xa);
-
-    if (k->coop) coop_ai_victim(k);
+    const bool local = is_local(k, k.kp);
+    if (local && k.paid) u3x_kill_popup(k.base, k.s, k.kp, nullptr, k.info, p, 0, 0);
+    if (local) profile(k, 0x17b);
+    if (k.paid) award(k, k.kp, p);
+    if (!ch) return;
+    if ((rd<uint64_t>(ch, 0x708) >> 49) & 1) enemy_report(k, 0x0c65fecd, 1);
+    const uint8_t *special = rd<const uint8_t *>(ch, 0xbf8);
+    if (special && rd<uint32_t>(special, 4)) {
+        enemy_report(k, 0x9c498eb3, 1);
+        return;
+    }
+    const uint8_t *tags = rd<const uint8_t *>(ch, 0x38);
+    if (tags && at<uint8_t>(k.base + 0x1b3efd8) && u3x_has_tag(image(k, 0x1b3efd8 + 0x9e8), tags, 0xfd2c9c09u)) return;
+    const int32_t kind = rd<int32_t>(ch, 0xc60);
+    if (kind == 4) enemy_report(k, 0x38771768, 1);
+    else if (kind == 2 && k.w == 0xb934b2b2u) enemy_report(k, 0x35cfda1f, bump<uint8_t>(k.kr, 0x64));
 }
 
-// 4.13: after the kill, counted or not
-extern "C" U3X_FN void u3x_kr_aftermath(U3xKill *k) {
-    using namespace g46b;
-    if (!rd<uint8_t>(record(k, 0), 0x25)) counted_aftermath(k);
-    if (is_local(k->base, k->knp)) u3x_weapon_boosters(k->base, k->s, k->S, k->knp);
+// ---- 6.9: scored kill (opponent kill or entity victim)
+U3X_FN uint32_t weapon_slot(const Kill &k) {   // lowest j in 1 .. 0x1a with WS[j] = W, else 0
+    const uint32_t *ws = reinterpret_cast<const uint32_t *>(k.base + 0x13a66d0);
+    for (uint32_t j = 1; j <= 0x1a; ++j)
+        if (ws[j] == k.w) return j;
+    return 0;
 }
-// ===== r2 end G46/part_b.cpp =====
+
+U3X_FN void scored_kill(const Kill &k) {
+    if (k.tallies) {
+        bump<uint16_t>(k.kr, 8);
+        bump<uint32_t>(k.ext, 0x2bd8);
+        if (team_of(k.kp) == 1 && k.ai && at<uint8_t>(k.base + 0x17d5c61)) bump<uint16_t>(k.kr, 0x6c);
+        const int member = u3x_score_member(k.sm, k.kid);
+        if (member >= 0) bump<uint16_t>(k.sm + 0x60cc + uintptr_t(member) * 0x130, 0xee + 2 * weapon_slot(k));
+    }
+    report(k, 0x5c494554, rd<uint16_t>(k.kr, 8), k.kp);
+    if (is_local(k, k.kp)) {
+        const uintptr_t user = rd<uint32_t>(k.kp, 0x1e8);
+        game_call<void>(k.base + 0x773b50, image(k, 0x17da200 + 0x1018 * user), k.w, 1u, 0u, k.w,
+                        static_cast<uint32_t>(k.info[0x3c]));
+    }
+    if (!k.e0[0x25]) stat_reports(k);
+    u3x_booster_kill(k.base, k.s, k.kp, k.mf, k.w);
+    if (k.tallies && k.handle) bump<uint16_t>(k.kr, 0xa);
+    if (k.ai) ai_enemy_down(k);
+}
+
+// ---- 6.13: runs. Walk the log newest first, skipping exempt entries; count the entries in which `who` holds
+// the `own` field, up to (not including) the first one where `who` holds `own` against side K0 or holds `other`.
+U3X_FN uint32_t run_length(const Kill &k, uint16_t who, uint32_t own, uint32_t other) {
+    const uint32_t n = log_size(k);
+    const uint8_t k0 = k.e0[6];
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint8_t *e = log_entry(k, i);
+        if (e[0x25]) continue;
+        const bool mine = rd<uint16_t>(e, own) == who;
+        if ((mine && e[7] == k0) || rd<uint16_t>(e, other) == who) break;
+        if (mine) ++count;
+    }
+    return count;
+}
+
+U3X_FN void runs(const Kill &k) {
+    if ((k.mf & 8) && k.e0[6] != k.e0[7]) {
+        report(k, 0x89c96ded, 1, k.kp);
+        bump<uint8_t>(k.kr, 0x6a);
+    }
+    report(k, 0x58b0d53d, run_length(k, static_cast<uint16_t>(k.kid), 2, 4), k.kp);
+    if (k.checks) u3x_kr_37a32c(k.base, k.s, k.sm, k.kp, k.info);
+    report(k, 0x6f593a9b, run_length(k, static_cast<uint16_t>(k.vid), 4, 2), k.vp);
+    if (k.checks) {
+        u3x_kr_3791ec(k.base, k.s, k.sm, k.kp, k.vp, k.info);
+        u3x_kr_37a914(k.base, k.s, k.sm, k.kp);
+        u3x_three_of_each(k.base, k.s, k.sm, k.kp);
+        u3x_kr_37a16c(k.base, k.s, k.sm, k.kp);
+        bump<uint32_t>(k.ext, 0x2bf4);
+    }
+}
+
+// ---- 6.12: follow-up of every kill by a player
+U3X_FN void follow_up(const Kill &k) {
+    const uint8_t *e0 = k.e0;
+    if (!e0[0x25]) {
+        const bool suicide = k.cls == SUICIDE;
+        const int team_mode = k.ai ? 1 : 0;
+        if ((k.mf & 0x80) && k.cls == OPPONENT_KILL) report(k, 0x744a942b, bump<uint16_t>(k.kr, 0x54), k.kp);
+        if ((k.mf & 4) && !suicide) report(k, 0xb759f1c7, bump<uint16_t>(k.kr, 0x48), k.kp);
+        if ((k.mf & 0x40) && !suicide) report(k, 0xaa22db16, bump<uint16_t>(k.kr, 0x4e), k.kp);
+        flag_report(k, 0x10, 0x5cff7436);
+        if (k.checks) u3x_kr_3817b8(k.base, k.s, k.sm, k.kp, k.info, team_mode);
+        if (u3x_kr_weapon_group(k.base, k.w) == 6) {
+            if (is_local(k, k.kp)) {
+                profile(k, 0x17c);
+                if (k.w == STEALTH_WEAPON) profile(k, 0x17d);
+            }
+            if (k.checks) u3x_kr_37992c(k.base, k.s, k.sm, k.kp, k.info);
+        } else if (k.checks) {
+            u3x_category_medals(k.base, k.s, k.sm, k.kp, k.info, team_mode);
+        }
+        if (k.checks) {
+            u3x_kr_37ab00(k.base, k.s, k.sm, k.kp, k.info);
+            u3x_kr_37a4bc(k.base, k.s, k.sm, k.kp);
+            u3x_kr_379ed8(k.base, k.s, k.sm);
+            u3x_kr_379ff0(k.base, k.s, k.sm, k.kp);
+            u3x_kr_379430(k.base, k.s, k.sm, k.kp);
+            bump<uint32_t>(k.ext, 0x2bf0);
+        }
+        if (!suicide && e0[6] == e0[7] && !e0[0x21] && e0[0x22]) report(k, 0xffc1c7b5, 1, k.kp);
+        if (k.vp) runs(k);
+    }
+    if (is_local(k, k.kp)) u3x_weapon_boosters(k.base, k.s, k.sm, k.kp);
+}
+
+// ---- 6.14: assists
+U3X_FN void assists(const Kill &k) {
+    int32_t side = static_cast<int8_t>(k.e0[6]);
+    if (k.mode == 0x12 && side == -1) side = 1;
+    const int32_t victim_side = static_cast<int8_t>(k.e0[7]);
+    for (uint32_t i = 0; i < 8; ++i) {
+        const uint32_t id = rd<uint32_t>(k.info, 0x40 + 4 * i);
+        uint8_t *a = id ? u3h_kr_np_by_id(k.base, id) : nullptr;
+        if (!a || team_of(a) != side || team_of(a) == victim_side) continue;
+        uint8_t *rec = u3h_kr_prec(k.sm, a);
+        if (k.tallies) {
+            bump<uint16_t>(rec, 0xe);
+            bump<uint32_t>(k.ext, 0x2bf8);
+        }
+        if (k.paid) {
+            uint32_t q;
+            if (k.mode == 0xf) {
+                q = static_cast<uint32_t>(points(k, pair_rule(k, a, k.vp) ? 0x6624a0 : 0x662520, a));
+            } else {
+                const int32_t factor = u3x_kr_30ffa8(k.base, k.kp, (k.mf & MF_AI_BONUS) ? 1 : 0);
+                q = static_cast<uint32_t>(points(k, 0x6623a0, a)) * static_cast<uint32_t>(factor);
+            }
+            if (u3x_double_points(k.base, k.kp)) q *= 2u;
+            if (is_local(k, a)) u3x_kill_popup(k.base, k.s, a, k.vp, k.info, static_cast<int32_t>(q), 1, 0);
+            award(k, a, static_cast<int32_t>(q));
+        }
+        report(k, 0x83daf02c, rd<uint16_t>(rec, 0xe), a);
+    }
+}
+
+}  // namespace
+}  // namespace kill_book
+
+extern "C" U3X_FN void u3x_kr_port(uintptr_t base, uint8_t *info, void *s) {
+    using namespace kill_book;
+    uint8_t *const ext = u3h_ext();
+    bump<uint32_t>(ext, 0x2bc0);
+    const uint32_t sw = rd<uint32_t>(s, 0x3d78);
+    if (sw & SW_OFF) {
+        bump<uint32_t>(ext, 0x2bfc);
+        return;
+    }
+    uint8_t *const ngm = reinterpret_cast<uint8_t *>(base + 0x17cb060);
+    const uint8_t *const mode_record = game_call<uint8_t *>(base + 0x721050, ngm);
+    if (!mode_record) return;
+
+    Kill k;
+    k.base = base;
+    k.info = info;
+    k.s = s;
+    k.ext = ext;
+    k.ngm = ngm;
+    k.sm = reinterpret_cast<uint8_t *>(base + 0x17dd780);
+    k.e0 = k.sm + 0xe4;
+    k.sw = sw;
+    k.mt = rd<int32_t>(info, 0);
+    k.kid = rd<uint32_t>(info, 0x30);
+    k.vid = rd<uint32_t>(info, 0x34);
+    k.w = rd<uint32_t>(info, 0x38);
+    k.mf = rd<uint32_t>(info, 0x60);
+    k.mode = rd<int32_t>(mode_record, 0xc);
+    k.solo = k.mode == 0xe;
+    k.ai = game_call<uint8_t>(base + 0x722670, ngm) != 0;
+    k.paid = game_call<uint8_t>(base + 0x7270f0, ngm) != 0 || (rd<uint32_t>(ext, 0x4824) & 1);
+    k.tallies = !(sw & SW_NO_TALLY);
+    k.checks = !(sw & SW_NO_CHECKS);
+    bump<uint32_t>(ext, 0x2bc4);
+    put<uint32_t>(ext, 0x2bdc, k.mf);
+    put<uint32_t>(ext, 0x2be0, k.kid);
+    put<uint32_t>(ext, 0x2be8, k.vid);
+
+    k.kp = (k.mf & MF_KILLER) ? u3h_kr_np_by_id(base, k.kid) : nullptr;
+    k.vp = (k.mf & MF_VICTIM) ? u3h_kr_np_by_id(base, k.vid) : nullptr;
+    k.kr = u3h_kr_prec(k.sm, k.kp);
+    k.vr = u3h_kr_prec(k.sm, k.vp);
+    if (!k.kp) k.cls = WORLD_KILL;
+    else if (k.vp == k.kp) k.cls = SUICIDE;
+    else if (!k.vp) k.cls = ENTITY_VICTIM;
+    else k.cls = u3x_kr_friendly(base, k.kp, k.vp) ? TEAM_KILL : OPPONENT_KILL;
+    k.handle = find_victim_handle(k);
+
+    // memory first: log, entry-0 bytes, deaths
+    const bool logged = !(sw & SW_NO_LOG);
+    const bool exempt = (!(k.mf & MF_AI_BONUS) && u3h_kr_30feec(base)) || victim_ignored(k);
+    if (logged) {
+        age_log(k);
+        write_newest(k);
+        uint32_t n = log_size(k);
+        if (n < 0x200) put<uint32_t>(k.sm, 0xe0, ++n);
+        put<uint32_t>(ext, 0x2bd0, n);
+    }
+    mark_newest(k, logged, exempt);
+    count_casualties(k);
+
+    // effects, phase by phase
+    if (k.cls == SUICIDE || k.cls == TEAM_KILL) {
+        if (k.mf & MF_TRAITOR) credit_last_attacker(k);
+        else score_own_goal(k);
+    } else if (k.cls == OPPONENT_KILL) {
+        score_opponent_kill(k);
+    }
+    if (k.cls == OPPONENT_KILL || k.cls == ENTITY_VICTIM) scored_kill(k);
+    if (k.kp) follow_up(k);
+    if (!k.solo) assists(k);
+    game_call<void>(base + 0x7aa560, k.sm);
+}
+// ===== r2 end g46-kill-record/part.cpp =====
 }  // namespace r2_G46
 
 namespace r2_G47 {
@@ -20477,12 +20502,8 @@ int u3x_counter_ring_site(uintptr_t b, const uint64_t *r);
 namespace g47a {
 
 constexpr uint32_t F_ZERO = 0;
-constexpr uint32_t F_HALF = 0x3f000000u;
 constexpr uint32_t F_TEN = 0x41200000u;         // quads of an empty ring at scale 1
 constexpr uint32_t F_THIRTY = 0x41f00000u;      // quads of a full ring at scale 1
-constexpr uint32_t F_TEX_RADIUS = 0x3ee66666u;  // 0.45, the sprite's outer radius in texture units
-constexpr uint32_t F_TWO_PI = 0x40c90fdbu;
-constexpr uint32_t F_HALF_PI = 0x3fc90fdbu;
 constexpr uint32_t F_BYTE = 0x3b808081u;        // 1 / 255
 constexpr int32_t MAX_QUADS = 512;
 
@@ -20501,56 +20522,89 @@ U3X_FN int32_t quad_count(uint32_t scale, uint32_t p) {
     return f_to_int(f_mul(m, count));
 }
 
-// one corner of a ring quad: on the circle of `radius` round (x, y), texture radius `tex`
-[[gnu::always_inline]] inline void corner(uint32_t *v, uint32_t c, uint32_t s, uint32_t radius, uint32_t tex,
-                                          uint32_t x, uint32_t y, const uint32_t *col, uint32_t alpha) {
-    v[0] = f_madd(c, radius, x);
-    v[1] = f_madd(s, radius, y);
-    v[3] = f_madd(c, tex, F_HALF);
-    v[4] = f_madd(s, tex, F_HALF);
-    v[8] = col[0];
-    v[9] = col[1];
-    v[10] = col[2];
-    v[11] = alpha;
-    for (int i = 12; i < 16; ++i) v[i] = F_ONE;
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (9 of 13: progress ring) =====
+// ---- 8. the progress ring round a marker or a counter -----------------------------------------------------------------
+namespace ring_pieces {
+
+using menu_bits::bits;
+
+struct Corner {
+    uint32_t x, y, zero_1;
+    uint32_t u, v, zero_2[3];   // u, v = the place in the picture
+    uint32_t colour[4];
+    uint32_t ones[4];
+};
+struct Piece {
+    Corner corner[4];
+    uint32_t depth, zero[3];
+};
+static_assert(sizeof(Piece) == 68 * sizeof(uint32_t));
+
+// Writes everything that does not depend on the angle, word by word and the zeros, too. "= {}" would be shorter, but the
+// compiler fills a block of this size with a call to memset, and there is none.
+[[gnu::always_inline]] inline void write_shared_words(Piece &piece, const uint32_t *rgb, uint32_t alpha, uint32_t depth) {
+    for (Corner &corner : piece.corner) {
+        corner.zero_1 = 0;
+        for (uint32_t &zero : corner.zero_2) zero = 0;
+        for (int i = 0; i < 3; i++) corner.colour[i] = rgb[i];
+        corner.colour[3] = alpha;
+        for (uint32_t &one : corner.ones) one = F_ONE;
+    }
+    piece.depth = depth;
+    for (uint32_t &zero : piece.zero) zero = 0;
 }
 
-// draws the ring as n quads; false when the sprite has no texture
+// a line across the ring, from the inner to the outer edge, at one angle
+struct Cut {
+    uint32_t cosine, sine;
+};
+[[gnu::always_inline]] inline Cut cut_at(uint32_t angle) { return {u3h_sincos(angle, 1), u3h_sincos(angle, 0)}; }
+
+// one edge of the ring: its radius on the screen and in the picture
+struct Edge {
+    uint32_t radius, picture_radius;
+};
+
+[[gnu::always_inline]] inline void place(Corner &corner, uint32_t x, uint32_t y, const Edge &edge, const Cut &cut) {
+    corner.x = f_madd(edge.radius, cut.cosine, x);
+    corner.y = f_madd(edge.radius, cut.sine, y);
+    corner.u = f_madd(edge.picture_radius, cut.cosine, bits(0.5f));
+    corner.v = f_madd(edge.picture_radius, cut.sine, bits(0.5f));
+}
+
+}  // namespace ring_pieces
+
 U3X_FN bool draw_quads(uintptr_t b, uint32_t rin, uint32_t rout, uint32_t p, int32_t n, uint32_t depth, uint32_t x,
                        uint32_t y, const uint8_t *desc, const uint32_t *col) {
-    const uint64_t texture = game_call<uint64_t>(b + FN_TEXTURE, rd<uint64_t>(desc, 0), rd<uint32_t>(desc, 8));
-    if (!texture) return false;
+    using namespace ring_pieces;
+    const uint64_t handle = game_call<uint64_t>(b + 0x11b89b0, menu_bits::read_u64(desc), rd<uint32_t>(desc, 8));
+    if (!handle) return false;
+    const uint64_t picture[4] = {handle, 0, 0, 0};
 
-    const uint32_t ratio = f_div(f_mul(rin, F_TEX_RADIUS), rout);
-    const uint32_t sweep = f_mul(p, F_TWO_PI);
-    const uint32_t inv = f_div(F_ONE, f_from_int(n));
-    const uint32_t alpha = f_mul(col[3], at<uint32_t>(b + 0x16eafe0));   // always screen 0's alpha
+    alignas(16) Piece piece;   // place() writes the words that are missing after this
+    write_shared_words(piece, col, f_mul(col[3], at<uint32_t>(b + 0x16eafe0)), depth);
 
-    for (int32_t i = 0; i < n; ++i) {
-        const uint32_t angle0 = f_madd(inv, f_mul(f_from_int(i), sweep), F_HALF_PI);
-        const uint32_t angle1 = f_madd(inv, f_mul(f_from_int(i + 1), sweep), F_HALF_PI);
-        const uint32_t c0 = u3h_sincos(angle0, 1);
-        const uint32_t s0 = u3h_sincos(angle0, 0);
-        const uint32_t c1 = u3h_sincos(angle1, 1);
-        const uint32_t s1 = u3h_sincos(angle1, 0);
+    const Edge outer = {rout, bits(0.45f)};
+    const Edge inner = {rin, f_div(f_mul(bits(0.45f), rin), rout)};
+    const uint32_t piece_angle = f_div(f_mul(p, bits(6.2831853f)), f_from_int(n));
+    const uint32_t start = bits(1.5707963f);
 
-        alignas(16) uint32_t v[68];
-        for (int k = 0; k < 68; ++k) v[k] = 0;
-        corner(v, c0, s0, rin, ratio, x, y, col, alpha);
-        corner(v + 16, c0, s0, rout, F_TEX_RADIUS, x, y, col, alpha);
-        corner(v + 32, c1, s1, rout, F_TEX_RADIUS, x, y, col, alpha);
-        corner(v + 48, c1, s1, rin, ratio, x, y, col, alpha);
-        v[0x40] = depth;
-
-        uint64_t context[6];
-        for (int k = 0; k < 6; ++k) context[k] = 0;
-        uint64_t tex[4];
-        tex[0] = texture;
-        for (int k = 1; k < 4; ++k) tex[k] = 0;
-        game_call<void>(b + FN_QUAD, context, tex, v);
+    // Every piece begins with the very cut the one before it ended with, so there are no gaps.
+    Cut first = cut_at(start);
+    for (int32_t i = 1; i <= n; i++) {
+        const Cut last = cut_at(f_madd(piece_angle, f_from_int(i), start));
+        place(piece.corner[0], x, y, inner, first);
+        place(piece.corner[1], x, y, outer, first);
+        place(piece.corner[2], x, y, outer, last);
+        place(piece.corner[3], x, y, inner, last);
+        uint64_t context[6] = {};   // the game makes notes in here, so every piece gets a clean one
+        game_call<void>(b + 0xe42310, &context[0], &picture[0], reinterpret_cast<const uint32_t *>(&piece));
+        first = last;
     }
     return true;
 }
+// ===== r2 end menu-bits/part.cpp (9 of 13: progress ring) =====
 
 [[gnu::always_inline]] inline bool starts_as_function(uintptr_t b, uintptr_t offset) {
     return at<uint32_t>(b + offset) == FUNCTION_START;
@@ -20899,10 +20953,6 @@ extern "C" U3X_FN int u3x_hudnet_ring(uintptr_t b, const uint64_t *r,
 extern "C" {
 const char *u3x_ms_text(uintptr_t base, uint32_t id);
 int u3x_ms_len(const char *a);
-void u3x_ms_itoa(char *b, int32_t v);
-void u3x_ms_replace(char *buf, int n, const char *tag, const char *rep);
-int32_t u3x_ms_icon_find(const uint8_t *t, uint32_t id);
-void u3x_ms_icon(uintptr_t base, uint32_t id, uint32_t *ic);
 int u3x_ms_hud(uintptr_t base, int user, const char *txt, uint32_t type, int32_t level, const uint32_t *ic);
 void u3x_mission_done(uintptr_t base, const uint8_t *trk, const int32_t *def);
 }
@@ -20911,19 +20961,12 @@ namespace g47c {
 
 // game functions (image offsets)
 constexpr uintptr_t FN_TEXT = 0xf32ae0;          // (text system, text id) -> localized text or null
-constexpr uintptr_t FN_NUMBER_TEXT = 0xf32080;   // (buffer, size, value)
-constexpr uintptr_t FN_FORMAT_TEXT = 0xf32bd0;   // (text system, buffer, size, text id, three text arguments)
-constexpr uintptr_t FN_GIVE_CASH = 0x660fb0;     // (null, user, amount)
-constexpr uintptr_t FN_BOOSTER = 0x687d30;       // (booster table, booster id) -> definition or null
 
 // game data (image offsets)
 constexpr uintptr_t TEXT_SYSTEM = 0x17026b8;
 constexpr uintptr_t MENU_USER0 = 0x17bd080;
 constexpr uintptr_t MENU_USER1 = 0x17bfa10;
 constexpr uintptr_t GAME_CLOCK = 0x17b4a90 + 0x114;   // s32, ticks of 1/300 s
-constexpr uintptr_t IMAGE_DIRECTORY = 0x1b24bc8;
-constexpr uintptr_t PROFILE_ARRAY = 0x17dd610;
-constexpr uintptr_t BOOSTER_TABLE = 0x17c3b40;
 
 // HUD message queue of a menu
 constexpr int SLOTS = 4;
@@ -20933,27 +20976,7 @@ constexpr uintptr_t QUEUE_TEXTS = 0x26a8;
 constexpr uintptr_t QUEUE_PARAMETERS = 0x28a8;
 constexpr uintptr_t PARAMETER_SIZE = 0x30;
 
-// profile object
-constexpr uintptr_t PROFILE_SIZE = 0x7b00;
-constexpr uintptr_t PROFILE_DONE_BITS = 0xecc;
-constexpr uintptr_t PROFILE_ACTIVE_PROGRESS = 0xf4c;
-constexpr uintptr_t PROFILE_ACTIVE_ID = 0x1864;
-constexpr uintptr_t PROFILE_ACTIVE_START = 0x1868;
-
-constexpr uint32_t TEXT_MISSION_COMPLETE = 0xc423e4f5u;   // line with two placeholders: name, cash
-constexpr uint32_t TEXT_REWARD_LINE = 0x065ba916u;        // line with the tags [A], [B], [TEXT]
-constexpr uint32_t MESSAGE_REWARD = 0x2e;
 constexpr uint32_t F_300 = 0x43960000u;
-constexpr uint32_t NO_INDEX = 0xffffffffu;
-
-constexpr uint32_t FIRST_REWARD_MISSION = 0x100;   // below: cash missions
-constexpr uint32_t DONE_BIT_COUNT = 0x400;         // missions from here on have no done bit
-constexpr int REST_LIMIT = 255;                    // characters kept of the text after a replaced tag
-
-U3X_RO const char tag_a[] = {'[', 'A', ']', 0};
-U3X_RO const char tag_b[] = {'[', 'B', ']', 0};
-U3X_RO const char tag_text[] = {'[', 'T', 'E', 'X', 'T', ']', 0};
-U3X_RO const char text_zero[] = {'0', 0};
 
 // diagnostic words ms[0..7]
 enum { MS_CALLS, MS_CASH_LINES, MS_REWARD_LINES, MS_MARKED, MS_LAST_ID, MS_CASH_PAID, MS_ALREADY_DONE, MS_NOT_QUEUED };
@@ -20962,13 +20985,6 @@ enum { MS_CALLS, MS_CASH_LINES, MS_REWARD_LINES, MS_MARKED, MS_LAST_ID, MS_CASH_
 
 template <typename T> [[gnu::always_inline]] inline void put(uint8_t *p, uintptr_t off, T value) {
     *reinterpret_cast<T *>(p + off) = value;
-}
-
-// does the text at `at` start with the tag
-[[gnu::always_inline]] inline bool starts_with(const char *at, const char *tag, int tag_length) {
-    for (int k = 0; k < tag_length; k++)
-        if (at[k] != tag[k]) return false;
-    return true;
 }
 
 }  // namespace g47c
@@ -20985,78 +21001,6 @@ extern "C" U3X_FN int u3x_ms_len(const char *a) {
     int n = 0;
     while (a[n]) n++;
     return n;
-}
-
-// v in decimal, with its 0 byte
-extern "C" U3X_FN void u3x_ms_itoa(char *b, int32_t v) {
-    uint32_t rest = static_cast<uint32_t>(v);
-    if (v < 0) {
-        *b++ = '-';
-        rest = 0u - rest;
-    }
-    char digits[10];
-    int count = 0;
-    do {
-        digits[count++] = static_cast<char>('0' + rest % 10);
-        rest /= 10;
-    } while (rest);
-    while (count) *b++ = digits[--count];
-    *b = 0;
-}
-
-// replaces the first `tag` in buf by `rep`; the text never grows beyond n - 1 characters
-extern "C" U3X_FN void u3x_ms_replace(char *buf, int n, const char *tag, const char *rep) {
-    using namespace g47c;
-    const int length = u3x_ms_len(buf);
-    const int tag_length = u3x_ms_len(tag);
-    const int rep_length = u3x_ms_len(rep);
-
-    int found = -1;
-    for (int i = 0; i + tag_length <= length; i++)
-        if (starts_with(buf + i, tag, tag_length)) {
-            found = i;
-            break;
-        }
-    if (found < 0) return;
-
-    // the text after the tag is set aside (the replacement may be written over it)
-    char rest[REST_LIMIT];
-    int rest_length = length - (found + tag_length);
-    if (rest_length > REST_LIMIT) rest_length = REST_LIMIT;
-    for (int k = 0; k < rest_length; k++) rest[k] = buf[found + tag_length + k];
-
-    int pos = found;
-    for (int k = 0; k < rep_length && pos < n - 1; k++) buf[pos++] = rep[k];
-    for (int k = 0; k < rest_length && pos < n - 1; k++) buf[pos++] = rest[k];
-    buf[pos] = 0;
-}
-
-// index of the entry with this id in an image table, or -1
-extern "C" U3X_FN int32_t u3x_ms_icon_find(const uint8_t *t, uint32_t id) {
-    if (!t) return -1;
-    const int32_t count = rd<uint16_t>(t, 2);
-    const uint8_t *entries = rd<const uint8_t *>(t, 8);
-    if (!entries) return -1;
-    for (int32_t i = 0; i < count; i++)
-        if (rd<uint32_t>(entries + 0x28 * static_cast<uintptr_t>(i), 8) == id) return i;
-    return -1;
-}
-
-// where the icon is: second image table first, then the first one
-extern "C" U3X_FN void u3x_ms_icon(uintptr_t base, uint32_t id, uint32_t *ic) {
-    using namespace g47c;
-    ic[0] = id;
-    ic[1] = 1;
-    ic[2] = NO_INDEX;
-    const uint8_t *directory = at<const uint8_t *>(base + IMAGE_DIRECTORY);
-    if (!directory) return;
-    const int32_t in_second = u3x_ms_icon_find(rd<const uint8_t *>(directory, 0x28), id);
-    if (in_second >= 0) {
-        ic[2] = static_cast<uint32_t>(in_second);
-        return;
-    }
-    ic[1] = 0;
-    ic[2] = static_cast<uint32_t>(u3x_ms_icon_find(rd<const uint8_t *>(directory, 0x20), id));
 }
 
 // puts a line into the first free slot of the user's HUD message queue; 1 = queued
@@ -21093,86 +21037,155 @@ extern "C" U3X_FN int u3x_ms_hud(uintptr_t base, int user, const char *txt, uint
     return 1;
 }
 
-// a mission was completed: HUD line, cash or booster reward line, done bit
-extern "C" U3X_FN void u3x_mission_done(uintptr_t base, const uint8_t *trk, const int32_t *def) {
-    using namespace g47c;
-    // the mission id and the user are read before anything is counted
-    const uint32_t id = static_cast<uint32_t>(def[0]);
-    const int32_t user = rd<int32_t>(trk, 0x1004);
-    uint32_t *ms = ms_words();
-    ms[MS_CALLS] += 1;
-    ms[MS_LAST_ID] = id;
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (10 of 13: mission complete) =====
+// ---- 9. a mission is complete -----------------------------------------------------------------------------------------
+extern "C" int u3x_ms_hud(uintptr_t base, int user, const char *line, uint32_t type, int32_t level, const uint32_t *icon);
+extern "C" const char *u3x_ms_text(uintptr_t base, uint32_t id);
 
-    if (user != 0 && user != 1) return;
-    uint8_t *profiles = at<uint8_t *>(base + PROFILE_ARRAY);
-    if (!profiles) return;
-    uint8_t *profile = profiles + PROFILE_SIZE * static_cast<uintptr_t>(user);
+namespace {
+namespace mission_done {
 
-    const bool has_bit = id < DONE_BIT_COUNT;
-    uint8_t *done_byte = profile + PROFILE_DONE_BITS + id / 8;   // used only when has_bit
-    const uint8_t done_mask = static_cast<uint8_t>(1u << (id & 7));
-    const bool was_done = has_bit && (*done_byte & done_mask);
+constexpr uint32_t first_booster_mission = 0x100;   // the missions below pay money
+constexpr uint32_t marked_missions = 0x400;         // the profile has a mark for the missions below
 
-    // a newly completed mission is no longer the active one
-    if (!was_done && rd<uint32_t>(profile, PROFILE_ACTIVE_ID) == id) {
-        put<uint32_t>(profile, PROFILE_ACTIVE_ID, 0);
-        put<uint32_t>(profile, PROFILE_ACTIVE_START, 0);
-        put<uint32_t>(profile, PROFILE_ACTIVE_PROGRESS, 0);
+U3X_RO const char mark_needed[] = "[A]";
+U3X_RO const char mark_reached[] = "[B]";
+U3X_RO const char mark_name[] = "[TEXT]";
+
+// a line for the HUD; what does not fit into 127 characters is dropped
+struct HudLine {
+    char text[0x80];
+    uint32_t length = 0;
+
+    [[gnu::always_inline]] void add(char c) {
+        if (length < sizeof text - 1) text[length++] = c;
     }
-
-    char line[SLOT_TEXT_SIZE];
-    if (id < FIRST_REWARD_MISSION) {
-        // cash mission: line with name and cash, then the cash (every time, also when it was done before);
-        // the reward is read anew for each use (the game calls between may change it)
-        char cash_text[0x20];
-        game_call<void>(base + FN_NUMBER_TEXT, static_cast<char *>(cash_text), int32_t{0x20}, def[0x24 / 4]);
-        const char *name = u3x_ms_text(base, static_cast<uint32_t>(def[0x04 / 4]));
-        game_call<void>(base + FN_FORMAT_TEXT, base + TEXT_SYSTEM, static_cast<char *>(line), int32_t{SLOT_TEXT_SIZE},
-                        TEXT_MISSION_COMPLETE, name, static_cast<const char *>(cash_text), static_cast<const char *>(nullptr));
-        uint32_t no_icon[3];
-        no_icon[0] = 0;
-        no_icon[1] = 0;
-        no_icon[2] = NO_INDEX;
-        if (u3x_ms_hud(base, user, line, 0, 0, no_icon)) ms[MS_CASH_LINES] += 1;
-        game_call<void>(base + FN_GIVE_CASH, static_cast<void *>(nullptr), user, def[0x24 / 4]);
-        ms[MS_CASH_PAID] += static_cast<uint32_t>(def[0x24 / 4]);
-    } else {
-        // reward mission: line with the unlocked booster and its icon, once
-        const uint8_t *booster = nullptr;
-        if (at<uint32_t>(base + BOOSTER_TABLE + 0x2c))
-            booster = game_call<const uint8_t *>(base + FN_BOOSTER, base + BOOSTER_TABLE, static_cast<uint32_t>(def[0x34 / 4]));
-        if (booster) {
-            // the done bit is read again here, after the booster lookup
-            if (has_bit && (*done_byte & done_mask)) {
-                ms[MS_ALREADY_DONE] += 1;
-                return;
-            }
-            const char *pattern = u3x_ms_text(base, TEXT_REWARD_LINE);
-            int length = 0;
-            while (length < SLOT_TEXT_SIZE - 1 && pattern[length]) {
-                line[length] = pattern[length];
-                length++;
-            }
-            line[length] = 0;
-
-            char number[12];
-            u3x_ms_itoa(number, static_cast<int32_t>(static_cast<uint32_t>(def[0x1c / 4]) + 2));
-            u3x_ms_replace(line, SLOT_TEXT_SIZE, tag_a, number);
-            u3x_ms_replace(line, SLOT_TEXT_SIZE, tag_b, text_zero);
-            u3x_ms_replace(line, SLOT_TEXT_SIZE, tag_text, u3x_ms_text(base, rd<uint32_t>(booster, 8)));
-
-            uint32_t icon[3];
-            u3x_ms_icon(base, rd<uint32_t>(booster, 0x28), icon);
-            // the level is read again for the queue
-            const int32_t level = static_cast<int32_t>(static_cast<uint32_t>(def[0x1c / 4]) + 1);
-            if (u3x_ms_hud(base, user, line, MESSAGE_REWARD, level, icon)) ms[MS_REWARD_LINES] += 1;
-        }
-        if (!has_bit) return;
+    [[gnu::always_inline]] void add(const char *more) {
+        while (*more) add(*more++);
     }
+    [[gnu::always_inline]] void add_number(int64_t value) {
+        if (value < 0) add('-');
+        uint64_t rest = value < 0 ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
+        char digits[20];
+        int count = 0;
+        do digits[count++] = static_cast<char>('0' + rest % 10);
+        while (rest /= 10);
+        while (count) add(digits[--count]);
+    }
+    [[gnu::always_inline]] const char *finish() {
+        text[length] = 0;
+        return text;
+    }
+};
 
-    *done_byte |= done_mask;
-    ms[MS_MARKED] += 1;
+// Moves `text` behind `mark` when it begins with it.
+[[gnu::always_inline]] inline bool skip_mark(const char *&text, const char *mark) {
+    const char *t = text;
+    for (; *mark; t++, mark++)
+        if (*t != *mark) return false;
+    text = t;
+    return true;
 }
+
+// Fills in "you reached level ... of the booster ...". What is filled in is not searched for marks again.
+[[gnu::always_inline]] inline void write_booster_line(HudLine &line, const char *pattern, int32_t level, const char *name) {
+    while (*pattern) {
+        if (skip_mark(pattern, mark_needed)) line.add_number(int64_t{level} + 2);
+        else if (skip_mark(pattern, mark_reached)) line.add('0');
+        else if (skip_mark(pattern, mark_name)) line.add(name);
+        else line.add(*pattern++);
+    }
+}
+
+// Which HUD picture stands beside the line: its id, the table that has it (1 = the second one), its place in there.
+struct Icon {
+    uint32_t word[3];
+};
+[[gnu::always_inline]] inline Icon make_icon(uint32_t id, uint32_t second_table, uint32_t entry) {
+    return {{id, second_table, entry}};
+}
+[[gnu::always_inline]] inline Icon booster_icon(uintptr_t base, uint32_t id) {
+    const uint8_t *pictures = at<const uint8_t *>(base + 0x1b24bc8);
+    Icon icon = make_icon(id, 1, menu_bits::not_listed);
+    if (!pictures) return icon;
+    icon.word[2] = menu_bits::find_picture(rd<const uint8_t *>(pictures, 0x28), id);
+    if (icon.word[2] == menu_bits::not_listed)
+        icon = make_icon(id, 0, menu_bits::find_picture(rd<const uint8_t *>(pictures, 0x20), id));
+    return icon;
+}
+
+// The booster a mission unlocks; null when the game does not have it (or has no boosters yet).
+[[gnu::always_inline]] inline const uint8_t *find_booster(uintptr_t base, uint32_t id) {
+    if (!at<uint32_t>(base + 0x17c3b6c)) return nullptr;
+    return game_call<const uint8_t *>(base + 0x687d30, reinterpret_cast<void *>(base + 0x17c3b40), id);
+}
+
+[[gnu::always_inline]] inline bool show_money_line(uintptr_t base, int32_t user, uint32_t name_id, int32_t money) {
+    char amount[0x20], line[0x80];
+    game_call<void>(base + 0xf32080, &amount[0], int32_t{sizeof amount}, money);
+    game_call<void>(base + 0xf32bd0, reinterpret_cast<void *>(base + 0x17026b8), &line[0], int32_t{sizeof line},
+                    0xc423e4f5u, u3x_ms_text(base, name_id), static_cast<const char *>(amount),
+                    static_cast<const char *>(nullptr));
+    const Icon without_picture = make_icon(0, 0, menu_bits::not_listed);
+    return u3x_ms_hud(base, user, line, 0, 0, without_picture.word) == 1;
+}
+
+[[gnu::always_inline]] inline bool show_booster_line(uintptr_t base, int32_t user, const uint8_t *booster, int32_t level) {
+    HudLine line;
+    write_booster_line(line, u3x_ms_text(base, 0x065ba916u), level, u3x_ms_text(base, rd<uint32_t>(booster, 0x08)));
+    const Icon icon = booster_icon(base, rd<uint32_t>(booster, 0x28));
+    return u3x_ms_hud(base, user, line.finish(), 0x2e, level + 1, icon.word) == 1;
+}
+
+}  // namespace mission_done
+}  // namespace
+
+extern "C" U3X_FN void u3x_mission_done(uintptr_t base, const uint8_t *trk, const int32_t *def) {
+    using namespace mission_done;
+    const uint32_t id = rd<uint32_t>(def, 0x00);
+    uint32_t *words = reinterpret_cast<uint32_t *>(u3h_ext() + 0x2da0);
+    words[0]++;
+    words[4] = id;
+
+    const int32_t user = rd<int32_t>(trk, 0x1004);
+    uint8_t *profiles = at<uint8_t *>(base + 0x17dd610);
+    if ((user != 0 && user != 1) || !profiles) return;
+    uint8_t *profile = profiles + 0x7b00 * user;
+
+    // the mark in the profile
+    bool marked_before = false;
+    if (id < marked_missions) {
+        uint8_t &marks = profile[0xecc + id / 8];
+        const uint8_t mark = static_cast<uint8_t>(1u << id % 8);
+        marked_before = marks & mark;
+        marks |= mark;
+    }
+    // the player is not working on this mission any more
+    if (uint32_t &active = *reinterpret_cast<uint32_t *>(profile + 0x1864); !marked_before && active == id) {
+        active = 0;
+        *reinterpret_cast<uint32_t *>(profile + 0x0f4c) = 0;   // progress
+        *reinterpret_cast<uint32_t *>(profile + 0x1868) = 0;   // start time
+    }
+
+    if (id < first_booster_mission) {   // a simple one: money, every time
+        const int32_t money = rd<int32_t>(def, 0x24);
+        if (show_money_line(base, user, rd<uint32_t>(def, 0x04), money)) words[1]++;
+        game_call<void>(base + 0x660fb0, static_cast<void *>(nullptr), user, money);
+        words[3]++;
+        words[5] += static_cast<uint32_t>(money);
+        return;
+    }
+
+    const uint8_t *booster = find_booster(base, rd<uint32_t>(def, 0x34));
+    if (booster && marked_before) {   // the player has had this one before
+        words[6]++;
+        return;
+    }
+    if (id < marked_missions) words[3]++;
+    if (booster && show_booster_line(base, user, booster, rd<int32_t>(def, 0x1c))) words[2]++;
+}
+// ===== r2 end menu-bits/part.cpp (10 of 13: mission complete) =====
 // ===== r2 end G47/part_c.cpp =====
 }  // namespace r2_G47
 
@@ -22429,13 +22442,11 @@ extern "C" U3X_FN void u3x_rank_popup_tick(uintptr_t base) {
 
 namespace r2_G53 {
 // ===== r2 begin G53/part_a.cpp =====
-// G53 part A: the 1.19 player-info fields (message 0x3a) and the hat stat modifiers.
-// Written from spec G53_player_info_hats.md, sections 4.1 to 4.7.
+// G53 part A: the 1.19 player-info fields (message 0x3a).
+// Written from spec G53_player_info_hats.md, sections 4.1 to 4.5.
 
 extern "C" uint8_t *u3h_np119(void);
 extern "C" void u3h_taunt_want(uintptr_t base, uint32_t id);
-extern "C" uint8_t *u3x_sym_table(void *s, uint32_t id);
-extern "C" uint8_t *u3x_netgame_cur(uintptr_t base, void *s);
 extern "C" int32_t u3x_netgame_type(uintptr_t base, void *s);
 extern "C" uint32_t u3x_net_player_id(const uint8_t *np);
 
@@ -22444,9 +22455,6 @@ extern "C" int u3x_pinfo_serial(uintptr_t base, uint64_t *regs, int write);
 extern "C" void u3x_pinfo_process(uintptr_t base, const uint8_t *msg);
 extern "C" void u3x_np_taunt_want(uintptr_t base, uint8_t *np);
 extern "C" int u3x_booster_skip(uintptr_t base, void *s, uint64_t *regs);
-extern "C" void u3x_hat_mods(uintptr_t base, void *s, uint8_t *np);
-extern "C" int u3x_add_hat_mods(uint8_t *np, const uint8_t *rows, int32_t row_count, uint32_t item, uint32_t slot,
-                                uint32_t *added);
 
 namespace g53a {
 namespace {
@@ -22461,21 +22469,14 @@ constexpr uintptr_t PROFILE_SIZE = 0x7b00;
 constexpr uintptr_t BITS_WRITE = 0x1272b50;
 constexpr uintptr_t BITS_WRITE_BOOL = 0x1272c90;
 constexpr uintptr_t BITS_READ = 0x1272c00;
-constexpr uintptr_t BOOSTERS_ON = 0x73fbc0;
-constexpr uintptr_t PLAYER_LOOK = 0x784b20;
-constexpr uintptr_t LOOK_ITEM = 0x9952a0;
 
 // switch bits of ec[0]
 constexpr uint32_t SW_TAUNT_OFF = 8, SW_PINFO_OFF = 32, SW_HAT_MODS_OFF = 64;
 
-constexpr uint32_t SYM_HAT_MODS = 0xb8a3581b;
 constexpr uint32_t BOOSTER_LEFT_OUT = 0xdff8181f;
 constexpr int32_t GAME_TYPE_LEFT_OUT = 0x13;
-constexpr uint32_t MOD_LIST_MAX = 16;
 
 // the first 12 code bytes a game function must have before it is called
-U3X_RO const uint8_t code_player_look[12] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x89, 0xfb, 0x40, 0x0f};
-U3X_RO const uint8_t code_look_item[12] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
 U3X_RO const uint8_t code_bits_write[12] = {0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x44, 0x8b, 0x5f, 0x08, 0x45, 0x89};
 U3X_RO const uint8_t code_bits_read[12] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x8b, 0x57, 0x08, 0x89, 0xd3};
 
@@ -22616,65 +22617,6 @@ U3X_FN int u3x_booster_skip(uintptr_t base, void *s, uint64_t *regs) {
     return 0;
 }
 
-// 4.6: append the modifiers of the hat parts a net player wears to its rebuilt list
-U3X_FN void u3x_hat_mods(uintptr_t base, void *s, uint8_t *np) {
-    using namespace g53a;
-    uint32_t *e = ec();
-    if (e[0] & SW_HAT_MODS_OFF) return;
-    if (!np) return;
-    const int slot = player_slot(base, np);
-    if (!at<uint8_t>(base + 0x17d5c58 + 9) || !at<uint32_t>(base + NGM + 0x6808)) return;
-    const uint8_t *netgame = u3x_netgame_cur(base, s);
-    if (netgame && rd<uint32_t>(netgame, 0x6c)) return;
-    if (!code_is(base, PLAYER_LOOK, code_player_look) || !code_is(base, LOOK_ITEM, code_look_item)) return;
-    if (!game_call<uint8_t>(base + BOOSTERS_ON, base + NGM)) return;
-    const uint8_t *table = u3x_sym_table(s, SYM_HAT_MODS);
-    if (!table) return;
-    if (slot >= 0 && info_entry(u3h_np119(), slot)[5]) return;   // the player switched hat stats off
-    e[48]++;
-    const uint8_t *look = game_call<const uint8_t *>(base + PLAYER_LOOK, np, uint32_t{0});
-    if (!look) return;
-    const int32_t row_count = rd<int32_t>(table, 0);
-    const uint8_t *rows = rd<const uint8_t *>(table, 8);
-    if (!rows) return;
-    for (uint32_t k = 2; k <= 6; k++) {
-        const uint8_t *item = game_call<const uint8_t *>(base + LOOK_ITEM, uint64_t{0}, static_cast<uint32_t>(look[0]),
-                                                         static_cast<uint32_t>(look[1]), k - 2,
-                                                         static_cast<uint32_t>(look[k]));
-        if (!item) continue;
-        if (u3x_add_hat_mods(np, rows, row_count, rd<uint32_t>(item, 0), k, e + 47) < 0) {
-            e[49]++;   // list full: the remaining parts are left out
-            return;
-        }
-    }
-}
-
-// 4.7: append the pairs of every table row of one item; -1 when the list is full
-U3X_FN int u3x_add_hat_mods(uint8_t *np, const uint8_t *rows, int32_t row_count, uint32_t item, uint32_t slot,
-                            uint32_t *added) {
-    using namespace g53a;
-    for (int32_t r = 0; r < row_count; r++) {
-        const uint8_t *row = rows + 16 * static_cast<intptr_t>(r);
-        if (rd<uint32_t>(row, 0) != item) continue;
-        const int32_t pair_count = rd<int32_t>(row, 4);
-        const uint8_t *pairs = rd<const uint8_t *>(row, 8);
-        if (!pairs) continue;
-        for (int32_t j = 0; j < pair_count; j++) {
-            const uint8_t *pair = pairs + 8 * static_cast<intptr_t>(j);
-            const uint32_t count = rd<uint32_t>(np, 0x84c);
-            if (count >= MOD_LIST_MAX) return -1;
-            uint8_t *entry = np + 0x850 + 16 * static_cast<uintptr_t>(count);
-            wr<uint32_t>(entry, 0, rd<uint32_t>(pair, 0));
-            wr<uint32_t>(entry, 4, rd<uint32_t>(pair, 4));
-            wr<uint32_t>(entry, 8, slot);
-            entry[0xc] = 4;   // a hat entry
-            entry[0xd] = 0;
-            wr<uint32_t>(np, 0x84c, count + 1);
-            ++*added;
-        }
-    }
-    return 0;
-}
 // ===== r2 end G53/part_a.cpp =====
 }  // namespace r2_G53
 
@@ -22683,7 +22625,6 @@ namespace r2_G53 {
 // G53 part B: the call bridge and the hat-stat icons of the in-match player card.
 // Written from spec G53_player_info_hats.md, sections 4.8 to 4.12.
 
-extern "C" uint8_t *u3h_np119(void);
 extern "C" uint8_t *u3x_sym_table(void *s, uint32_t id);
 // class of a stat id (C part): 0 = none, 1 = inverse, 2 = higher helps, 3 = lower helps
 extern "C" int u3h_stat_class(uint32_t stat);
@@ -22699,11 +22640,6 @@ namespace g53b {
 namespace {
 
 // image offsets
-constexpr uintptr_t PLAYERS = 0x17cb060 + 0x390;    // ten net player records
-constexpr uintptr_t PLAYER_SIZE = 0x9c0;
-constexpr int PLAYER_COUNT = 10;
-constexpr uintptr_t PLAYER_LOOK = 0x784b20;
-constexpr uintptr_t LOOK_ITEM = 0x9952a0;
 constexpr uintptr_t TEXTURE_BY_NAME = 0x1189430;
 constexpr uintptr_t TEXTURE_DICT = 0x1b31128;
 constexpr uintptr_t PANEL_MAKE = 0x640ac0;
@@ -22712,7 +22648,6 @@ constexpr uintptr_t PANEL_DRAW_OWNER = 0x17bd090;
 
 constexpr uint32_t SW_HAT_ICONS_OFF = 8192;   // ec[0] bit 13
 
-constexpr uint32_t SYM_HAT_MODS = 0xb8a3581b;
 constexpr uint32_t SYM_STAT_ICONS = 0x53ed596a;
 
 constexpr uint32_t F_TWO = 0x40000000u, F_FOUR = 0x40800000u, F_MINUS_FOUR = 0xc0800000u;
@@ -22723,26 +22658,7 @@ constexpr int CLASS_INVERSE = 1, CLASS_UP = 2, CLASS_LOW = 3;
 // places in the frame of the card's draw function, below its frame pointer
 constexpr uintptr_t FP_PLAYER = 0x12b0, FP_CONTEXT = 0x11f8, FP_KICKBACK = 0x11e0, FP_STYLE = 0x450, FP_PANEL = 0x420;
 
-// the first 12 code bytes a game function must have before it is called
-U3X_RO const uint8_t code_player_look[12] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x89, 0xfb, 0x40, 0x0f};
-U3X_RO const uint8_t code_look_item[12] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
-
 [[gnu::always_inline]] inline uint32_t *ec() { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450); }
-
-U3X_FN bool code_is(uintptr_t base, uintptr_t off, const uint8_t *want) {
-    const uint8_t *code = reinterpret_cast<const uint8_t *>(base + off);
-    for (int i = 0; i < 12; i++)
-        if (code[i] != want[i]) return false;
-    return true;
-}
-
-// slot 0..9 of a net player record, -1 when the pointer is not one of the ten records
-U3X_FN int player_slot(uintptr_t base, const uint8_t *np) {
-    const int64_t d = static_cast<int64_t>(reinterpret_cast<uintptr_t>(np) - (base + PLAYERS));
-    if (d < 0 || d % static_cast<int64_t>(PLAYER_SIZE) != 0) return -1;
-    const int64_t q = d / static_cast<int64_t>(PLAYER_SIZE);
-    return q < PLAYER_COUNT ? static_cast<int>(q) : -1;
-}
 
 // does a multiplier count as the "better" change of its stat
 U3X_FN bool is_better(uint32_t stat, uint32_t m) {
@@ -22796,38 +22712,6 @@ U3X_FN uint8_t *u3x_stat_icon(uintptr_t base, void *s, uint32_t stat, uint32_t m
     const char *name = rd<const char *>(found, is_better(stat, m) ? 8 : 0x18);
     if (!name) return nullptr;
     return game_call<uint8_t *>(base + TEXTURE_BY_NAME, base + TEXTURE_DICT, name);
-}
-
-// 4.10: the icon texture for stat i of the hat a net player wears, or null
-U3X_FN uint8_t *u3x_hat_icon(uintptr_t base, void *s, uint8_t *np, int32_t i) {
-    using namespace g53b;
-    if (!np) return nullptr;
-    if (!code_is(base, PLAYER_LOOK, code_player_look) || !code_is(base, LOOK_ITEM, code_look_item)) return nullptr;
-    const uint8_t *look = game_call<const uint8_t *>(base + PLAYER_LOOK, np, uint32_t{0});
-    const uint8_t *table = u3x_sym_table(s, SYM_HAT_MODS);
-    const int slot = player_slot(base, np);
-    if (slot >= 0 && u3h_np119()[8 * slot + 5]) return nullptr;   // the player switched hat stats off
-    if (!table) return nullptr;
-    if (!look) return nullptr;
-    const uint8_t *hat = game_call<const uint8_t *>(base + LOOK_ITEM, uint64_t{0}, static_cast<uint32_t>(look[0]),
-                                                    static_cast<uint32_t>(look[1]), uint32_t{0},
-                                                    static_cast<uint32_t>(look[2]));
-    if (!hat) return nullptr;
-    const int32_t row_count = rd<int32_t>(table, 0);
-    const uint8_t *rows = rd<const uint8_t *>(table, 8);
-    if (!rows) return nullptr;
-    const uint32_t item = rd<uint32_t>(hat, 0);
-    for (int32_t r = 0; r < row_count; r++) {
-        const uint8_t *row = rows + 16 * static_cast<intptr_t>(r);
-        if (rd<uint32_t>(row, 0) != item) continue;
-        // the first row of the item decides
-        if (i >= rd<int32_t>(row, 4)) return nullptr;
-        const uint8_t *pairs = rd<const uint8_t *>(row, 8);
-        if (!pairs) return nullptr;
-        const uint8_t *pair = pairs + 8 * static_cast<intptr_t>(i);
-        return u3x_stat_icon(base, s, rd<uint32_t>(pair, 0), rd<uint32_t>(pair, 4));
-    }
-    return nullptr;
 }
 
 // 4.11: the card's icon count = booster icons + kickback icon + hat icons
@@ -22897,10 +22781,7 @@ U3X_FN void u3x_hat_icon_draw(uintptr_t base, void *s, const uint64_t *regs) {
 namespace r2_G54 {
 // ===== r2 begin G54/part_1.cpp =====
 // G54 part 1: the taunt package wants of a match and the "previous taunt" store.
-// Written from spec G54_taunt_kit_packages.md (sections 3, 4.1 to 4.3, 6).
-
-extern "C" int u3h_mp_code_is(uintptr_t base, uint32_t off, const char *hex12);
-extern "C" const char *u3h_taunt_row_name(uint32_t row);
+// Written from spec G54_taunt_kit_packages.md (sections 3, 4.2, 4.3, 6).
 
 extern "C" void u3x_taunt_want(uintptr_t base, uint32_t id);
 extern "C" void u3x_taunt_start_record(uintptr_t base, uint8_t *controller);
@@ -22909,22 +22790,8 @@ extern "C" void u3x_match_taunt_wants(uintptr_t base);
 namespace g54_part1 {
 
 // image offsets
-constexpr uintptr_t FN_SYMBOL_LOOKUP = 0x11f31b0;   // (symbol id, module id, 0) -> data or null
-constexpr uintptr_t FN_NAME_HASH = 0x10e95b0;       // (name) -> 64-bit hash
-constexpr uintptr_t FN_ACTOR_WANT = 0x10ebb90;      // (level manager, request block)
-constexpr uintptr_t PTR_NAME_ID_FN = 0x1702720;     // pointer to (0, name, 0) -> 32-bit name id
-constexpr uintptr_t LEVEL_MANAGER = 0x1afcf10;
 constexpr uintptr_t PLAYER0_HANDLE = 0x1bb9500;
 constexpr uintptr_t PLAYER0_PROCESS = 0x1bb9508;
-
-constexpr uint32_t SID_TAUNT_TABLE = 0xb2b6e512u;
-constexpr uint32_t SID_NET_MODULE = 0x4240ef2eu;
-constexpr uint32_t SID_NO_TAUNT = 0x0e69839du;
-
-// first 12 code bytes of the three game functions, as u3h_mp_code_is wants them
-U3X_RO const char code_lookup[] = {'5','5','4','8','8','9','e','5','4','1','5','6','5','3','4','8','8','3','e','c','1','0','4','9',0};
-U3X_RO const char code_hash[] = {'5','5','4','8','8','9','e','5','4','1','5','7','4','1','5','6','4','1','5','5','4','1','5','4',0};
-U3X_RO const char code_want[] = {'5','5','4','8','8','9','e','5','4','1','5','7','4','1','5','6','5','3','5','0','4','9','8','9',0};
 
 // ec words of the helper's state block
 enum : uint32_t { EC_SWITCHES = 0, EC_SETUP_RUNS = 31, EC_WANTED = 32, EC_LAST_WANTED = 33, EC_NO_NAME = 34,
@@ -22939,18 +22806,6 @@ struct Previous {
 };
 U3X_BSS static Previous store[8];
 
-// request block of the actor want (0x18 bytes)
-struct Request {
-    uint64_t hash;
-    uint32_t sid;
-    uint16_t number;
-    uint8_t flags;
-    uint8_t zero0;
-    uint64_t zero1;
-};
-
-using NameId = uint32_t (*)(uint64_t, const char *, uint64_t);
-
 // process id of a controller's owner, 0 without owner
 [[gnu::always_inline]] inline uint32_t owner_process(const uint8_t *controller) {
     const uint8_t *owner = rd<const uint8_t *>(controller, 0x118);
@@ -22958,46 +22813,6 @@ using NameId = uint32_t (*)(uint64_t, const char *, uint64_t);
 }
 
 }  // namespace g54_part1
-
-// Wants the actor package of taunt `id`.
-U3X_FN void u3x_taunt_want(uintptr_t base, uint32_t id) {
-    using namespace g54_part1;
-    if (id == SID_NO_TAUNT) return;
-    if (!u3h_mp_code_is(base, static_cast<uint32_t>(FN_SYMBOL_LOOKUP), code_lookup)) return;
-    if (!u3h_mp_code_is(base, static_cast<uint32_t>(FN_NAME_HASH), code_hash)) return;
-    if (!u3h_mp_code_is(base, static_cast<uint32_t>(FN_ACTOR_WANT), code_want)) return;
-
-    const uint8_t *table = game_call<const uint8_t *, uint32_t, uint32_t, uint32_t>(base + FN_SYMBOL_LOOKUP, SID_TAUNT_TABLE,
-                                                                                   SID_NET_MODULE, 0u);
-    if (!table) return;
-    const uint32_t count = rd<uint32_t>(table, 0);
-    const uint8_t *rows = rd<const uint8_t *>(table, 8);
-
-    // the first row after row 0 that carries the id; only that row is used
-    uint32_t row = 1;
-    while (row < count && rd<uint32_t>(rows, 12ull * row) != id) row++;
-    if (row >= count) return;
-
-    uint32_t *e = ec();
-    const NameId name_id = at<NameId>(base + PTR_NAME_ID_FN);
-    const char *name = u3h_taunt_row_name(row);
-    if (!name || !name_id || name_id(0, name, 0) != id) {
-        e[EC_NO_NAME]++;
-        return;
-    }
-
-    Request request;
-    request.hash = game_call<uint64_t, const char *>(base + FN_NAME_HASH, name);
-    request.sid = name_id(0, name, 0);   // asked a second time, after the hash
-    request.number = 0;
-    request.flags = 1;                   // an actor package wanted in the foreground
-    request.zero0 = 0;
-    request.zero1 = 0;
-    game_call<void, void *, Request *>(base + FN_ACTOR_WANT, reinterpret_cast<void *>(base + LEVEL_MANAGER), &request);
-
-    e[EC_WANTED]++;
-    e[EC_LAST_WANTED] = id;
-}
 
 // Remembers, per controller and player, the taunt that is current before a new one starts.
 U3X_FN void u3x_taunt_start_record(uintptr_t, uint8_t *controller) {
@@ -23389,16 +23204,13 @@ constexpr uintptr_t IMAGE_DIRECTORY = 0x1b24bc8;   // pointer to the UI image di
 constexpr uintptr_t FN_TEXTURE = 0x11b89b0;        // (key, index) -> texture handle
 constexpr uintptr_t FN_QUAD = 0xe42310;            // quad draw
 constexpr uint32_t GRADIENT_IMAGE = 0x6e9d9193u;
-constexpr uint32_t FN_START = 0xe5894855u;         // push rbp; mov rbp, rsp
-constexpr uint32_t TAB_BOX = 0x2d;
 
-constexpr uint32_t F_255 = 0x437f0000u, F_INV255 = 0x3b808081u, F_TINY = 0x3a83126fu, F_DARK = 0x3e19999au,
+constexpr uint32_t F_INV255 = 0x3b808081u, 
                    F_HALF = 0x3f000000u;
 
 // diagnostic slots: d[k] and ec[164 + k]
 enum { SEEN, OFF, REFUSED, QUADS, NO_TEXTURE, LAST_COLOUR, LAST_POSITION, LAST_FLAGS };
 
-[[gnu::always_inline]] inline bool usable4(uint64_t v) { return v >= 0x10000u && v < (1ull << 47) && !(v & 3); }
 [[gnu::always_inline]] inline uint32_t *ec() { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450); }
 [[gnu::always_inline]] inline void count(int k) {
     u3h_w03_diag()[k] += 1;
@@ -23447,8 +23259,6 @@ U3X_FN uint32_t gradient_index(uintptr_t base) {
     if (align == 0) return start;
     return f_add(f_mul(f_sub(span, size), F_HALF), start);
 }
-
-[[gnu::always_inline]] inline uint32_t byte_of(uint32_t f) { return static_cast<uint32_t>(f_to_int(f_mul(f, F_255))); }
 
 }  // namespace g55a
 
@@ -23513,67 +23323,92 @@ U3X_FN void u3x_box_quad(uintptr_t base, uint64_t context, uint64_t texture, con
     note(LAST_FLAGS, flags);
 }
 
-U3X_FN int u3x_box_item(uintptr_t base, const uint64_t *r) {
-    using namespace g55a;
-    const uint64_t item_address = r[7];
-    if (!usable4(item_address)) return 0;
-    const uint8_t *item = reinterpret_cast<const uint8_t *>(item_address);
-    if (rd<uint32_t>(item, 0) != TAB_BOX) return 0;
-    count(SEEN);
+// December 2026, written from spec/S18_small_rest.md only; copy: reimpl2/S18/part.cpp
+// ===== r2 begin small-rest/part.cpp (2 of 9: tab boxes) =====
+// ---- 2. The shaded box behind each tab of a menu's tab strip ---------------------------------------------------------
 
-    if (!(ext_ea()[240] & 4)) {
-        count(OFF);
+extern "C" uint64_t u3x_gradient_texture(uintptr_t base);
+extern "C" void u3x_box_quad(uintptr_t base, uint64_t context, uint64_t texture, const uint8_t *item, uint32_t x, uint32_t y,
+                             uint32_t argb);
+extern "C" uint32_t u3h_h13_mode(void);
+extern "C" uint32_t *u3h_w03_diag(void);
+
+namespace box_item {
+
+// Float patterns of the limits and factors.
+constexpr uint32_t kQuarter = 0x3e800000, kHalf = 0x3f000000, k255 = 0x437f0000;
+constexpr uint32_t kLeastOpacity = 0x3b808081;   // 1 / 255: less than one step of a colour byte cannot be seen
+constexpr uint32_t kThousandth = 0x3a83126f;     // 0.001
+constexpr uint32_t kDark = 0x3e19999a;           // 0.15
+
+[[gnu::always_inline]] inline uint32_t *ec_word(uint32_t n) { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450) + n; }
+
+[[gnu::always_inline]] inline void count(uint32_t k) {
+    ++u3h_w03_diag()[k];
+    ++*ec_word(164 + k);
+}
+
+[[gnu::always_inline]] inline bool usable(uint64_t address) {
+    return address >= 0x10000 && address < (1ull << 47) && address % 4 == 0;
+}
+
+[[gnu::always_inline]] inline uint32_t to_byte(uint32_t value) { return static_cast<uint32_t>(f_to_int(f_mul(value, k255))); }
+
+// Where the box starts in one direction: 0 = at the start of the area, 2 = at its end, everything else = in its middle.
+[[gnu::always_inline]] inline uint32_t place(int32_t where, uint32_t start, uint32_t area, uint32_t box, uint32_t shift) {
+    const uint32_t room = f_sub(area, box);
+    if (where == 2) start = f_add(start, room);
+    else if (where != 0) start = f_add(start, f_mul(room, kHalf));
+    return f_add(start, shift);
+}
+
+}  // namespace box_item
+
+extern "C" U3X_FN int u3x_box_item(uintptr_t base, const uint64_t *r) {
+    using namespace box_item;
+    if (!usable(r[7])) return 0;
+    const auto *item = reinterpret_cast<const uint8_t *>(r[7]);
+    if (rd<uint32_t>(item, 0) != 0x2d) return 0;
+    count(0);
+    if (!(ext_ea()[240] & 4)) {   // the boxes are switched off
+        count(1);
         return 0;
     }
-    if (!usable4(r[6]) || !usable4(r[3])) {
-        count(REFUSED);
-        return 0;
-    }
-    const uint32_t *style = reinterpret_cast<const uint32_t *>(r[6]);
-    const uint32_t *rect = reinterpret_cast<const uint32_t *>(r[3]);
-    if (at<uint32_t>(base + FN_QUAD) != FN_START || at<uint32_t>(base + FN_TEXTURE) != FN_START) {
-        count(REFUSED);
+    constexpr uint32_t kExpectedCode = 0xe5894855;   // how both drawing functions of the game begin
+    if (!usable(r[3]) || !usable(r[6]) || at<uint32_t>(base + 0xe42310) != kExpectedCode ||
+        at<uint32_t>(base + 0x11b89b0) != kExpectedCode) {
+        count(2);
         return 0;
     }
 
-    const uint32_t alpha = style[4];
-    const uint32_t alpha_byte = byte_of(alpha);
-    if (!(alpha_byte & 0xff) || f_less(style[0], F_TINY)) return 1;   // invisible: nothing to draw
-
-    // style[1..3] and style[5] are read where they are used (the box colour again after the mode calls)
-    const bool dark = f_less(style[1], F_DARK) && f_less(style[2], F_DARK) && f_less(style[3], F_DARK);
-    const uint32_t dim = dark ? F_HALF : F_ONE;
-
-    uint32_t x = place(static_cast<int32_t>(r[2]), rect[0], rect[2], rd<uint32_t>(item, 0x3c));
-    uint32_t y = place(static_cast<int32_t>(r[11]), rect[1], rect[3], rd<uint32_t>(item, 0x40));
-    x = f_add(x, style[8]);
-    y = f_add(y, style[9]);
-
-    const uint64_t texture = u3x_gradient_texture(base);
-    if (!texture) {
-        count(NO_TEXTURE);
+    const auto *area = reinterpret_cast<const uint32_t *>(r[3]);
+    const auto *style = reinterpret_cast<const uint32_t *>(r[6]);
+    const uint32_t scale = style[0], red = style[1], green = style[2], blue = style[3], opacity = style[4];
+    const uint32_t distance = style[5];
+    if (f_less(opacity, kLeastOpacity) || f_less(scale, kThousandth)) return 1;   // nobody could see it
+    const uint64_t picture = u3x_gradient_texture(base);
+    if (!picture) {
+        count(4);
         return 1;
     }
 
-    uint64_t context = r[5];
-    if (u3h_h13_mode() == 1) context = 0;   // experiment: the queued UI pass
-    ec()[175] = context ? 1 : 0;
+    const uint64_t context = u3h_h13_mode() == 1 ? 0 : r[5];
+    *ec_word(175) = context != 0;
+    const uint32_t x = place(static_cast<int32_t>(r[2]), area[0], area[2], rd<uint32_t>(item, 0x3c), style[8]);
+    const uint32_t y = place(static_cast<int32_t>(r[11]), area[1], area[3], rd<uint32_t>(item, 0x40), style[9]);
 
-    const uint32_t shadow = style[5];
-    if (f_less(F_TINY, shadow)) {   // drop shadow
-        uint32_t strength = f_mul(shadow, F_HALF);
-        if (f_less(F_ONE, strength)) strength = F_ONE;
-        const uint32_t a = byte_of(f_mul(f_mul(f_mul(dim, strength), alpha), F_HALF));
-        const uint32_t drop = f_from_int(f_to_int(f_add(shadow, F_HALF)));
-        u3x_box_quad(base, context, texture, item, x, f_add(y, drop), a << 24);
+    if (f_less(kThousandth, distance)) {   // the shadow lies under the box, so it is drawn first
+        const uint32_t pixels = f_from_int((f_to_int(f_add(distance, distance)) + 1) / 2);   // to the nearest pixel
+        uint32_t strength = f_mul(distance, kQuarter);   // the farther away, the stronger, up to a half
+        if (f_less(kHalf, strength)) strength = kHalf;
+        if (f_less(red, kDark) && f_less(green, kDark) && f_less(blue, kDark)) strength = f_mul(strength, kHalf);
+        u3x_box_quad(base, context, picture, item, x, f_add(y, pixels), to_byte(f_mul(opacity, strength)) << 24);
     }
-
-    const uint32_t red = style[1], green = style[2], blue = style[3];
-    const uint32_t colour = ((byte_of(red) & 0xff) << 16) | ((byte_of(green) & 0xff) << 8) | (byte_of(blue) & 0xff) |
-                            (alpha_byte << 24);
-    u3x_box_quad(base, context, texture, item, x, y, colour);
+    const uint32_t colour = to_byte(opacity) << 24 | to_byte(red) << 16 | to_byte(green) << 8 | to_byte(blue);
+    u3x_box_quad(base, context, picture, item, x, y, colour);
     return 1;
 }
+// ===== r2 end small-rest/part.cpp (2 of 9: tab boxes) =====
 // ===== r2 end G55/part_a.cpp =====
 }  // namespace r2_G55
 
@@ -23889,7 +23724,7 @@ U3X_FN void u3x_hs_draw(uintptr_t base, void *s, uint64_t *regs) {
 namespace r2_G56 {
 // ===== r2 begin G56/part_a.cpp =====
 // G56 part A: emblem maths and CPU rasterizer (written from spec G56_emblem_raster.md, sections 0, 3.3, 3.4, 3.10,
-// 4.1 to 4.4, 4.14 to 4.21). Pure: no game call; the only stored state is the six sine / cosine coefficient copies.
+// 4.1 to 4.4, 4.14 to 4.21). Pure: no game call and no stored state.
 // Floats are 32-bit patterns, one f_* operation = one rounding to single precision.
 
 extern "C" {
@@ -23913,19 +23748,10 @@ void u3x_emb_decal(uint8_t *pix, uint32_t size, const void *dds, const uint32_t 
 namespace g56a {
 
 // ---- sine / cosine constants (generating rule beside each)
-constexpr uint32_t SC_K = 0x3f22f983u;      // 2 / pi, nearest single
-constexpr uint32_t SC_H = 0xbfc90fdau;      // -(pi / 2 truncated to 24 bits)
-constexpr uint32_t SC_W = 0xb3a22169u;      // -(pi / 2 - the truncated part), nearest single
-constexpr uint32_t SC_HALF = 0x3f000000u;   // 0.5
-constexpr uint32_t SC_T = 0x39800000u;      // 2^-12
 constexpr uint32_t SIGN = 0x80000000u;
-constexpr uint32_t QUIET_NAN = 0x7fc00000u;
-constexpr uint32_t INF = 0x7f800000u;
 
 // the game's vector sine / cosine constant block: six rows of 16 bytes, first f32 of each row
-constexpr uintptr_t COEF_BLOCK = 0x13f0760u;
 enum { C2, C1, S2, S1, C0, S0, COEF_COUNT };   // row order in the game image
-U3X_BSS uint32_t coef[COEF_COUNT];
 
 // ---- decoded-texture block (spec 3.3) and level triple (spec 3.4)
 constexpr uintptr_t DDS_FILE = 0x00, DDS_W = 0x08, DDS_H = 0x0c, DDS_LAST = 0x10, DDS_BS = 0x14, DDS_OFF = 0x18;
@@ -23968,47 +23794,83 @@ constexpr uint64_t ONE32 = 1ull << 32;   // coverage 1.0
 
 }  // namespace g56a
 
-// ---- 4.1 sine / cosine the way PS3 1.19 computes it
+// December 2026, written from spec/S18_small_rest.md only; copy: reimpl2/S18/part.cpp
+// ===== r2 begin small-rest/part.cpp (7 of 9: sine and cosine) =====
+// ---- 7. Sine and cosine: emblems look the same in every player's game ------------------------------------------------
 
-extern "C" U3X_FN void u3x_sincos_bind(uintptr_t b) {
-    for (uint32_t i = 0; i < g56a::COEF_COUNT; ++i) g56a::coef[i] = at<uint32_t>(b + g56a::COEF_BLOCK + 0x10u * i);
+namespace turning {
+
+// A double kept in an ordinary register. This part is built without SSE, where the compiler would take the old x87
+// instructions for a double; so every operation names its own instruction, which all machines do alike.
+struct Real {
+    uint64_t bits;
+    consteval Real(double value) : bits(__builtin_bit_cast(uint64_t, value)) {}
+    explicit constexpr Real(uint64_t pattern) : bits(pattern) {}
+};
+[[gnu::always_inline]] inline Real operator+(Real a, Real b) {
+    __asm__("movq %0,%%xmm0\n\tmovq %1,%%xmm1\n\taddsd %%xmm1,%%xmm0\n\tmovq %%xmm0,%0" : "+r"(a.bits) : "r"(b.bits) : "xmm0", "xmm1");
+    return a;
 }
+[[gnu::always_inline]] inline Real operator-(Real a, Real b) {
+    __asm__("movq %0,%%xmm0\n\tmovq %1,%%xmm1\n\tsubsd %%xmm1,%%xmm0\n\tmovq %%xmm0,%0" : "+r"(a.bits) : "r"(b.bits) : "xmm0", "xmm1");
+    return a;
+}
+[[gnu::always_inline]] inline Real operator*(Real a, Real b) {
+    __asm__("movq %0,%%xmm0\n\tmovq %1,%%xmm1\n\tmulsd %%xmm1,%%xmm0\n\tmovq %%xmm0,%0" : "+r"(a.bits) : "r"(b.bits) : "xmm0", "xmm1");
+    return a;
+}
+[[gnu::always_inline]] inline Real from_float(uint32_t value) {
+    uint64_t bits;
+    __asm__("movd %1,%%xmm0\n\tcvtss2sd %%xmm0,%%xmm0\n\tmovq %%xmm0,%0" : "=r"(bits) : "r"(value) : "xmm0");
+    return Real(bits);
+}
+[[gnu::always_inline]] inline uint32_t to_float(Real value) {
+    uint32_t r;
+    __asm__("movq %1,%%xmm0\n\tcvtsd2ss %%xmm0,%%xmm0\n\tmovd %%xmm0,%0" : "=r"(r) : "r"(value.bits) : "xmm0");
+    return r;
+}
+[[gnu::always_inline]] inline int32_t nearest(Real value) {   // the nearest whole number
+    int32_t r;
+    __asm__("movq %1,%%xmm0\n\tcvtsd2si %%xmm0,%0" : "=r"(r) : "r"(value.bits) : "xmm0");
+    return r;
+}
+[[gnu::always_inline]] inline Real from_int(int32_t value) {
+    uint64_t bits;
+    __asm__("cvtsi2sd %1,%%xmm0\n\tmovq %%xmm0,%0" : "=r"(bits) : "r"(value) : "xmm0");
+    return Real(bits);
+}
+
+}  // namespace turning
 
 extern "C" U3X_FN uint32_t u3x_sincos119(uint32_t x, uint32_t cosine) {
-    using namespace g56a;
-    const uint32_t mag = x & ~SIGN;
-    if (mag > INF) return QUIET_NAN;
-    if (mag == INF) return x;
-    if (mag == 0) return cosine ? F_ONE : x;
+    using namespace turning;
+    constexpr uint32_t kOne = 0x3f800000, kNoNumber = 0x7fc00000;
+    const uint32_t size = x & 0x7fffffff;
+    if (size < 0x39800000) return cosine ? kOne : x;   // below 2^-12 the angle itself is the nearest float to its sine
+    if (size >= 0x7f800000) return kNoNumber;
 
-    // nearest quadrant, half away from zero
-    uint32_t t = f_mul(x, SC_K);
-    t = f_less(0, t) ? f_add(t, SC_HALF) : f_sub(t, SC_HALF);
-    const int32_t n = f_to_int(t);
-    const uint32_t q = (static_cast<uint32_t>(n) & 3u) + cosine;
-    const uint32_t nf = f_from_int(n);
+    // Take off the nearest number of quarter turns. A quarter turn (pi / 2) is split in two: the first part is so short
+    // that its product with the number of turns is exact, the second part brings the digits behind it.
+    const Real angle = from_float(x);
+    const int32_t quarters = nearest(angle * Real(0.63661977236758134308));   // 2 / pi
+    const Real turns = from_int(quarters);
+    const Real rest = angle - turns * Real(0x1.921fb54p0) - turns * Real(0x1.10b4611a62633p-30);
 
-    // reduced argument: x - n * pi / 2 in two parts
-    uint32_t r = f_madd(nf, SC_H, x);
-    r = f_madd(nf, SC_W, r);
-
-    if (f_less(SC_T | SIGN, r) && f_less(r, SC_T)) {
-        if (q & 1u) r = F_ONE;
-    } else {
-        const uint32_t r2 = f_mul(r, r);
-        if (q & 1u) {
-            uint32_t p = f_madd(r2, coef[C2], coef[C1]);
-            p = f_madd(r2, p, coef[C0]);
-            r = f_madd(r2, p, F_ONE);
-        } else {
-            const uint32_t r3 = f_mul(r, r2);
-            uint32_t p = f_madd(r2, coef[S2], coef[S1]);
-            p = f_madd(r2, p, coef[S0]);
-            r = f_madd(r3, p, r);
-        }
-    }
-    return (q & 2u) ? r ^ SIGN : r;
+    // The rest is at most an eighth of a turn, where the Taylor series need few terms. The cosine is the sine one quarter
+    // turn further; every odd quarter takes the other series, and the second half of a turn turns the sign round.
+    const uint32_t quarter = static_cast<uint32_t>(quarters) + cosine;
+    const Real q = rest * rest;
+    Real sum(0.0);
+    if (quarter & 1)
+        sum = Real(1.0) + q * (Real(-1.0 / 2) + q * (Real(1.0 / 24) + q * (Real(-1.0 / 720) + q * (Real(1.0 / 40320) + q * Real(-1.0 / 3628800)))));
+    else
+        sum = rest + rest * q * (Real(-1.0 / 6) + q * (Real(1.0 / 120) + q * (Real(-1.0 / 5040) + q * (Real(1.0 / 362880) + q * Real(-1.0 / 39916800)))));
+    return to_float(sum) ^ (quarter & 2) << 30;
 }
+
+// Nothing to fetch: the series need no numbers from the game image.
+extern "C" U3X_FN void u3x_sincos_bind(uintptr_t) {}
+// ===== r2 end small-rest/part.cpp (7 of 9: sine and cosine) =====
 
 // ---- 4.2 f32 to Q32, round half away from zero, capped shift (no saturation)
 
@@ -24718,13 +24580,11 @@ extern "C" U3X_FN int u3x_emb_dds(uintptr_t b, const char *name, void *dds) {
 
 namespace r2_G57 {
 // ===== r2 begin G57/part_a.cpp =====
-// G57 part A: the emblem compositor (written from spec G57_emblem_compositor.md, sections 4.1 to 4.5).
-// u3x_emb_render plans and draws the four layers of the manager's current emblem into a pixel buffer and makes it
+// G57 part A: the emblem compositor (written from spec G57_emblem_compositor.md, sections 4.1, 4.2 and 4.5).
+// u3x_emb_render draws the four layers of the manager's current emblem into a pixel buffer and makes it
 // the texture of one emblem record; u3x_emb_pass runs it for the two record slots.
 
 // ---- other groups and the C part (spec 2.2)
-extern "C" uint8_t *u3h_emb_h(uintptr_t b, void *s, uintptr_t handle);
-extern "C" uint8_t *u3h_emb_cache(uintptr_t b, const char *name);
 extern "C" void *u3h_emb_alloc(uintptr_t b, uint64_t n);
 extern "C" void u3h_emb_free(uintptr_t b, void *p);
 extern "C" int u3h_emb_dds(uintptr_t b, const char *name, void *dds);
@@ -24747,23 +24607,10 @@ extern "C" void u3x_emb_drip_quad(uint32_t *q, const uint8_t *point, uint32_t gr
 namespace g57a {
 
 constexpr uintptr_t MANAGER = 0x17c3440;        // the emblem manager
-constexpr uintptr_t LAYER_TEXTURE = 0x66bc30;   // game: texture info of layer n
-constexpr uintptr_t H_ICONS = 0x1b67e60;        // + n * 0x18
-constexpr uintptr_t H_PALETTE = 0x1b67ec0;
-constexpr uintptr_t H_RANGE = 0x1b67ee0;        // + n * 0x18
 
-constexpr uint32_t F_HALF = 0x3f000000u;
-constexpr uint32_t F_MINUS_HALF = 0xbf000000u;
-constexpr uint32_t F_QUARTER = 0x3e800000u;
-constexpr uint32_t F_EIGHTH = 0x3e000000u;
 constexpr uint32_t F_SIXTEENTH = 0x3d800000u;
-constexpr uint32_t F_BYTE_STEP = 0x3b808081u;    // 1/255
-constexpr uint32_t F_ANGLE_STEP = 0x3cc9d9b5u;   // 2 pi / 255
 
 constexpr int KEY_BYTES = 40;
-
-U3X_RO const char mask_name[] = {'e','m','b','l','e','m','s','/','s','p','r','a','y','-','0','1',0};
-U3X_RO const char drips_name[] = {'e','m','b','l','e','m','s','/','e','m','b','l','e','m','-','1','6','-','d','r','i','p','s',0};
 
 // G56's decoded-texture block (88 bytes); only the file pointer is ours to look at
 struct Decoded {
@@ -24783,61 +24630,7 @@ struct Layer {
 
 [[gnu::always_inline]] inline uint32_t *ec() { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450); }
 
-[[gnu::always_inline]] inline bool loaded(const uint8_t *info) { return info && rd<uint8_t>(info, 0x10) != 0; }
-
-// the 8 bytes of layer n: the editor's when the player index is negative, else the rendered player's
-[[gnu::always_inline]] inline const uint8_t *layer_data(const uint8_t *m, uint32_t n) {
-    return m + (rd<int32_t>(m, 0x60) < 0 ? 8 : 0x2c) + 8 * n;
-}
-
-// a byte of the layer data as an index into a counted game list (0 without a list or with an empty one)
-[[gnu::always_inline]] inline uint32_t pick(const uint8_t *list, uint8_t value) {
-    if (!list) return 0;
-    const int32_t count = rd<int32_t>(list, 0);
-    return count > 0 ? value % static_cast<uint32_t>(count) : 0;
-}
-
-// spec 4.1: one layer, the game is asked in the order icon list, palette, range, layer texture, mask, drips
-U3X_FN void plan_layer(uintptr_t b, void *s, uint32_t sl, uint32_t n, Layer &l, uint8_t *&mask_info, uint8_t *&drips_info) {
-    uint8_t *m = reinterpret_cast<uint8_t *>(b + MANAGER);
-    const uint8_t *d = layer_data(m, n);
-    l.data = d;
-
-    const uint8_t *icons = u3h_emb_h(b, s, H_ICONS + n * 0x18);
-    const uint32_t icon = pick(icons, d[0]);
-
-    const uint8_t *palette = u3h_emb_h(b, s, H_PALETTE);
-    const uint32_t colour = pick(palette, d[4]);
-    const uint8_t *entries = palette ? rd<const uint8_t *>(palette, 8) : nullptr;
-    l.red = entries ? rd<uint32_t>(entries, colour * 12) : 0;
-    l.green = entries ? rd<uint32_t>(entries, colour * 12 + 4) : 0;
-    l.blue = entries ? rd<uint32_t>(entries, colour * 12 + 8) : 0;
-
-    const uint8_t *range = u3h_emb_h(b, s, H_RANGE + n * 0x18);
-    const uint32_t lo = range ? rd<uint32_t>(range, 0) : 0;
-    const uint32_t hi = range ? rd<uint32_t>(range, 4) : 0;
-    l.scale = f_madd(f_sub(hi, lo), f_mul(f_from_int(d[2]), F_BYTE_STEP), lo);
-    l.angle = f_mul(f_from_int(d[1]), F_ANGLE_STEP);
-
-    l.texture = game_call<uint8_t *>(b + LAYER_TEXTURE, m, static_cast<int32_t>(n));
-    mask_info = u3h_emb_cache(b, mask_name);
-
-    l.plan = 0;
-    l.decals = nullptr;
-    if (icon == 0) return;
-    if (!loaded(l.texture) || (sl == 1 && !loaded(mask_info))) {
-        m[2] = 1;
-        return;
-    }
-    l.plan = 1;
-    const uint8_t *icon_entries = rd<const uint8_t *>(icons, 8);
-    if (icon_entries) l.decals = rd<const uint8_t *>(icon_entries, icon * 0x18 + 0x10);
-    drips_info = u3h_emb_cache(b, drips_name);
-    if (sl == 1 && l.decals) {
-        if (loaded(drips_info)) l.plan = 3;
-        else m[2] = 1;
-    }
-}
+U3X_FN void plan_layer(uintptr_t b, void *s, uint32_t sl, uint32_t n, Layer &l, uint8_t *&mask_info, uint8_t *&drips_info);   // block emblem-look
 
 // spec 4.2 "Layers": one planned layer into the pixels; false when one of its files could not be loaded
 U3X_FN bool draw_layer(uintptr_t b, uint32_t sl, uint8_t *pix, uint32_t size, const Layer &l, Decoded &mask, Decoded &drips,
@@ -24892,56 +24685,6 @@ U3X_FN void flip_rows(uint8_t *pix, uint32_t size) {
 }
 
 }  // namespace g57a
-
-// spec 4.3: the texture coordinates of the target's corners for a picture turned by the angle and shrunk by the scale
-extern "C" U3X_FN void u3x_emb_layer_uv(uint32_t *uv, uint32_t s, uint32_t cs, uint32_t sn) {
-    using namespace g57a;
-    const uint32_t pos = f_div(F_HALF, s);
-    const uint32_t neg = f_div(F_MINUS_HALF, s);   // its own division
-    const uint32_t pc = f_mul(pos, cs), ps = f_mul(pos, sn);
-    const uint32_t ns = f_mul(neg, sn), nc = f_mul(neg, cs);
-    const uint32_t pc_h = f_add(pc, F_HALF), ps_h = f_add(ps, F_HALF);
-    const uint32_t ns_h = f_add(ns, F_HALF), nc_h = f_add(nc, F_HALF);
-    uv[0] = f_add(ps, nc_h);
-    uv[1] = f_sub(F_ONE, f_add(nc, ns_h));
-    uv[2] = f_add(ns, nc_h);
-    uv[3] = f_sub(F_ONE, f_add(pc, ns_h));
-    uv[4] = f_add(ns, pc_h);
-    uv[5] = f_sub(F_ONE, f_add(pc, ps_h));
-    uv[6] = f_add(ps, pc_h);
-    uv[7] = f_sub(F_ONE, f_add(nc, ps_h));
-}
-
-// spec 4.4: where one drip goes on the target (q[0..3]) and which picture of the 4 x 4 drips texture it shows (q[4..7])
-extern "C" U3X_FN void u3x_emb_drip_quad(uint32_t *q, const uint8_t *point, uint32_t grid, uint32_t s, uint32_t cs, uint32_t sn, uint32_t half) {
-    using namespace g57a;
-    const uint32_t cell = rd<uint32_t>(point, 0);
-    const uint32_t uc = f_madd(f_from_int(static_cast<int32_t>(cell & 3)), F_QUARTER, F_EIGHTH);
-    const uint32_t vc = f_madd(f_from_int(static_cast<int32_t>(3u - (cell >> 2))), F_QUARTER, F_EIGHTH);
-
-    // the point in -1 .. 1, scaled
-    uint32_t yn = f_div(f_from_int(rd<int32_t>(point, 8)), grid);
-    yn = f_sub(f_add(yn, yn), F_ONE);
-    uint32_t xn = f_div(f_from_int(rd<int32_t>(point, 4)), grid);
-    xn = f_sub(f_add(xn, xn), F_ONE);
-    const uint32_t ys = f_mul(yn, s);
-    const uint32_t xs = f_mul(xn, s);
-
-    // turned, then moved to 0 .. 1
-    uint32_t yr = f_madd(xs, sn, f_mul(ys, cs));
-    uint32_t xr = f_madd(xs, cs, f_mul(ys, sn) ^ 0x80000000u);
-    yr = f_madd(yr, F_HALF, F_HALF);
-    xr = f_madd(xr, F_HALF, F_HALF);
-
-    q[0] = f_sub(xr, half);
-    q[1] = f_add(xr, half);
-    q[2] = f_sub(yr, half);
-    q[3] = f_add(yr, half);
-    q[4] = f_sub(uc, F_EIGHTH);
-    q[5] = f_add(uc, F_EIGHTH);
-    q[6] = f_sub(F_ONE, f_add(vc, F_EIGHTH));
-    q[7] = f_sub(F_ONE, f_sub(vc, F_EIGHTH));
-}
 
 // spec 4.1 and 4.2
 extern "C" U3X_FN void u3x_emb_render(uintptr_t b, void *s, uint32_t sl, void *rec, uint32_t size) {
@@ -25172,37 +24915,27 @@ extern "C" U3X_FN void u3x_wall_emblems(uintptr_t b) {
 
 namespace r2_G58 {
 // ===== r2 begin G58/part_a.cpp =====
-// G58 part A: emblem character binds (written from spec G58_emblem_manager.md, sections 2.1, 3, 4.1 to 4.4).
-// Chooses the emblem texture records of a character and writes their textures into its render tables.
-
-extern "C" int u3h_emb_is_record(uint64_t p);
+// G58 part A: whose emblem a character shows (written from spec G58_emblem_manager.md, sections 2.1, 3, 4.1 to 4.3).
 
 extern "C" uint8_t *u3x_emblem_team_player(uintptr_t b, int32_t team);
 extern "C" uint8_t *u3x_emblem_object_player(uintptr_t b, const uint8_t *obj);
 extern "C" int u3x_emblem_tag(uintptr_t b, const uint8_t *spawner, uint32_t sid);
-extern "C" int u3x_emblem_look(uintptr_t b, const uint64_t *regs);
 
 namespace g58a {
 
 // the three single ids of spec 3.9
 constexpr uint32_t CLASS_LOCAL_PLAYER = 0xa5a63e9bu;
 constexpr uint32_t CLASS_NET_CHARACTER = 0xf2c86c22u;
-constexpr uint32_t TAG_EDITOR_BOARD = 0x32f2d823u;
 
 // image offsets (spec 3.1, 3.8)
-constexpr uintptr_t EM = 0x17c3440;               // emblem manager
 constexpr uintptr_t NET_MANAGER = 0x17cb060;
 constexpr uintptr_t NET_PLAYERS = 0x17cb3f0;      // 10 records of 0x9c0 bytes
-constexpr uintptr_t NET_STATE = 0x17d1868;        // s32, 2 = match running
 constexpr uintptr_t MP_ACTIVE = 0x17d5c61;        // u8
 constexpr uintptr_t MEMBER_COUNT = 0x17dd780;     // u32
 constexpr uintptr_t MEMBER_IDS = 0x17e2864;       // u32, step 0xa4
 constexpr uintptr_t MEMBER_STATE = 0x17e384c;     // s16, step 0x130
 constexpr uintptr_t DEFAULT_STATE = 0x1b7f114;    // s16
 constexpr uintptr_t TAG_TABLE = 0x1b3efd8;
-constexpr uintptr_t SCENE_SLOT = 0x17bcf10;       // pointer
-constexpr uintptr_t FN_LOCAL_TEAM = 0x737eb0;
-constexpr uintptr_t FN_MESH_INFO = 0xe48ea0;
 
 constexpr uint32_t NET_PLAYER_COUNT = 10;
 constexpr uintptr_t NET_PLAYER_SIZE = 0x9c0;
@@ -25233,27 +24966,6 @@ constexpr uintptr_t NET_PLAYER_SIZE = 0x9c0;
                 return at<int16_t>(b + MEMBER_STATE + 0x130 * static_cast<uintptr_t>(j));
     }
     return at<int16_t>(b + DEFAULT_STATE);
-}
-
-[[gnu::always_inline]] inline uint32_t *diag() {   // the ec[] words
-    return reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450);
-}
-
-// diagnostic only: a word of the first ready instance's mesh render info (spec 4.4 step 5)
-[[gnu::always_inline]] inline void probe_mesh(uintptr_t b, const uint8_t *obj, uint32_t *ec) {
-    const uint8_t *draw = rd<const uint8_t *>(obj, 0x130);
-    if (!draw || rd<uint32_t>(draw, 0x18) == 0) return;
-    const uint8_t *inst = rd<const uint8_t *>(draw, 0x10);
-    if (!inst || rd<uint8_t>(inst, 0x60) == 0) return;
-    const uint8_t *mesh = rd<const uint8_t *>(inst, 0);
-    if (!mesh) return;
-    const uint8_t *info = game_call<const uint8_t *>(b + FN_MESH_INFO, mesh);
-    if (info) ec[144] = rd<uint32_t>(info, 0xd4);
-}
-
-[[gnu::always_inline]] inline int32_t table_count(const uint8_t *obj) {   // the virtual 0x2c0 of the object
-    const uint8_t *vtable = rd<const uint8_t *>(obj, 0);
-    return game_call<int32_t>(rd<uintptr_t>(vtable, 0x2c0), obj);
 }
 
 }  // namespace g58a
@@ -25303,85 +25015,6 @@ extern "C" U3X_FN int u3x_emblem_tag(uintptr_t b, const uint8_t *spawner, uint32
     return 0;
 }
 
-// Hook of the game's net character look: binds the emblem textures to the character's render tables.
-extern "C" U3X_FN int u3x_emblem_look(uintptr_t b, const uint64_t *regs) {
-    using namespace g58a;
-    uint32_t *ec = diag();
-    if (ec[0] & 0x4000u) return 0;   // emblems switched off
-    const uint8_t *obj = reinterpret_cast<const uint8_t *>(regs[5]);
-    if (!obj) return 1;
-    {
-        const uint32_t cls = rd<uint32_t>(obj, 0x30);
-        if ((cls == 0x2db62a42u || cls == 0xb95beddbu) && at<int32_t>(b + NET_STATE) == 2) {
-            // port (v7.217): in a match, a wall-emblem actor (NdSimpleObject). The wall walk (G57 part B) fills its
-            // table with the PS3 choice (walls +0x7f0, boards +0x7e8). What PS3 does per filled instance texture
-            // (f_854140: the object's instance-texture count +0x194 + 1 after the last table) is done here: the game set
-            // obj+0x258 to 0 just before this call and copies it into every render instance's +0xd4 right after it; at 0
-            // the overlay in the table is not drawn. Characters get theirs from the game's own tint step. In the menus
-            // these classes take the editor pair below like before (the lobby banner is one; v7.216 left it blank).
-            const uint8_t *t0 = rd<const uint8_t *>(obj, 0x240);
-            if (t0 && rd<uint64_t>(t0, 8) != 0) *reinterpret_cast<uint32_t *>(const_cast<uint8_t *>(obj) + 0x258) += 1;
-            return 1;
-        }
-    }
-
-    // the records for tables 0..3
-    const uint8_t *em = reinterpret_cast<const uint8_t *>(b + EM);
-    const uint64_t fallback = rd<uint64_t>(em, 0x78);
-    uint64_t rec[4] = {fallback, fallback, fallback, 0};
-    if (at<int32_t>(b + NET_STATE) == 2) {
-        // match: the object's own player, else the team's emblem player (always looked up), else the default
-        const int32_t team = game_call<int32_t>(b + FN_LOCAL_TEAM, b + NET_MANAGER);
-        const uint8_t *team_player = u3x_emblem_team_player(b, team);
-        const uint8_t *player = u3x_emblem_object_player(b, obj);
-        if (!player) player = team_player;
-        if (player) {
-            rec[1] = rd<uint64_t>(player, 0x7f0);
-            rec[0] = rd<uint64_t>(player, 0x7e8);
-        }
-    } else {
-        // menus: the editor's pair; only the board preview character gets the slot 0 record
-        const int tag = u3x_emblem_tag(b, rd<const uint8_t *>(obj, 0x38), TAG_EDITOR_BOARD);
-        rec[1] = rd<uint64_t>(em, 0x70);
-        rec[0] = tag == 1 ? rd<uint64_t>(em, 0x68) : rec[1];
-    }
-
-    ec[133]++;
-    ec[141] = rd<uint32_t>(obj, 0x30);
-    ec[143] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(obj));
-    if (at<int32_t>(b + NET_STATE) == 2) ec[135]++;
-    probe_mesh(b, obj, ec);
-
-    for (int32_t i = 0;; ++i) {
-        const int32_t count = table_count(obj);   // asked again every round
-        if (count <= i) break;
-        ec[134] = static_cast<uint32_t>(count);
-        uint64_t r = i < 4 ? rec[i] : 0;
-        ec[145] = r == 0 ? 3u : (r == rd<uint64_t>(em, 0x68) || r == rd<uint64_t>(em, 0x70)) ? 2u : 1u;
-        if (r == 0) {
-            r = rd<uint64_t>(em, 0x78);
-            ec[142]++;
-        }
-        if (r == 0 || !u3h_emb_is_record(r)) continue;
-        uint8_t *table = rd<uint8_t *>(obj, 0x240 + 8 * static_cast<uintptr_t>(i & 7));
-        if (!table) {
-            ec[136]++;
-            continue;
-        }
-        if (i > 7) continue;   // only the first eight tables are written
-        const uint64_t tex = at<uint64_t>(static_cast<uintptr_t>(r));
-        if (tex == 0) continue;
-        if (rd<uint64_t>(table, 8) != 0) ec[140]++;
-        *reinterpret_cast<uint64_t *>(table + 8) = tex;
-        ec[119]++;
-        ec[138] = static_cast<uint32_t>(tex);
-        ec[139] = static_cast<uint32_t>(tex >> 32);
-        const uint8_t *scene = at<const uint8_t *>(b + SCENE_SLOT);
-        if (scene && rd<const uint8_t *>(scene, 0) == obj) ec[137]++;
-    }
-    ec[118]++;
-    return 1;
-}
 // ===== r2 end G58/part_a.cpp =====
 }  // namespace r2_G58
 
@@ -25397,13 +25030,7 @@ extern "C" void u3h_emb_free_record(uintptr_t b, uint64_t r);
 extern "C" void *u3h_emb_ralloc(uint32_t size);
 extern "C" int u3x_emb_texcreate(uintptr_t b, void *rec, const uint8_t *pix, uint32_t size);
 extern "C" const uint8_t *u3h_emb_zero(void);
-extern "C" void u3h_emb_bind(uintptr_t b, void *s);
 extern "C" void u3h_emb_frame_parts(uintptr_t b, void *s, int which);
-extern "C" uint8_t *u3h_emb_np(uintptr_t b, uint32_t i);
-extern "C" void u3h_emb_new_records(uintptr_t b, uint32_t off, uint32_t size);
-extern "C" void u3h_emb_set_record(uintptr_t b, uint8_t *np, int32_t k, uint64_t r);
-extern "C" uint8_t *u3h_emb_profile(uintptr_t b, uint32_t user);
-extern "C" uint64_t u3h_emb_alloc_default(uintptr_t b);
 
 // ---- this part (spec 2.2)
 extern "C" uint8_t *u3x_emb_np(uintptr_t b, uint32_t i);
@@ -25412,12 +25039,9 @@ extern "C" uint32_t u3x_emb_local(uintptr_t b);
 extern "C" uint8_t *u3x_emb_prof(uintptr_t b, uint32_t u);
 extern "C" void u3x_emb_setrec(uintptr_t b, uint8_t *np, int32_t k, uint64_t r);
 extern "C" void u3x_emb_newrecs(uintptr_t b, uint32_t off, uint32_t size);
-extern "C" void u3x_emblem_players(uintptr_t b, void *s);
-extern "C" void u3x_emblem_editor(uintptr_t b, void *s);
 extern "C" void u3x_emblem_update(uintptr_t b, void *s);
 extern "C" void u3x_emblem_sweep(uintptr_t b);
 extern "C" void u3x_emblem_tick(uintptr_t b, void *s);
-extern "C" int u3x_emblem_netinit(uintptr_t b, void *s);
 extern "C" uint64_t u3x_emblem_default_record(uintptr_t b);
 extern "C" void u3x_emblem_shutdown(uintptr_t b);
 
@@ -25431,21 +25055,17 @@ constexpr uintptr_t IMG_MP_ACTIVE = 0x17d5c61;
 constexpr uintptr_t IMG_MENU_USER1 = 0x17bde75;
 constexpr uintptr_t IMG_MENU_USER = 0x17bf714;
 constexpr uintptr_t IMG_PROFILES = 0x17dd610;
-constexpr uintptr_t IMG_LOAD_JOB = 0x1b37530;
-constexpr uintptr_t FN_STORE_EDITOR = 0x66c190;  // (EM)
 constexpr uintptr_t FN_SET_RECORD = 0x78fa70;    // (net player, k, record)
 
 // emblem manager fields (spec 3.2)
-constexpr uintptr_t EM_MODE = 0x00, EM_TOGGLE = 0x01, EM_FAILED = 0x02;
-constexpr uintptr_t EM_ED_COUNT = 0x04, EM_ED_LAYERS = 0x08;
-constexpr uintptr_t EM_PL_COUNT = 0x28, EM_PL_LAYERS = 0x2c;
-constexpr uintptr_t EM_USER = 0x4c, EM_PL_SLOTS = 0x50, EM_PL_INDEX = 0x60;
-constexpr uintptr_t EM_ED_SLOTS = 0x68, EM_DEFAULT = 0x78, EM_COUNTDOWN = 0x84;
+constexpr uintptr_t EM_MODE = 0x00;
+constexpr uintptr_t EM_PL_SLOTS = 0x50;
+constexpr uintptr_t EM_ED_SLOTS = 0x68, EM_DEFAULT = 0x78;
 
 // texture record (spec 3.3) and net player record (spec 3.5)
 constexpr uintptr_t REC_SIZE = 0x50, REC_PIN = 0x24, REC_USED = 0x26;
 constexpr uint32_t REC_COUNT = 24;
-constexpr uintptr_t NP_IN_USE = 0xe1, NP_LEAVING = 0x5e4, NP_RECORDS = 0x7e8, NP_LAYERS = 0x980;
+constexpr uintptr_t NP_IN_USE = 0xe1, NP_LEAVING = 0x5e4, NP_RECORDS = 0x7e8;
 
 constexpr uint32_t OFF_BIT = 0x4000;             // ec[0]: emblems switched off
 
@@ -25458,11 +25078,6 @@ template <typename T> [[gnu::always_inline]] inline T &fld(uintptr_t address) {
 }
 
 [[gnu::always_inline]] inline bool off() { return (ec()[0] & OFF_BIT) != 0; }
-
-// "pin r" / "unpin r": one is_record question when r is not 0, none when it is
-U3X_FN void set_pin(uint64_t r, uint16_t v) {
-    if (r != 0 && u3h_emb_is_record(r) != 0) fld<uint16_t>(r + REC_PIN) = v;
-}
 
 // unpin and free a value when it is a record of the store
 U3X_FN void drop_record(uintptr_t b, uint64_t r) {
@@ -25477,60 +25092,6 @@ U3X_FN void set_flag(uint8_t v) {
     uint8_t *flag;
     u3h_emb_records(&flag);
     *flag = v;
-}
-
-// the 32 bytes of an emblem (four layers)
-[[gnu::always_inline]] inline void copy_layers(uintptr_t to, const uint8_t *from) {
-    for (uint32_t n = 0; n < 32; ++n) fld<uint8_t>(to + n) = from[n];
-}
-
-// editor layers := the profile emblem of user u (when the profiles exist), layer count := 4
-U3X_FN void load_editor_layers(uintptr_t b, uint32_t u) {
-    const uintptr_t em = b + IMG_EM;
-    const uint8_t *p = u3h_emb_profile(b, u);
-    if (p) copy_layers(em + EM_ED_LAYERS, p);
-    fld<int32_t>(em + EM_ED_COUNT) = 4;
-}
-
-// player mode, nothing in work: take the first valid net player that lacks an emblem record
-U3X_FN void pick_player(uintptr_t b) {
-    const uintptr_t em = b + IMG_EM;
-    const uint8_t *job = fld<const uint8_t *>(b + IMG_LOAD_JOB);
-    if (job && rd<uint64_t>(job, 0x20) != 0) return;   // a texture load is pending
-    for (uint32_t i = 0; i < 10; ++i) {
-        const uint8_t *np = u3h_emb_np(b, i);
-        if (!np || !u3x_emb_valid(np)) continue;
-        if (rd<uint64_t>(np, NP_RECORDS) != 0 && rd<uint64_t>(np, NP_RECORDS + 8) != 0) continue;
-        fld<int32_t>(em + EM_PL_INDEX) = static_cast<int32_t>(i);
-        const uint8_t *src = u3h_emb_np(b, i);         // asked a second time
-        copy_layers(em + EM_PL_LAYERS, src + NP_LAYERS);
-        fld<int32_t>(em + EM_PL_COUNT) = 4;
-        set_flag(1);
-        fld<uint8_t>(em + EM_FAILED) = 0;
-        fld<uint8_t>(em + EM_TOGGLE) = 1;
-        u3h_emb_new_records(b, EM_PL_SLOTS, 0x80);
-        return;
-    }
-}
-
-// player mode, composed: give both records to the player, or free them
-U3X_FN void hand_over(uintptr_t b, int32_t index) {
-    const uintptr_t em = b + IMG_EM;
-    for (int32_t k = 0; k < 2; ++k) {
-        const uintptr_t slot = em + EM_PL_SLOTS + 8 * static_cast<uintptr_t>(k);
-        const uint64_t r = fld<uint64_t>(slot);
-        set_pin(r, 0);
-        uint8_t *np = nullptr;
-        if (fld<uint8_t>(em + EM_FAILED) == 0) np = u3h_emb_np(b, static_cast<uint32_t>(index));
-        if (np) {
-            u3h_emb_set_record(b, np, k, r);           // also with r = 0
-            ec()[121] += 1;
-        } else {
-            u3h_emb_free_record(b, r);
-        }
-        fld<uint64_t>(slot) = 0;
-    }
-    fld<int32_t>(em + EM_PL_INDEX) = -1;
 }
 
 }  // namespace g58b
@@ -25573,46 +25134,10 @@ extern "C" U3X_FN void u3x_emb_newrecs(uintptr_t b, uint32_t off, uint32_t size)
     }
 }
 
-// ---- player mode step (spec 4.6)
-
-extern "C" U3X_FN void u3x_emblem_players(uintptr_t b, void *) {
-    using namespace g58b;
-    const uintptr_t em = b + IMG_EM;
-    const int32_t index = fld<int32_t>(em + EM_PL_INDEX);
-    set_flag(0);
-    if (index == -1)
-        pick_player(b);
-    else if (fld<uint8_t>(em + EM_TOGGLE) == 0)
-        hand_over(b, index);
-    else
-        fld<uint8_t>(em + EM_TOGGLE) = 0;
-}
-
-// ---- editor compose request (spec 4.7)
-
-extern "C" U3X_FN void u3x_emblem_editor(uintptr_t b, void *s) {
-    using namespace g58b;
-    const uintptr_t em = b + IMG_EM;
-    if (fld<uint8_t>(em + EM_MODE) == 0) return;
-    ec()[120] += 1;
-    const bool fresh = fld<int32_t>(em + EM_COUNTDOWN) < 1;
-    fld<int32_t>(em + EM_COUNTDOWN) = 4;
-    if (!fresh) return;                                // a request is already running
-    fld<int32_t>(em + EM_PL_INDEX) = -1;               // the player slots are left as they are
-    const uint32_t user = u3x_emb_local(b);
-    fld<uint32_t>(em + EM_USER) = user;
-    load_editor_layers(b, user);
-    set_flag(1);
-    fld<uint8_t>(em + EM_TOGGLE) = 1;
-    u3h_emb_new_records(b, EM_ED_SLOTS, 0x100);
-    u3h_emb_bind(b, s);
-}
-
 // ---- port (v7.214): emblem life-cycle notes in boot.log ("U3MP online: custom game: emblem ...")
 
 extern "C" void u3h_cg_log(const char *text, int32_t value);
 extern "C" uint32_t *u3h_emb_wall_diag(void);
-U3X_RO const char emb_note_again[] = "emblem: menus without the editor emblem, asked again ";
 U3X_RO const char emb_note_mode[] = "emblem: manager mode (1 menus / editor, 0 match / players) ";
 U3X_RO const char emb_note_hand[] = "emblem: player emblems handed over so far ";
 U3X_RO const char emb_note_look[] = "emblem: character tables written so far ";
@@ -25621,14 +25146,6 @@ U3X_RO const char emb_note_wall[] = "emblem: wall objects filled so far ";
 U3X_RO const char emb_note_wallp[] = "emblem: wall objects given a player's emblem so far ";
 U3X_BSS uint32_t emb_notes_left;   // notes of the 'asked again' kind still allowed (set on each mode change)
 U3X_BSS uint8_t emb_mode_seen;     // the manager mode + 1 last seen, 0 = none yet
-
-U3X_FN void emblem_note(const char *text, int32_t value) {
-    if (text == emb_note_again) {
-        if (emb_notes_left == 0) return;
-        emb_notes_left -= 1;
-    }
-    u3h_cg_log(text, value);
-}
 
 // a change of the manager mode (the game's match setup 0x66b510 / match end 0x66b090) is noted with the counters of
 // the phase that ended, so a test log shows whether the match composed player emblems and filled tables
@@ -25645,61 +25162,6 @@ U3X_FN void emblem_mode_watch(uintptr_t b) {
     u3h_cg_log(emb_note_dds, static_cast<int32_t>(ec()[123]));
     u3h_cg_log(emb_note_wall, static_cast<int32_t>(ew[1]));
     u3h_cg_log(emb_note_wallp, static_cast<int32_t>(ec()[147]));
-}
-
-// ---- per-frame update (spec 4.8)
-
-extern "C" U3X_FN void u3x_emblem_update(uintptr_t b, void *s) {
-    using namespace g58b;
-    const uintptr_t em = b + IMG_EM;
-
-    if (fld<uint8_t>(em + EM_MODE) == 0) {             // player mode
-        set_pin(fld<uint64_t>(em + EM_ED_SLOTS), 0);
-        set_pin(fld<uint64_t>(em + EM_ED_SLOTS + 8), 0);
-        u3x_emblem_players(b, s);
-        return;
-    }
-
-    // editor mode: another menu user means another emblem
-    const uint32_t user = u3x_emb_local(b);
-    if (fld<uint32_t>(em + EM_USER) != user) {
-        game_call<void>(b + FN_STORE_EDITOR, reinterpret_cast<uint8_t *>(em));
-        fld<uint32_t>(em + EM_USER) = user;
-        load_editor_layers(b, user);
-        u3x_emblem_editor(b, s);
-    }
-    set_flag(0);
-    if (fld<uint64_t>(em + EM_ED_SLOTS) == 0) {
-        // port (v7.214): back in the menus after a match the editor records are gone (NetShutdown freed them, the
-        // match setup emptied the slots) and nothing asks again: the PS3 menu pages ask on their event 9, which the PS4
-        // lobby does not send. Ask for the editor emblem again (the countdown first, so the request is a fresh one).
-        fld<int32_t>(em + EM_COUNTDOWN) = 0;
-        u3x_emblem_editor(b, s);
-        emblem_note(emb_note_again, 0);
-        return;
-    }
-
-    int32_t count = fld<int32_t>(em + EM_COUNTDOWN);
-    if (count > 0) fld<int32_t>(em + EM_COUNTDOWN) = --count;
-    const uint64_t rec0 = fld<uint64_t>(em + EM_ED_SLOTS);
-    const uint64_t rec1 = fld<uint64_t>(em + EM_ED_SLOTS + 8);
-
-    if (fld<uint8_t>(em + EM_FAILED) == 0) {
-        if (count == 0) {                              // the request has run out
-            set_pin(rec0, 0);
-            set_pin(rec1, 0);
-            return;
-        }
-        if (count < 2) return;                         // 1 or negative
-    } else {
-        fld<int32_t>(em + EM_COUNTDOWN) = 4;           // keep the request alive
-    }
-
-    set_pin(rec0, 1);
-    set_pin(rec1, 1);
-    const uint8_t toggle = fld<uint8_t>(em + EM_TOGGLE);
-    if (toggle == 0) set_flag(1);
-    fld<uint8_t>(em + EM_TOGGLE) = toggle == 0 ? 1 : 0;
 }
 
 // ---- free the records nobody references (spec 4.9)
@@ -25762,22 +25224,6 @@ extern "C" U3X_FN uint64_t u3x_emblem_default_record(uintptr_t b) {
         u3x_emb_texcreate(b, r, pixels, 4);            // result not used
     }
     return reinterpret_cast<uint64_t>(r);
-}
-
-extern "C" U3X_FN int u3x_emblem_netinit(uintptr_t b, void *s) {
-    using namespace g58b;
-    const uintptr_t em = b + IMG_EM;
-    if (off()) return 0;
-    if (fld<uint64_t>(em + EM_DEFAULT) == 0) fld<uint64_t>(em + EM_DEFAULT) = u3h_emb_alloc_default(b);
-    u3h_emb_bind(b, s);
-    set_pin(fld<uint64_t>(em + EM_DEFAULT), 0);
-    u3h_emb_bind(b, s);                                // bound a second time
-    ec()[127] += 1;
-    if (fld<uint8_t>(em + EM_MODE) != 0) {
-        u3x_emblem_editor(b, s);
-        ec()[146] += 1;
-    }
-    return 1;
 }
 
 // ---- network shutdown (spec 4.12)
@@ -26056,18 +25502,12 @@ U3X_RO const char NAME_ANIM_MP[] = {'a','n','i','m','-','p','r','o','t','o','-',
 U3X_RO const char NAME_COLOR_PAGE[] = {'P','A','G','E','_','C','U','S','T','O','M','I','Z','E','_','C','O','L','O','R',0};
 
 // image offsets (spec 3.1, 3.3)
-constexpr uintptr_t IMG_EMPTY_TEXT = 0x13ac250;
 constexpr uintptr_t IMG_NAME_ID_FN = 0x1702720;
-constexpr uintptr_t IMG_MENU = 0x17bd080;
 constexpr uintptr_t IMG_MATCH_STATE = 0x17d1868;
 constexpr uintptr_t IMG_MP_ACTIVE = 0x17d5c61;
 constexpr uintptr_t IMG_LEVEL_MANAGER = 0x1afcf10;
 constexpr uintptr_t FN_FIND_PACKAGE = 0x10eb380;
-constexpr uintptr_t FN_TYPE_INDEX = 0x995ec0;
 constexpr uintptr_t FN_STORE_LOOK = 0x9964d0;
-constexpr uintptr_t FN_TINT_PASS = 0x9965e0;
-constexpr uintptr_t FN_SET_PART = 0xbc8630;
-constexpr uintptr_t FN_SET_PART_REBUILD = 0xbcb7c0;
 constexpr uintptr_t FN_APPLY_LOOK_COLOURS = 0xbc9e50;
 
 // customisation manager and character fields (spec 3.5, 3.6)
@@ -26087,7 +25527,6 @@ constexpr int PARTS = 11;
 constexpr int PACKAGES = 50;
 constexpr int LOOK_BYTES = 0x28;
 constexpr uint32_t PACKAGE_LOADED = 8;
-constexpr uint32_t MSG_MODEL_CHANGED = 0x80e056d1u;   // message id of the sub-object call (spec 3.2)
 constexpr uint32_t JUST_REDRESSED = 0x80000000u;      // D[14] bit 31
 
 U3X_BSS uint32_t TINT_CALLS;
@@ -26121,12 +25560,6 @@ U3X_FN void count(int word) {
     volatile uint32_t *d = u3h_s16_diag();
     const uint32_t v = d[word];
     d[word] = v + 1;
-}
-
-// method of an object at a byte offset in its function table
-template <typename R, typename... A> [[gnu::always_inline]] inline R method(void *object, uintptr_t offset, A... args) {
-    const uint8_t *table = rd<const uint8_t *>(object, 0);
-    return rd<R (*)(void *, A...)>(table, offset)(object, args...);
 }
 
 // 4.12 step 7: animation package, every listed package, and every wanted part's package listed
@@ -26203,55 +25636,6 @@ extern "C" U3X_FN void u3x_h01_tint(uintptr_t base, uint8_t *cm, uint8_t *ch, in
     }
 }
 
-// 4.11: put the wanted kit on the standing character
-extern "C" U3X_FN void u3x_h01_redress(uintptr_t base, uint8_t *cm) {
-    using namespace g59_char;
-    volatile uint32_t *d = u3h_s16_diag();
-    cm[CM_REDRESS_ASKED] = 0;
-
-    uint8_t *ch = u3x_s16_char(base, cm);
-    if (!ch || !is_player(ch)) { count(7); return; }
-    const int32_t side = rd<int32_t>(cm, 0);
-    if (side != 0 && side != 1) return;
-
-    if (ext_eb()[2] & 0x08000000u) {
-        const uint8_t *menu = reinterpret_cast<const uint8_t *>(base + IMG_MENU);
-        const int32_t user = rd<uint8_t>(menu, 0xdf5) ? 1 : rd<int32_t>(menu, 0x2694);
-        const int32_t index = game_call<int32_t>(base + FN_TYPE_INDEX, cm, user, side);
-        if (static_cast<uint32_t>(index) >= 64u) return;
-    }
-
-    game_call<void>(base + FN_STORE_LOOK, cm);
-
-    // a wanted part is worn only when its package is loaded; otherwise the empty name
-    const char *empty = reinterpret_cast<const char *>(base + IMG_EMPTY_TEXT);
-    const char *chosen[PARTS];
-    uint32_t unloaded = 0;
-    for (int k = 0; k < PARTS; k++) {
-        const char *want = wanted_part(cm, side, k);
-        chosen[k] = empty;
-        if (usable_name(want)) {
-            if (u3x_h01_loaded(base, u3h_crc_sid(want)) == 1) chosen[k] = want;
-            else unloaded |= 1u << k;
-        }
-    }
-    d[5] = (d[5] & 0xffffu) | (unloaded << 16);
-
-    for (int k = 0; k < PARTS - 1; k++) {
-        if (chosen[k][0] != 0) game_name_id(base, chosen[k]);   // result not used (spec 6.1)
-        game_call<void>(base + FN_SET_PART, ch, chosen[k], static_cast<int32_t>(k));
-    }
-    game_call<void>(base + FN_SET_PART_REBUILD, ch, chosen[PARTS - 1], static_cast<int32_t>(PARTS - 1));
-    count(3);
-
-    // tell the character's sub-object that the model changed
-    void *sub = method<void *>(ch, 0x1f8);
-    if (sub && ptr_ok(sub)) method<void, uint32_t>(sub, 0x38, MSG_MODEL_CHANGED);
-
-    game_call<void>(base + FN_TINT_PASS, cm);
-    d[14] = d[14] | JUST_REDRESSED;
-}
-
 // 4.12: once per frame; re-dress when the worn kit differs from the wanted kit and all packages are loaded
 extern "C" U3X_FN void u3x_h01_tick(uintptr_t base, uint8_t *cm) {
     using namespace g59_char;
@@ -26293,6 +25677,775 @@ extern "C" U3X_FN void u3x_h01_tick(uintptr_t base, uint8_t *cm) {
 }
 // ===== r2 end G59/part_2.cpp =====
 }  // namespace r2_G59
+// December 2026, written from spec/S16_emblem_look.md only; copy: reimpl2/S16/part.cpp
+// ===== r2 begin emblem-look/part.cpp =====
+// emblem-look: emblems, hats, taunts and the lobby character's kit. Numbers of chapters: spec/S16_emblem_look.md.
+// Needs the names of CONVENTIONS.h, and for plan_layer the file's own struct Layer.
+// Every chapter is complete in itself: its declarations, its private helpers in a namespace of their own, its functions.
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 1. The right emblem on characters, the lobby banner and the editor's board
+
+extern "C" uint8_t *u3h_ext(void);
+extern "C" uint8_t *u3x_emblem_object_player(uintptr_t b, const uint8_t *object);
+extern "C" uint8_t *u3x_emblem_team_player(uintptr_t b, int32_t team);
+extern "C" int u3x_emblem_tag(uintptr_t b, const uint8_t *spawner, uint32_t tag);
+extern "C" int u3h_emb_is_record(uint64_t address);
+extern "C" U3X_FN int u3x_emblem_look(uintptr_t b, const uint64_t *regs);
+
+namespace emblem_on_object {
+
+[[gnu::always_inline]] inline uint32_t &note(uint32_t n) { return *reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450 + 4 * n); }
+
+// The two emblem records an object shows: one for its first changeable picture, one for its second.
+struct Pair { uint64_t first, second; };
+
+[[gnu::always_inline]] inline uint64_t empty_record(uintptr_t b) { return at<uint64_t>(b + 0x17c34b8); }
+
+// In a match an object wears the emblem of its player, else the one its team uses, else none.
+U3X_FN static Pair pair_in_match(uintptr_t b, const uint8_t *object) {
+    const uint8_t *player = u3x_emblem_object_player(b, object);
+    if (!player) player = u3x_emblem_team_player(b, game_call<int32_t>(b + 0x737eb0, b + 0x17cb060));
+    if (!player) return {empty_record(b), empty_record(b)};
+    return {rd<uint64_t>(player, 0x7e8), rd<uint64_t>(player, 0x7f0)};
+}
+
+// In the menus everything wears the emblem being edited; only the editor's board shows the flat version of it.
+U3X_FN static Pair pair_in_menus(uintptr_t b, const uint8_t *object) {
+    const uint64_t flat = at<uint64_t>(b + 0x17c34a8), sprayed = at<uint64_t>(b + 0x17c34b0);
+    const bool board = u3x_emblem_tag(b, rd<const uint8_t *>(object, 0x38), 0x32f2d823u) != 0;
+    return {board ? flat : sprayed, sprayed};
+}
+
+// For the log: which mesh the object is drawn with.
+U3X_FN static void note_mesh(uintptr_t b, const uint8_t *object) {
+    const uint8_t *drawing = rd<const uint8_t *>(object, 0x130);
+    if (!drawing || !rd<uint32_t>(drawing, 0x18)) return;
+    const uint8_t *part = rd<const uint8_t *>(drawing, 0x10);
+    if (!part || !rd<uint8_t>(part, 0x60)) return;
+    const uint8_t *mesh = rd<const uint8_t *>(part, 0);
+    const uint8_t *info = mesh ? game_call<const uint8_t *>(b + 0xe48ea0, mesh) : nullptr;
+    if (info) note(144) = rd<uint32_t>(info, 0xd4);
+}
+
+[[gnu::always_inline]] inline bool in_menu_scene(uintptr_t b, const uint8_t *object) {
+    const uint8_t *const *character = at<const uint8_t *const *>(b + 0x17bcf10);
+    return character && *character == object;
+}
+
+extern "C" U3X_FN int u3x_emblem_look(uintptr_t b, const uint64_t *regs) {
+    if (note(0) & 0x4000u) return 0;   // emblems are off: the game does its own thing
+    uint8_t *object = reinterpret_cast<uint8_t *>(regs[5]);
+    if (!object) return 1;
+
+    const bool match = at<int32_t>(b + 0x17d1868) == 2;
+    const uint32_t kind = rd<uint32_t>(object, 0x30);
+    if (match && (kind == 0xb95beddbu || kind == 0x2db62a42u)) {
+        // A flag or banner of the map: its picture comes from elsewhere, it only has to be drawn.
+        const uint8_t *table = rd<const uint8_t *>(object, 0x240);
+        if (table && rd<uint64_t>(table, 8)) ++*reinterpret_cast<uint32_t *>(object + 0x258);
+        return 1;
+    }
+
+    const Pair own = match ? pair_in_match(b, object) : pair_in_menus(b, object);
+    const uint64_t empty = empty_record(b);
+    const uintptr_t table_count = rd<uintptr_t>(rd<const void *>(object, 0), 0x2c0);
+    const int32_t count = game_call<int32_t>(table_count, static_cast<const uint8_t *>(object));
+
+    uint32_t written = 0, replaced = 0, absent = 0, without_entry = 0;
+    uint64_t entry = 0, last_picture = 0;
+    for (int32_t i = 0; i < count; ++i) {
+        entry = i == 0 ? own.first : i == 1 ? own.second : i == 2 ? empty : 0;
+        if (!entry) ++without_entry;
+        const uint64_t record = entry ? entry : empty;   // nobody's emblem: an empty picture, not an old one
+        if (!u3h_emb_is_record(record)) continue;
+        uint8_t *table = rd<uint8_t *>(object, 0x240 + 8 * static_cast<uintptr_t>(i));
+        if (!table) { ++absent; continue; }
+        const uint64_t picture = at<uint64_t>(record);
+        if (!picture) continue;
+        uint64_t &shown = *reinterpret_cast<uint64_t *>(table + 8);
+        if (shown) ++replaced;
+        shown = last_picture = picture;
+        ++written;
+    }
+
+    // What happened, for the log.
+    ++note(118);
+    ++note(133);
+    note(119) += written;
+    if (match) ++note(135);
+    note(136) += absent;
+    if (in_menu_scene(b, object)) note(137) += written;
+    if (written) {
+        note(138) = static_cast<uint32_t>(last_picture);
+        note(139) = static_cast<uint32_t>(last_picture >> 32);
+    }
+    note(140) += replaced;
+    note(141) = kind;
+    note(142) += without_entry;
+    note(143) = static_cast<uint32_t>(regs[5]);
+    note_mesh(b, object);
+    if (count > 0) {
+        note(134) = static_cast<uint32_t>(count);
+        const bool edited = entry == at<uint64_t>(b + 0x17c34a8) || entry == at<uint64_t>(b + 0x17c34b0);
+        note(145) = !entry ? 3 : edited ? 2 : 1;
+    }
+    return 1;
+}
+
+}  // namespace emblem_on_object
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 2. The emblem manager: whose emblem gets painted next
+
+extern "C" uint8_t *u3h_ext(void);
+extern "C" uint8_t *u3h_emb_np(uintptr_t b, uint32_t index);
+extern "C" int u3x_emb_valid(const uint8_t *player);
+extern "C" uint32_t u3x_emb_local(uintptr_t b);
+extern "C" uint8_t *u3h_emb_profile(uintptr_t b, uint32_t user);
+extern "C" uint8_t *u3h_emb_records(uint8_t **flag);
+extern "C" void u3h_emb_new_records(uintptr_t b, uint32_t place, uint32_t size);
+extern "C" void u3h_emb_set_record(uintptr_t b, uint8_t *player, int32_t k, uint64_t record);
+extern "C" void u3h_emb_free_record(uintptr_t b, uint64_t record);
+extern "C" uint64_t u3h_emb_alloc_default(uintptr_t b);
+extern "C" void u3h_emb_bind(uintptr_t b, void *s);
+extern "C" void u3h_cg_log(const char *text, int32_t value);
+extern "C" U3X_FN void u3x_emblem_players(uintptr_t b, void *s);
+extern "C" U3X_FN void u3x_emblem_editor(uintptr_t b, void *s);
+extern "C" U3X_FN void u3x_emblem_update(uintptr_t b, void *s);
+extern "C" U3X_FN int u3x_emblem_netinit(uintptr_t b, void *s);
+namespace r2_G58 { extern uint32_t emb_notes_left; }
+
+namespace emblem_queue {
+
+U3X_RO const char asked_again[] = "emblem: menus without the editor emblem, asked again ";
+
+struct Layers { uint8_t bytes[32]; };   // the four layers of one emblem
+
+struct Manager {
+    uint8_t mode;             // 0 = match, else menus
+    uint8_t turn;             // 1 = the painter has this frame, 0 = it rests
+    uint8_t failed;           // the painter still waits for a picture
+    uint8_t gap_03;
+    int32_t editor_count;
+    Layers editor_layers;
+    int32_t player_count;
+    Layers player_layers;
+    uint32_t user;            // whose emblem the editor's layers are
+    uint64_t player_pair[2];  // records being painted for a net player
+    int32_t player;           // the net player in work, -1 = nobody
+    uint32_t gap_64;
+    uint64_t editor_pair[2];
+    uint64_t empty_record;
+    uint32_t gap_80;
+    int32_t countdown;        // frames left of the editor's request
+};
+static_assert(__builtin_offsetof(Manager, player_layers) == 0x2c && __builtin_offsetof(Manager, player_pair) == 0x50 &&
+              __builtin_offsetof(Manager, editor_pair) == 0x68 && __builtin_offsetof(Manager, countdown) == 0x84);
+
+[[gnu::always_inline]] inline Manager &manager(uintptr_t b) { return at<Manager>(b + 0x17c3440); }
+[[gnu::always_inline]] inline uint32_t &note(uint32_t n) { return *reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450 + 4 * n); }
+
+// Lets the painter work in this frame, or not.
+U3X_FN static void let_paint(bool yes) {
+    uint8_t *flag = nullptr;
+    u3h_emb_records(&flag);
+    *flag = yes ? 1 : 0;
+}
+
+// Every second frame is the painter's.
+U3X_FN static void next_turn(Manager &m) {
+    m.turn = m.turn ? 0 : 1;
+    let_paint(m.turn != 0);
+}
+
+[[gnu::always_inline]] inline void set_pin(uint64_t record, uint16_t pin) {
+    if (record) at<uint16_t>(record + 0x24) = pin;
+}
+[[gnu::always_inline]] inline void set_pins(const uint64_t (&pair)[2], uint16_t pin) {
+    set_pin(pair[0], pin);
+    set_pin(pair[1], pin);
+}
+
+// The first net player who takes part and has no finished emblem yet, or -1.
+U3X_FN static int32_t first_waiting(uintptr_t b) {
+    for (uint32_t i = 0; i < 10; ++i) {
+        const uint8_t *player = u3h_emb_np(b, i);
+        if (!player || !u3x_emb_valid(player)) continue;
+        if (!rd<uint64_t>(player, 0x7e8) || !rd<uint64_t>(player, 0x7f0)) return static_cast<int32_t>(i);
+    }
+    return -1;
+}
+
+[[gnu::always_inline]] inline bool texture_loading(uintptr_t b) {
+    const uint8_t *loader = at<const uint8_t *>(b + 0x1b37530);
+    return loader && rd<uint64_t>(loader, 0x20);
+}
+
+// A net player comes into work: something to paint on, the emblem to paint, and the painter ready for a fresh start.
+U3X_FN static void start_player(uintptr_t b, Manager &m, int32_t index) {
+    u3h_emb_new_records(b, 0x50, 0x80);
+    let_paint(true);
+    m.turn = 1;
+
+    const uint8_t *player = u3h_emb_np(b, static_cast<uint32_t>(index));
+    m.player_count = 4;
+    m.player_layers = rd<Layers>(player, 0x980);
+
+    m.failed = 0;   // what an earlier emblem still waited for does not count for this one
+    m.player = index;
+}
+
+// The painter is through with a net player: hand the emblem over, or drop a half-painted one (the player waits on).
+U3X_FN static void finish_player(uintptr_t b, Manager &m) {
+    uint8_t *player = u3h_emb_np(b, static_cast<uint32_t>(m.player));
+    const bool good = player && !m.failed;
+    for (int32_t k = 0; k < 2; ++k) {
+        const uint64_t record = m.player_pair[k];
+        m.player_pair[k] = 0;
+        if (good) {
+            set_pin(record, 0);
+            u3h_emb_set_record(b, player, k, record);
+        } else {
+            u3h_emb_free_record(b, record);
+        }
+    }
+    if (good) note(121) += 2;
+    m.player = -1;
+    let_paint(false);
+}
+
+// Has the menu user's emblem painted from the start.
+U3X_FN static void new_request(uintptr_t b, void *s) {
+    Manager &m = manager(b);
+    ++note(120);
+    m.user = u3x_emb_local(b);
+    if (const uint8_t *profile = u3h_emb_profile(b, m.user)) m.editor_layers = rd<Layers>(profile, 0);
+    m.editor_count = 4;
+    m.player = -1;
+    m.countdown = 4;
+    m.turn = 1;
+    u3h_emb_new_records(b, 0x68, 0x100);
+    u3h_emb_bind(b, s);
+    let_paint(true);
+}
+
+// Another user has the menus now: keep the old user's emblem, take up the new user's.
+U3X_FN static void change_user(uintptr_t b, Manager &m, uint32_t user) {
+    if (const uint8_t *profile = u3h_emb_profile(b, user)) {
+        game_call<void>(b + 0x66c190, reinterpret_cast<uint8_t *>(&m));   // saves the layers for m.user: still the old one
+        m.editor_layers = rd<Layers>(profile, 0);
+    }
+    m.user = user;
+    m.editor_count = 4;
+}
+
+// One frame of the editor's emblem. A request is painted twice, with a pause after each time; pictures that are not
+// loaded yet start it over.
+U3X_FN static void editor_frame(uintptr_t b, void *s) {
+    Manager &m = manager(b);
+    if (!m.editor_pair[0]) {   // a match has taken the records away
+        new_request(b, s);
+        if (r2_G58::emb_notes_left) {
+            --r2_G58::emb_notes_left;
+            u3h_cg_log(asked_again, 0);
+        }
+        return;
+    }
+    if (m.failed || m.countdown > 2) {
+        m.countdown = m.failed ? 4 : m.countdown - 1;
+        set_pins(m.editor_pair, 1);
+        next_turn(m);
+        return;
+    }
+    if (m.countdown == 2) {
+        m.countdown = 1;
+    } else {
+        m.countdown = 0;
+        set_pins(m.editor_pair, 0);
+    }
+    let_paint(false);
+}
+
+// In a match: one net player after the other.
+extern "C" U3X_FN void u3x_emblem_players(uintptr_t b, void *) {
+    Manager &m = manager(b);
+    if (m.player < 0) {
+        const int32_t index = texture_loading(b) ? -1 : first_waiting(b);
+        if (index < 0) let_paint(false);
+        else start_player(b, m, index);
+    } else if (m.turn) {
+        m.turn = 0;   // the painter had the last frame and rests in this one
+        let_paint(false);
+    } else {
+        finish_player(b, m);
+    }
+}
+
+// In the menus: the emblem of the menu user has to be painted. A request that already runs just starts counting again.
+extern "C" U3X_FN void u3x_emblem_editor(uintptr_t b, void *s) {
+    Manager &m = manager(b);
+    if (!m.mode) return;
+    if (!m.countdown) {
+        new_request(b, s);
+    } else {
+        m.countdown = 4;
+        ++note(120);
+    }
+}
+
+// Every frame, straight before the painter.
+extern "C" U3X_FN void u3x_emblem_update(uintptr_t b, void *s) {
+    Manager &m = manager(b);
+    if (!m.mode) {
+        set_pins(m.editor_pair, 0);
+        u3x_emblem_players(b, s);
+        return;
+    }
+    const uint32_t user = u3x_emb_local(b);
+    if (user != m.user) {
+        change_user(b, m, user);
+        u3x_emblem_editor(b, s);
+    }
+    editor_frame(b, s);
+}
+
+// When multiplayer starts.
+extern "C" U3X_FN int u3x_emblem_netinit(uintptr_t b, void *s) {
+    if (note(0) & 0x4000u) return 0;
+    Manager &m = manager(b);
+    if (!m.empty_record) m.empty_record = u3h_emb_alloc_default(b);
+    set_pin(m.empty_record, 0);
+    u3h_emb_bind(b, s);
+    ++note(127);
+    if (m.mode) {
+        u3x_emblem_editor(b, s);
+        ++note(146);
+    }
+    return 1;
+}
+
+}  // namespace emblem_queue
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 3. Where the pictures of an emblem lie. Coordinates count from the left and the top edge; a whole side is 1.
+
+extern "C" U3X_FN void u3x_emb_layer_uv(uint32_t *uv, uint32_t s, uint32_t cs, uint32_t sn);
+extern "C" U3X_FN void u3x_emb_drip_quad(uint32_t *q, const uint8_t *point, uint32_t grid, uint32_t s, uint32_t cs,
+                                         uint32_t sn, uint32_t half);
+
+namespace emblem_place {
+
+constexpr uint32_t F_HALF = 0x3f000000u, F_QUARTER = 0x3e800000u;
+
+[[gnu::always_inline]] inline uint32_t half_plus(uint32_t a) { return f_add(F_HALF, a); }
+[[gnu::always_inline]] inline uint32_t half_minus(uint32_t a) { return f_sub(F_HALF, a); }
+
+// How far a grid coordinate is from the middle of the layer, in layer sides.
+[[gnu::always_inline]] inline uint32_t from_middle(int32_t v, uint32_t grid) { return f_sub(f_div(f_from_int(v), grid), F_HALF); }
+
+// An edge of a picture on the sheet of 4 x 4 pictures.
+[[gnu::always_inline]] inline uint32_t sheet_edge(uint32_t i) { return f_mul(f_from_int(static_cast<int32_t>(i)), F_QUARTER); }
+
+// Which point of the layer's picture lies on each corner of the emblem.
+extern "C" U3X_FN void u3x_emb_layer_uv(uint32_t *uv, uint32_t s, uint32_t cs, uint32_t sn) {
+    // The corners are half a side away from the centre both ways, so only the sum and the difference of the two turned
+    // half sides occur, each with either sign.
+    const uint32_t reach = f_div(F_HALF, s);
+    const uint32_t c = f_mul(cs, reach), d = f_mul(sn, reach);
+    const uint32_t sum = f_add(c, d), diff = f_sub(c, d);
+    uv[0] = half_minus(diff);   // bottom left
+    uv[1] = half_plus(sum);
+    uv[2] = half_minus(sum);    // top left
+    uv[3] = half_minus(diff);
+    uv[4] = half_plus(diff);    // top right
+    uv[5] = half_minus(sum);
+    uv[6] = half_plus(sum);     // bottom right
+    uv[7] = half_plus(diff);
+}
+
+// Where a drip lies on the emblem, and where its picture lies on the sheet.
+extern "C" U3X_FN void u3x_emb_drip_quad(uint32_t *q, const uint8_t *point, uint32_t grid, uint32_t s, uint32_t cs,
+                                         uint32_t sn, uint32_t half) {
+    // The drip's middle moves, grows and turns with its layer; the drip itself stays upright.
+    const uint32_t x = from_middle(rd<int32_t>(point, 4), grid), y = from_middle(rd<int32_t>(point, 8), grid);
+    const uint32_t across = half_plus(f_mul(s, f_sub(f_mul(x, cs), f_mul(y, sn))));
+    const uint32_t down = half_plus(f_mul(s, f_add(f_mul(x, sn), f_mul(y, cs))));
+    q[0] = f_sub(across, half);
+    q[1] = f_add(across, half);
+    q[2] = f_sub(down, half);
+    q[3] = f_add(down, half);
+
+    const uint32_t picture = rd<uint32_t>(point, 0), column = picture % 4, row = picture / 4;
+    q[4] = sheet_edge(column);
+    q[5] = sheet_edge(column + 1);
+    q[6] = sheet_edge(row);
+    q[7] = sheet_edge(row + 1);
+}
+
+}  // namespace emblem_place
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 4. What one layer of an emblem consists of
+
+extern "C" uint8_t *u3h_emb_h(uintptr_t b, void *s, uintptr_t place);
+extern "C" uint8_t *u3h_emb_cache(uintptr_t b, const char *name);
+
+namespace emblem_layer {
+
+U3X_RO const char spray_name[] = "emblems/spray-01";
+U3X_RO const char drips_name[] = "emblems/emblem-16-drips";
+
+constexpr uint32_t F_255 = 0x437f0000u, F_FULL_TURN = 0x40c90fdbu;   // 255, 2 pi
+
+[[gnu::always_inline]] inline bool loaded(const uint8_t *texture) { return texture && texture[0x10]; }
+
+// Gets a picture that all layers share. A loaded one is kept: an earlier layer may need it.
+U3X_FN static bool get_shared(uintptr_t b, const char *name, uint8_t *&texture) {
+    if (loaded(texture)) return true;
+    uint8_t *found = u3h_emb_cache(b, name);
+    if (!loaded(found)) return false;
+    texture = found;
+    return true;
+}
+
+[[gnu::always_inline]] inline int32_t entry_count(const uint8_t *list) { return list ? rd<int32_t>(list, 0) : 0; }
+
+// The entry of a list that a layer's byte stands for.
+[[gnu::always_inline]] inline uint32_t choose(const uint8_t *list, uint8_t byte) {
+    const int32_t count = entry_count(list);
+    return count > 0 ? byte % static_cast<uint32_t>(count) : 0;
+}
+
+// From `low` at byte 0 to `high` at byte 255, evenly.
+[[gnu::always_inline]] inline uint32_t between(uint32_t low, uint32_t high, uint8_t byte) {
+    return f_div(f_add(f_mul(low, f_from_int(255 - byte)), f_mul(high, f_from_int(byte))), F_255);
+}
+
+}  // namespace emblem_layer
+
+namespace r2_G57 { namespace g57a {
+
+U3X_FN void plan_layer(uintptr_t b, void *s, uint32_t sl, uint32_t n, Layer &l, uint8_t *&mask_info,
+                       uint8_t *&drips_info) {
+    namespace el = ::emblem_layer;
+    uint8_t &failed = at<uint8_t>(b + 0x17c3442);
+    const bool net_player = at<int32_t>(b + 0x17c34a0) >= 0;
+    const uint8_t *data = reinterpret_cast<const uint8_t *>(b + (net_player ? 0x17c346c : 0x17c3448) + 8 * n);
+    l.data = data;
+    l.plan = 0;
+
+    const uint8_t *pictures = u3h_emb_h(b, s, 0x1b67e60 + 0x18 * n);
+    const uint32_t picture = el::choose(pictures, data[0]);
+
+    // The game loads one picture at a time and forgets what it is asked for meanwhile, so everything the emblem will want
+    // is asked for as early as possible: the layer's own picture, then the shared ones, needed by this layer or not.
+    uint8_t *texture = nullptr;
+    if (picture) {
+        texture = game_call<uint8_t *>(b + 0x66bc30, reinterpret_cast<uint8_t *>(b + 0x17c3440), static_cast<int32_t>(n));
+    }
+    const bool spray_there = el::get_shared(b, el::spray_name, mask_info);
+    if (!picture) return;   // an empty layer
+
+    // Something is not loaded yet: leave the layer out for now and have the emblem painted again later.
+    if (!el::loaded(texture) || (sl && !spray_there)) {
+        failed = 1;
+        return;
+    }
+    l.plan = 1;
+    l.texture = texture;
+
+    const bool drips_there = el::get_shared(b, el::drips_name, drips_info);
+    const uint8_t *entries = rd<const uint8_t *>(pictures, 8);
+    const uint8_t *drips = sl && entries ? rd<const uint8_t *>(entries, 0x18 * picture + 0x10) : nullptr;
+    if (drips) {
+        if (drips_there) {
+            l.plan = 3;
+            l.decals = drips;
+        } else {
+            failed = 1;   // painted without its drips until they are there
+        }
+    }
+
+    l.angle = f_div(f_mul(el::F_FULL_TURN, f_from_int(data[1])), el::F_255);
+    const uint8_t *sizes = u3h_emb_h(b, s, 0x1b67ee0 + 0x18 * n);
+    l.scale = sizes ? el::between(rd<uint32_t>(sizes, 0), rd<uint32_t>(sizes, 4), data[2]) : 0;
+
+    const uint8_t *colours = u3h_emb_h(b, s, 0x1b67ec0);
+    const uint8_t *palette = el::entry_count(colours) > 0 ? rd<const uint8_t *>(colours, 8) : nullptr;
+    const uint8_t *colour = palette ? palette + 12 * el::choose(colours, data[4]) : nullptr;
+    l.red = colour ? rd<uint32_t>(colour, 0) : 0;
+    l.green = colour ? rd<uint32_t>(colour, 4) : 0;
+    l.blue = colour ? rd<uint32_t>(colour, 8) : 0;
+}
+
+} }  // namespace r2_G57::g57a
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 5. What a hat does, and how the player card shows it
+
+extern "C" uint8_t *u3h_ext(void);
+extern "C" uint8_t *u3h_np119(void);
+extern "C" uint8_t *u3x_netgame_cur(uintptr_t base, void *s);
+extern "C" uint8_t *u3x_stat_icon(uintptr_t base, void *s, uint32_t stat, uint32_t value);
+extern "C" uint8_t *u3x_sym_table(void *s, uint32_t id);
+extern "C" U3X_FN void u3x_hat_mods(uintptr_t base, void *s, uint8_t *player);
+extern "C" U3X_FN uint8_t *u3x_hat_icon(uintptr_t base, void *s, uint8_t *player, int32_t i);
+
+namespace worn_items {
+
+constexpr uint32_t MODIFIER_TABLE = 0xb8a3581bu;
+constexpr uintptr_t GET_LOOK = 0x784b20, GET_ITEM = 0x9952a0;
+
+// How the two game functions begin in the game version they are known in.
+U3X_RO const uint8_t look_begins[12] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x89, 0xfb, 0x40, 0x0f};
+U3X_RO const uint8_t item_begins[12] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
+
+[[gnu::always_inline]] inline uint32_t &note(uint32_t n) { return *reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450 + 4 * n); }
+
+U3X_FN static bool begins_with(uintptr_t function, const uint8_t (&bytes)[12]) {
+    for (uint32_t i = 0; i < 12; ++i)
+        if (at<const uint8_t>(function + i) != bytes[i]) return false;
+    return true;
+}
+
+[[gnu::always_inline]] inline bool known_version(uintptr_t base) {
+    return begins_with(base + GET_LOOK, look_begins) && begins_with(base + GET_ITEM, item_begins);
+}
+
+// A net player can play without the effects of hats.
+U3X_FN static bool switched_off(uintptr_t base, const uint8_t *player) {
+    const uintptr_t address = reinterpret_cast<uintptr_t>(player);
+    for (uint32_t k = 0; k < 10; ++k)
+        if (address == base + 0x17cb3f0 + 0x9c0 * k) return u3h_np119()[8 * k + 5] != 0;
+    return false;
+}
+
+[[gnu::always_inline]] inline const uint8_t *look_of(uintptr_t base, uint8_t *player) {
+    return game_call<const uint8_t *>(base + GET_LOOK, player, uint32_t{0});
+}
+
+// The item the player wears as this part (0 = the hat), or null.
+[[gnu::always_inline]] inline const uint8_t *worn(uintptr_t base, const uint8_t *look, uint32_t part) {
+    return game_call<const uint8_t *>(base + GET_ITEM, uint64_t{0}, uint32_t{look[0]}, uint32_t{look[1]}, part, uint32_t{look[2 + part]});
+}
+
+// The player's list of modifiers has 16 places.
+[[gnu::always_inline]] inline uint32_t &list_length(uint8_t *player) { return *reinterpret_cast<uint32_t *>(player + 0x84c); }
+
+// Puts one modifier (stat, value) at the end of the player's list; false when the list is full.
+U3X_FN static bool add_modifier(uint8_t *player, const uint8_t *pair, uint32_t part) {
+    if (list_length(player) >= 16) return false;
+    uint8_t *entry = player + 0x850 + 16 * static_cast<uintptr_t>(list_length(player)++);
+    uint32_t *words = reinterpret_cast<uint32_t *>(entry);
+    words[0] = rd<uint32_t>(pair, 0);
+    words[1] = rd<uint32_t>(pair, 4);
+    words[2] = part + 2;
+    entry[0xc] = 4;
+    entry[0xd] = 0;
+    return true;
+}
+
+// Adds all that an item brings; it can have several rows in the table. False when something found no place.
+U3X_FN static bool add_item(uint8_t *player, const uint8_t *table, uint32_t item, uint32_t part) {
+    const uint8_t *row = rd<const uint8_t *>(table, 8);
+    bool all = true;
+    for (int32_t r = rd<int32_t>(table, 0); r > 0; --r, row += 16) {
+        const uint8_t *pair = rd<const uint8_t *>(row, 8);
+        if (rd<uint32_t>(row, 0) != item || !pair) continue;
+        for (int32_t p = rd<int32_t>(row, 4); p > 0; --p, pair += 8)
+            if (!add_modifier(player, pair, part)) all = false;
+    }
+    return all;
+}
+
+// Gives a net player what the worn items bring, on top of what the game has put into the list.
+extern "C" U3X_FN void u3x_hat_mods(uintptr_t base, void *s, uint8_t *player) {
+    if (!player || (note(0) & 0x40u) || !known_version(base) || switched_off(base, player)) return;
+    if (!at<uint8_t>(base + 0x17d5c61) || !at<uint32_t>(base + 0x17d1868)) return;   // no multiplayer, no match
+    const uint8_t *game_kind = u3x_netgame_cur(base, s);
+    if (game_kind && rd<uint32_t>(game_kind, 0x6c)) return;
+    if (!game_call<uint8_t>(base + 0x73fbc0, base + 0x17cb060)) return;
+    const uint8_t *table = u3x_sym_table(s, MODIFIER_TABLE);
+    if (!table) return;
+    ++note(48);
+
+    const uint8_t *look = look_of(base, player);
+    if (!look || !rd<const uint8_t *>(table, 8)) return;
+    const uint32_t before = list_length(player);
+    bool all = true;
+    for (uint32_t part = 0; part < 5; ++part) {
+        const uint8_t *item = worn(base, look, part);
+        if (item && !add_item(player, table, rd<uint32_t>(item, 0), part)) all = false;
+    }
+    note(47) += list_length(player) - before;
+    if (!all) ++note(49);
+}
+
+// The picture for effect `i` of the worn hat on the player card.
+extern "C" U3X_FN uint8_t *u3x_hat_icon(uintptr_t base, void *s, uint8_t *player, int32_t i) {
+    if (!player || !known_version(base) || switched_off(base, player)) return nullptr;
+    const uint8_t *table = u3x_sym_table(s, MODIFIER_TABLE);
+    const uint8_t *rows = table ? rd<const uint8_t *>(table, 8) : nullptr;
+    const uint8_t *look = rows ? look_of(base, player) : nullptr;
+    const uint8_t *hat = look ? worn(base, look, 0) : nullptr;
+    if (!hat) return nullptr;
+
+    const int32_t row_count = rd<int32_t>(table, 0);
+    for (int32_t r = 0; r < row_count; ++r) {
+        const uint8_t *row = rows + 16 * static_cast<uintptr_t>(r);
+        if (rd<uint32_t>(row, 0) != rd<uint32_t>(hat, 0)) continue;
+        const uint8_t *pairs = rd<const uint8_t *>(row, 8);
+        if (!pairs || i < 0 || i >= rd<int32_t>(row, 4)) return nullptr;
+        const uint8_t *pair = pairs + 8 * static_cast<uintptr_t>(i);
+        return u3x_stat_icon(base, s, rd<uint32_t>(pair, 0), rd<uint32_t>(pair, 4));
+    }
+    return nullptr;
+}
+
+}  // namespace worn_items
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 6. Load a taunt before it is played
+
+extern "C" uint8_t *u3h_ext(void);
+extern "C" const char *u3h_taunt_row_name(uint32_t row);
+extern "C" int u3h_mp_code_is(uintptr_t base, uint32_t offset, const char *hex);
+extern "C" U3X_FN void u3x_taunt_want(uintptr_t base, uint32_t id);
+
+namespace taunt_package {
+
+constexpr uint32_t PACKAGE_HASH = 0x10e95b0, ASK_FOR_PACKAGE = 0x10ebb90, GET_TABLE = 0x11f31b0;
+
+// How the three game functions begin in the game version they are known in.
+U3X_RO const char hash_begins[] = "554889e54157415641554154";
+U3X_RO const char ask_begins[] = "554889e54157415653504989";
+U3X_RO const char table_begins[] = "554889e54156534883ec1049";
+
+struct Request {
+    uint64_t package;
+    uint32_t taunt;
+    uint16_t zero;
+    uint8_t soon;
+    uint8_t zeros[9];
+};
+static_assert(sizeof(Request) == 0x18 && __builtin_offsetof(Request, soon) == 0xe);
+
+[[gnu::always_inline]] inline uint32_t &note(uint32_t n) { return *reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450 + 4 * n); }
+
+// The taunt's row in the game's table; 0 = there is none.
+U3X_FN static uint32_t find_row(uintptr_t base, uint32_t id) {
+    const uint8_t *table = game_call<const uint8_t *>(base + GET_TABLE, 0xb2b6e512u, 0x4240ef2eu, 0u);
+    const uint8_t *rows = table ? rd<const uint8_t *>(table, 8) : nullptr;
+    const uint32_t count = rows ? rd<uint32_t>(table, 0) : 0;
+    for (uint32_t row = 1; row < count; ++row)
+        if (rd<uint32_t>(rows, 12 * static_cast<uintptr_t>(row)) == id) return row;
+    return 0;
+}
+
+// The name must give the id again, else another package would be loaded.
+U3X_FN static bool name_fits(uintptr_t base, const char *name, uint32_t id) {
+    const uintptr_t name_id = at<uintptr_t>(base + 0x1702720);
+    return name && name_id && game_call<uint32_t>(name_id, uint64_t{0}, name, uint64_t{0}) == id;
+}
+
+extern "C" U3X_FN void u3x_taunt_want(uintptr_t base, uint32_t id) {
+    if (id == 0x0e69839du) return;   // "no taunt"
+    if (!u3h_mp_code_is(base, PACKAGE_HASH, hash_begins) || !u3h_mp_code_is(base, ASK_FOR_PACKAGE, ask_begins) ||
+        !u3h_mp_code_is(base, GET_TABLE, table_begins)) return;
+    const uint32_t row = find_row(base, id);
+    if (!row) return;
+    const char *name = u3h_taunt_row_name(row);
+    if (!name_fits(base, name, id)) {
+        ++note(34);
+        return;
+    }
+    const Request request = {game_call<uint64_t>(base + PACKAGE_HASH, name), id, 0, 1, {}};
+    game_call<void>(base + ASK_FOR_PACKAGE, reinterpret_cast<void *>(base + 0x1afcf10), static_cast<const void *>(&request));
+    ++note(32);
+    note(33) = id;
+}
+
+}  // namespace taunt_package
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 7. The character in the lobby puts on the chosen kit
+
+extern "C" uint8_t *u3x_s16_char(uintptr_t base, uint8_t *cm);
+extern "C" int u3x_h01_loaded(uintptr_t base, uint32_t id);
+extern "C" uint32_t u3h_crc_sid(const char *text);
+extern "C" volatile uint32_t *u3h_s16_diag(void);
+extern "C" U3X_FN void u3x_h01_redress(uintptr_t base, uint8_t *cm);
+
+namespace lobby_kit {
+
+U3X_RO const char player_kind[] = "Player";
+
+constexpr int32_t LAST_PART = 10;
+
+// The entry of an object's function table.
+[[gnu::always_inline]] inline uintptr_t own_function(const void *object, uintptr_t entry) { return rd<uintptr_t>(rd<const void *>(object, 0), entry); }
+
+// Has the menu's user a character type on this side that can be dressed?
+U3X_FN static bool type_fits(uintptr_t base, uint8_t *cm, int32_t side) {
+    const int32_t user = at<uint8_t>(base + 0x17bde75) ? 1 : at<int32_t>(base + 0x17bf714);
+    const int32_t type = game_call<int32_t>(base + 0x995ec0, cm, user, side);
+    return type >= 0 && type <= 63;
+}
+
+// The name the player wants for a part, or null when nothing is wanted.
+[[gnu::always_inline]] inline const char *wanted_name(const uint8_t *cm, int32_t side, int32_t part) {
+    const uintptr_t name = rd<uintptr_t>(cm, 0xe00 + 0x58 * static_cast<uintptr_t>(side) + 8 * static_cast<uintptr_t>(part));
+    const bool address = name >= 0x10000 && name < (uintptr_t{1} << 47);
+    return address && at<const char>(name) ? reinterpret_cast<const char *>(name) : nullptr;
+}
+
+// Puts on all wanted parts that are loaded, takes the others off and has the model built with the last one. Returns
+// the parts that are wanted but not loaded yet, one bit for each.
+U3X_FN static uint32_t dress(uintptr_t base, const uint8_t *cm, int32_t side, uint8_t *character) {
+    uint32_t missing = 0;
+    for (int32_t part = 0; part <= LAST_PART; ++part) {
+        const char *name = wanted_name(cm, side, part);
+        if (name && !u3x_h01_loaded(base, u3h_crc_sid(name))) {
+            missing |= 1u << part;
+            name = nullptr;
+        }
+        if (!name) name = reinterpret_cast<const char *>(base + 0x13ac250);   // the empty text
+        game_call<void>(base + (part == LAST_PART ? 0xbcb7c0 : 0xbc8630), character, name, part);
+    }
+    return missing;
+}
+
+// Tells the object that moves the model that it has a new one.
+U3X_FN static void announce_model(uint8_t *character) {
+    void *mover = game_call<void *>(own_function(character, 0x1f8), static_cast<void *>(character));
+    if (ptr_ok(mover)) game_call<void>(own_function(mover, 0x38), mover, 0x80e056d1u);
+}
+
+extern "C" U3X_FN void u3x_h01_redress(uintptr_t base, uint8_t *cm) {
+    cm[0x104c] = 0;   // before everything else: a request that comes in during the work is for the next frame
+    volatile uint32_t *notes = u3h_s16_diag();
+    uint8_t *character = u3x_s16_char(base, cm);
+    if (!character || rd<uint32_t>(character, 0x30) != u3h_crc_sid(player_kind)) {
+        notes[7] = notes[7] + 1;
+        return;
+    }
+    const int32_t side = rd<int32_t>(cm, 0);
+    if (side != 0 && side != 1) return;
+    if ((ext_eb()[2] & 0x08000000u) && !type_fits(base, cm, side)) return;
+
+    game_call<void>(base + 0x9964d0, cm);   // the chosen skin and colours go into the character first: the model needs them
+    const uint32_t missing = dress(base, cm, side, character);
+    announce_model(character);
+    game_call<void>(base + 0x9965e0, cm);   // the colours, onto the new model
+
+    notes[3] = notes[3] + 1;
+    notes[5] = (notes[5] & 0xffffu) | missing << 16;
+    notes[14] = notes[14] | 0x80000000u;
+}
+
+}  // namespace lobby_kit
+// ===== r2 end emblem-look/part.cpp =====
 
 namespace r2_G59 {
 // ===== r2 begin G59/part_3.cpp =====
@@ -26554,54 +26707,25 @@ extern "C" U3X_FN void u3x_s16_tick(uintptr_t base) {
 
 namespace r2_G60 {
 // ===== r2 begin G60/part_a.cpp =====
-// G60 part A: round screen slot state machine, per-frame entry, callee check, film HUD fade setter.
-// Written from spec G60_round_screen.md (sections 3, 4.1, 4.2, 4.5, 4.6, 7).
+// G60 part A: the per-frame entry of the round screen and the callee check.
+// Written from spec G60_round_screen.md (section 5).
 
 // ---- functions of other groups / the C part (prototypes as the spec gives them)
-extern "C" int32_t u3h_pm_type(uintptr_t base, void *s);
-extern "C" int u3h_pm_coop(uintptr_t base, void *s);
 extern "C" void u3h_ol01_tick(uintptr_t base);
 extern "C" void u3h_rc_auto_tick(uintptr_t base);
-extern "C" uint8_t *u3x_rp_h(const uint8_t *handle);
-extern "C" int u3x_rp_dead(const uint8_t *record);
-extern "C" void u3x_r19_draw(uintptr_t base, void *s, uint8_t *obj, int scr);   // part B
+extern "C" void u3x_r19_tick(uintptr_t base, void *s, uint8_t *obj, int scr);
+extern "C" void u3x_r19_draw(uintptr_t base, void *s, uint8_t *obj, int scr);
 
 namespace g60a {
 
-// image offsets (game facts, spec 3)
-constexpr uintptr_t NGM = 0x17cb060;           // net game manager
+// image offsets (game facts)
 constexpr uintptr_t ROUND_OBJ = 0x17dd670;     // round-screen object of screen 0; + 0x74 per screen
 constexpr uintptr_t MP_BYTE = 0x17d5c61;
-constexpr uintptr_t SECOND_PRESENT = 0x17d7b06;
-constexpr uintptr_t SECOND_STATE = 0x17f2fc0;
-constexpr uintptr_t SELECT_OFF = 0x17d7ab4;
-constexpr uintptr_t FORCE_RESULTS = 0x17d7aa4;
-constexpr uintptr_t SELECT_FILM_GATE = 0x17c5b70;
-constexpr uintptr_t SELECT_ZERO_WORD = 0x17b4a68;
-constexpr uintptr_t FRAME_TIME = 0x17b4a90 + 0x11c;
-constexpr uintptr_t PROC_HANDLE = 0x1b3ee38;
-constexpr uintptr_t PAD_OBJ = 0x16e2fa0;
-constexpr uintptr_t MENU_SCR0 = 0x17bd080;
-constexpr uintptr_t MENU_SCR1 = 0x17bfa10;
-constexpr uintptr_t HUD0_FADE_PTR = 0x1805fa0 + 0x220;
 
-constexpr uintptr_t FN_SWITCH = 0x796640;
-constexpr uintptr_t FN_EVENT = 0x1197380;
-
-// ids (string ids of the names in the comments)
-constexpr uint32_t ST_REWIND = 0x1f574fac;     // "Rewind"
-constexpr uint32_t ST_LEAVE = 0x9f514949;      // "Leave"
-constexpr uint32_t EV_WATCH = 0x8a87d1da;      // "get-watch-player-index"
-constexpr uint32_t EV_SHOW_HUD = 0xf498c2b5;   // "get-show-hud"
-constexpr uint32_t EV_FREE_CAM = 0xe68ae001;   // "get-free-cam"
+// page of slot 3 (string id)
 constexpr uint32_t SLOT3_PAGE = 0xf650325d;
 
-constexpr uint32_t F_FOUR = 0x40800000;
-constexpr uint32_t F_TWO = 0x40000000;
-constexpr uint32_t F_ZERO = 0;
-constexpr uint32_t SIGN = 0x80000000u;
-
-// callee check (spec 3.2): our own guard values = first u32 of each function this group calls
+// callee check: our own guard values = first u32 of each function this group calls
 struct Callee { uint32_t off, first; };
 constexpr uint32_t PROLOGUE = 0xe5894855;      // push rbp; mov rbp, rsp
 U3X_RO const Callee callees[] = {
@@ -26612,139 +26736,6 @@ U3X_RO const Callee callees[] = {
 // private variables (zero at load, never reset)
 U3X_BSS uint8_t callee_result;      // 0 unchecked, 1 all as expected, 2 one differs
 U3X_BSS uint8_t slot3_page_set[2];  // per screen
-
-// slot n field offsets in the round-screen object
-constexpr uintptr_t on_at(int n) { return 0x08 + 24 * n; }
-constexpr uintptr_t alpha_at(int n) { return 0x0c + 24 * n; }
-constexpr uintptr_t speed_at(int n) { return 0x10 + 24 * n; }
-
-[[gnu::always_inline]] inline bool f_nan(uint32_t a) { return (a & 0x7fffffffu) > 0x7f800000u; }
-[[gnu::always_inline]] inline bool f_ge(uint32_t a, uint32_t b) { return !f_nan(a) && !f_nan(b) && !f_less(a, b); }
-
-// the net game process (may be null), resolved anew at each use
-U3X_FN uint8_t *proc(uintptr_t base) { return u3x_rp_h(reinterpret_cast<const uint8_t *>(base + PROC_HANDLE)); }
-
-// process state id: P -> +0x80 -> +0 -> +0x10, u32 at +0x18; 0 when any pointer is bad
-U3X_FN uint32_t state_of(const uint8_t *p) {
-    if (!ptr_ok(p)) return 0;
-    const uint8_t *a = rd<const uint8_t *>(p, 0x80);
-    if (!ptr_ok(a)) return 0;
-    const uint8_t *b = rd<const uint8_t *>(a, 0);
-    if (!ptr_ok(b)) return 0;
-    const uint8_t *c = rd<const uint8_t *>(b, 0x10);
-    if (!ptr_ok(c)) return 0;
-    return rd<uint32_t>(c, 0x18);
-}
-
-U3X_FN bool rewinding(uintptr_t base) { return state_of(proc(base)) == ST_REWIND; }
-
-// send an event to the net game process; true when it answered (value in *out)
-U3X_FN bool query(uintptr_t base, uint32_t id, uint64_t *out) {
-    alignas(16) uint64_t result[3];
-    alignas(16) uint64_t box[4][3];
-    for (int i = 0; i < 3; i++) {
-        result[i] = 0;
-        for (int k = 0; k < 4; k++) box[k][i] = 0;
-    }
-    game_call<void>(base + FN_EVENT, &result[0], static_cast<void *>(nullptr), id, proc(base), &box[0][0], &box[1][0],
-                    &box[2][0], &box[3][0]);
-    *out = result[0];
-    return result[2] != 0;
-}
-
-// the game's slot switch, held back for slots 1..3 "on" when eb[0] bit 0x80 is set
-U3X_FN void sw(uintptr_t base, uint8_t *obj, uint32_t slot, bool on, bool sound) {
-    uint32_t *eb = ext_eb();
-    if (slot != 0 && on && (eb[0] & 0x80)) {
-        eb[188] += 1;
-        return;
-    }
-    game_call<void>(base + FN_SWITCH, obj, slot, on ? 1u : 0u, sound ? 1u : 0u);
-}
-
-// on flags cleared directly: slots 3, 0, 1, 2
-U3X_FN void all_off(uint8_t *obj) {
-    obj[on_at(3)] = 0;
-    obj[on_at(0)] = 0;
-    obj[on_at(1)] = 0;
-    obj[on_at(2)] = 0;
-}
-
-// on flags cleared directly: slots 0, 1, 3
-U3X_FN void clear3(uint8_t *obj) {
-    obj[on_at(0)] = 0;
-    obj[on_at(1)] = 0;
-    obj[on_at(3)] = 0;
-}
-
-U3X_FN void end_board(uintptr_t base, void *s, uint8_t *obj) {
-    if (u3h_pm_type(base, s) == 10) sw(base, obj, 3, true, false);
-    else all_off(obj);
-}
-
-// slot 2 off, then slot 3 off or the end board when co-op (the "5" phase 2)
-U3X_FN void phase2_five(uintptr_t base, void *s, uint8_t *obj) {
-    sw(base, obj, 2, false, false);
-    if (u3h_pm_coop(base, s) == 0) sw(base, obj, 3, false, false);
-    else end_board(base, s, obj);
-}
-
-// row S2, steps B1 to B6: dead flag, slots 3 and 0 off after a state 5, Select toggle
-U3X_FN void running_round(uintptr_t base, void *s, uint8_t *obj, int scr, bool mp) {
-    uint8_t *ngm = reinterpret_cast<uint8_t *>(base + NGM);
-    uint8_t *trk = rd<uint8_t *>(ngm, 0x370 + 8 * static_cast<uintptr_t>(scr));
-    if (!ptr_ok(trk)) trk = nullptr;
-    const bool film = rd<uint8_t>(ngm, 0x6a24) != 0;
-
-    if (film) {
-        uint64_t v;
-        obj[0] = 0;
-        if (query(base, EV_WATCH, &v)) {
-            const uint32_t i = static_cast<uint32_t>(v);
-            if (mp && i <= 9 && u3x_rp_dead(ngm + 0x390 + 0x9c0 * static_cast<uintptr_t>(i))) obj[0] = 1;
-        }
-        if (!query(base, EV_SHOW_HUD, &v) || static_cast<uint8_t>(v) == 0) obj[0] = 0;
-        if (rewinding(base)) obj[0] = 0;
-    } else {
-        obj[0] = (trk == nullptr || u3x_rp_dead(trk)) ? 1 : 0;
-    }
-
-    if (trk && mp && u3h_pm_coop(base, s) != 0 && rd<int32_t>(trk, 0x21c) == 1 && rd<int32_t>(trk, 0x600) != 0)
-        obj[0] = 0;
-
-    if (rd<int32_t>(obj, 0x68) == 5) {
-        sw(base, obj, 3, false, false);
-        sw(base, obj, 0, false, false);
-    }
-
-    // B6 reads the film byte afresh: the calls above may have changed it
-    if (at<uint8_t>(base + SELECT_OFF) == 0 &&
-        (rd<uint8_t>(ngm, 0x6a24) == 0 || at<uint8_t>(base + SELECT_FILM_GATE) == 0)) {
-        const uint8_t *menu = reinterpret_cast<const uint8_t *>(base + (scr != 0 ? MENU_SCR1 : MENU_SCR0));
-        const uint8_t *padobj = at<const uint8_t *>(base + PAD_OBJ);
-        const uint8_t *pad = ptr_ok(padobj) ? padobj + 0x7e0 + 0x1d8 * static_cast<uintptr_t>(scr) : nullptr;
-        if (pad && !(rd<uint32_t>(menu, 0x08) != 0 && rd<uint32_t>(menu, 0x0c) == 1) &&
-            !(rd<uint32_t>(pad, 0x9c) & 0x2) && (rd<uint32_t>(pad, 0x94) & 0x100000) &&
-            at<uint64_t>(base + SELECT_ZERO_WORD) == 0) {
-            *reinterpret_cast<uint32_t *>(obj + speed_at(0)) = F_TWO;
-            sw(base, obj, 0, obj[on_at(0)] == 0, true);
-            ext_eb()[185] += 1;
-        }
-    }
-}
-
-// alpha step of the four slots (spec 4.2.3), single precision per operation
-U3X_FN void alpha_step(uintptr_t base, uint8_t *obj) {
-    const uint32_t step = f_mul(at<uint32_t>(base + FRAME_TIME), F_FOUR);
-    for (int n = 0; n < 4; n++) {
-        uint32_t d = f_mul(step, rd<uint32_t>(obj, speed_at(n)));
-        if (obj[on_at(n)] == 0) d ^= SIGN;
-        uint32_t v = f_add(rd<uint32_t>(obj, alpha_at(n)), d);
-        if (!f_ge(v, F_ZERO)) v = F_ZERO;
-        if (f_ge(f_sub(v, F_ONE), F_ZERO)) v = F_ONE;
-        *reinterpret_cast<uint32_t *>(obj + alpha_at(n)) = v;
-    }
-}
 
 }  // namespace g60a
 
@@ -26762,74 +26753,6 @@ extern "C" U3X_FN int u3x_r19_callees(uintptr_t base) {
         }
     }
     return callee_result == 1 ? 1 : 0;
-}
-
-extern "C" U3X_FN void u3x_r19_tick(uintptr_t base, void *s, uint8_t *obj, int scr) {
-    using namespace g60a;
-    const bool mp = at<uint8_t>(base + MP_BYTE) != 0;
-    const bool split = mp && (at<uint8_t>(base + SECOND_PRESENT) != 0 || at<int32_t>(base + SECOND_STATE) == 3);
-    if (!split && scr != 0) return;
-
-    ext_eb()[181] += 1;
-    uint8_t *ngm = reinterpret_cast<uint8_t *>(base + NGM);
-    const int32_t r = rd<int32_t>(ngm, 0x6808);
-    const int32_t type = u3h_pm_type(base, s);
-
-    // phase 1 picks the row; phase 2 follows from the row and R
-    if (type != 12 && r == 2) {
-        running_round(base, s, obj, scr, mp);
-        sw(base, obj, 2, false, false);
-        sw(base, obj, 3, false, false);
-    } else if (type != 12 && r == 5 && !rewinding(base)) {
-        if (rd<int32_t>(ngm, 0x6810) != 3 && u3h_pm_coop(base, s) == 0) {
-            sw(base, obj, 0, true, false);
-        } else if (u3h_pm_type(base, s) == 10) {
-            sw(base, obj, 3, true, false);
-        }
-        phase2_five(base, s, obj);
-    } else {
-        if (type == 12) {
-            all_off(obj);
-        } else {
-            // row SX: slot 0 shows the board while the process is leaving an ended match of mode 3 or 8
-            const uint8_t *p = proc(base);
-            const int32_t md = rd<int32_t>(ngm, 0x680c);
-            sw(base, obj, 0, p != nullptr && state_of(p) == ST_LEAVE && (md == 3 || md == 8), false);
-        }
-        switch (r) {
-        case 3:
-            if (obj[0x6c] != 0) {
-                clear3(obj);
-                sw(base, obj, 2, true, false);
-            } else {
-                sw(base, obj, 2, false, false);
-            }
-            sw(base, obj, 3, false, false);
-            break;
-        case 4:
-            sw(base, obj, 2, false, false);
-            end_board(base, s, obj);
-            break;
-        case 5:
-            phase2_five(base, s, obj);
-            break;
-        default:
-            sw(base, obj, 2, false, false);
-            sw(base, obj, 3, false, false);
-            break;
-        }
-    }
-
-    // common tail
-    if (at<uint8_t>(base + FORCE_RESULTS) != 0) {
-        clear3(obj);
-        sw(base, obj, 2, true, false);
-    }
-    uint64_t v;
-    if (query(base, EV_FREE_CAM, &v) && static_cast<uint8_t>(v) != 0) all_off(obj);
-    alpha_step(base, obj);
-    *reinterpret_cast<int32_t *>(obj + 0x68) = r;
-    ext_eb()[190] = rd<uint32_t>(obj, alpha_at(0));
 }
 
 extern "C" U3X_FN int u3x_r19_frame(uintptr_t base, void *s) {
@@ -26854,261 +26777,454 @@ extern "C" U3X_FN int u3x_r19_frame(uintptr_t base, void *s) {
     return 0;
 }
 
-// film HUD fade: five stores into screen 0's HUD fade object (pointer not checked)
-extern "C" U3X_FN void u3x_rp_hud_fade(uintptr_t base, uint32_t a, uint32_t b, uint32_t c, uint32_t i, uint8_t by) {
-    uint8_t *f = at<uint8_t *>(base + g60a::HUD0_FADE_PTR);
-    *reinterpret_cast<uint32_t *>(f + 0x14) = c;
-    *reinterpret_cast<uint32_t *>(f + 0x04) = i;
-    f[0x08] = by;
-    *reinterpret_cast<uint32_t *>(f + 0x0c) = a;
-    *reinterpret_cast<uint32_t *>(f + 0x10) = b;
-}
 // ===== r2 end G60/part_a.cpp =====
 }  // namespace r2_G60
 
 namespace r2_G60 {
-// ===== r2 begin G60/part_b.cpp =====
-// G60 part B: the round screen's overlay draw (spec G60_round_screen.md, sections 4.3, 4.4, 3.5).
-// Draws the menu page of the highest visible slot of a round-screen object over the running game.
+// December 2026, written from spec/G60_round_screen.md only; copy: reimpl2/G60/redone.cpp
+// ===== r2 begin round-board/part.cpp =====
+// round-board: the board between rounds, and the fade of the film HUD.
+//   u3x_r19_tick     which boards of a screen are open, and how far they have faded in or out
+//   u3x_r19_draw     draws the visible board over the running game
+//   u3x_rp_hud_fade  hands the wanted fade of the HUD to the game (scope view in film playback)
+// Appended to the helper's C++ part: the tools of CONVENTIONS.h are in scope. Floats are 32-bit patterns (no SSE).
 
-// ---- other groups and the C part (prototypes as the spec gives them)
+extern "C" int32_t u3h_pm_type(uintptr_t base, void *s);
+extern "C" int u3h_pm_coop(uintptr_t base, void *s);
+extern "C" int u3x_rp_dead(const uint8_t *record);
+extern "C" uint8_t *u3x_rp_h(const uint8_t *handle);
 extern "C" uint32_t u3h_crc_sid(const char *name);
 
-namespace g60b {
+namespace round_board {
 
-// image offsets: game functions
-constexpr uintptr_t FN_LAYOUT = 0x624500;
-constexpr uintptr_t FN_FRAME = 0x627520;
-constexpr uintptr_t FN_INPUT_STATE = 0x658050;
-constexpr uintptr_t FN_PAD_COMMANDS = 0x10dda70;
-constexpr uintptr_t FN_FADE_QUAD = 0x63c430;
+// ---- shared by the tick and the drawing
 
-// image offsets: game data
-constexpr uintptr_t NGM = 0x17cb060;
-constexpr uintptr_t NO_OVERLAY = 0x17b4a5f;
-constexpr uintptr_t CLOCK = 0x17b4a90;          // +0x114 s32 ticks of 1/300 s, +0x11c f32 frame time
-constexpr uintptr_t PAD_OBJECT = 0x16e2fa0;
-constexpr uintptr_t MENU_SCREEN0 = 0x17bd080;
-constexpr uintptr_t MENU_USER = 0x17c23a0;
-constexpr uintptr_t FADE_STRENGTH = 0x16e8110;
+// One menu page that can lie over the running game.
+struct Slot {
+    uint8_t open;
+    uint32_t visibility;   // float: 0 = not to be seen, 1 = fully there
+    uint32_t speed;        // float
+    uint8_t darkens;       // the background gets darker behind this page
+    uint32_t page;         // id of the menu page
+    int32_t opened_at;     // the game's own
+};
+static_assert(sizeof(Slot) == 24 && __builtin_offsetof(Slot, darkens) == 0x0c && __builtin_offsetof(Slot, page) == 0x10);
 
-// float patterns
-constexpr uint32_t F_ZERO = 0x00000000u;
-constexpr uint32_t F_MINUS_ONE = 0xbf800000u;
-constexpr uint32_t F_TWENTY = 0x41a00000u;
-constexpr uint32_t F_300 = 0x43960000u;
-constexpr uint32_t F_1280 = 0x44a00000u;
-constexpr uint32_t F_720 = 0x44340000u;
+enum : uint32_t { SCOREBOARD, UNUSED, RESULTS, ELIMINATION, SLOTS };
 
-// The joypad commands that stay enabled while a page is drawn (3.5): eight names, NUL-separated, ended by an empty
-// name. Their words are the string ids of the names.
-U3X_RO const char pad_cmd_names[] =
-    "medal-streak\0look\0look-press\0melee-attack\0melee-attack-hold\0melee-attack-release\0melee-attack-repeat\0"
-    "buddy-up\0";
-// Pad command 9 (3.5): its name is unknown (spec 8, question 1), so its word cannot be generated from a name; it is
-// the only word of the list given by value.
-constexpr uint32_t PAD_CMD_9 = 0xc1e54d53u;
+// The board object of one screen.
+struct Board {
+    uint8_t dead;
+    alignas(8) Slot slot[SLOTS];
+    int32_t last_state;
+    uint8_t results_ready;
+};
+static_assert(__builtin_offsetof(Board, slot) == 0x08 && __builtin_offsetof(Board, last_state) == 0x68 &&
+              __builtin_offsetof(Board, results_ready) == 0x6c);
 
-// layout output buffer of 0x320 bytes (2.3)
-U3X_BSS uint8_t layout_out[0x320];
-
-U3X_FN uint32_t &eb(int i) { return ext_eb()[i]; }
-
-// "Valid entry E of object O" (3.2): the function pointer, or 0 when there is none.
-U3X_FN uintptr_t valid_entry(const uint8_t *o, uintptr_t e) {
-    if (!ptr_ok(o)) return 0;
-    const uint8_t *table = rd<const uint8_t *>(o, 0);
-    if (!ptr_ok(table)) return 0;
-    const uintptr_t fn = rd<uintptr_t>(table, e);
-    return ptr_ok(reinterpret_cast<const void *>(fn)) ? fn : 0;
+// Clears a block of whole 8-byte words. Volatile, so that the compiler does not turn it into a call to memset.
+[[gnu::always_inline]] inline void clear(void *block, uint32_t bytes) {
+    volatile uint64_t *word = static_cast<volatile uint64_t *>(block);
+    for (uint32_t i = 0; i < bytes / 8; ++i) word[i] = 0;
 }
 
-// The draw context passed to the page and its children (4.4 step 5).
-struct alignas(16) Context {
-    uint64_t part;           // +0x00 menu + 0x10
-    uint32_t xf[10];         // +0x08 transform
-    uint32_t rect[4];        // +0x30 screen rectangle
-    uint32_t seconds;        // +0x40 game clock in seconds (f32)
-    uint8_t open;            // +0x44
-    uint8_t pad0[3];
-    uint32_t user_word;      // +0x48 menu u32 +0x13fc
-    uint32_t pad1;
-};
-static_assert(sizeof(Context) == 0x50);
-static_assert(__builtin_offsetof(Context, rect) == 0x30);
-static_assert(__builtin_offsetof(Context, seconds) == 0x40);
-static_assert(__builtin_offsetof(Context, user_word) == 0x48);
-
-struct UpdateRecord {
-    uint64_t menu;
-    int32_t state;
-    uint32_t frame_time;
-};
-static_assert(sizeof(UpdateRecord) == 16);
-
-// CHILDREN (4.4): draw the page's children, the focused one last over the fade quad.
-U3X_FN void draw_children(uintptr_t base, const uint8_t *page, Context *ctx) {
-    int32_t n = rd<int32_t>(page, 0xac);
-    if (n < 0) n = 0;
-    uint8_t *const *kids = rd<uint8_t *const *>(page, 0xb0);
-    if (n > 64 || (n > 0 && !ptr_ok(kids))) {
-        eb(183) += 1;
-        return;
-    }
-    uint8_t *focus = nullptr;
-    for (int32_t i = 0; i < n; ++i) {
-        uint8_t *c = kids[i];
-        if (ptr_ok(c) && rd<uint8_t>(c, 8) != 0) { focus = c; break; }
-    }
-    for (int32_t i = 0; i < n; ++i) {
-        uint8_t *c = kids[i];
-        if (c == focus) continue;
-        if (const uintptr_t fn = valid_entry(c, 0x18)) game_call<void>(fn, c, static_cast<void *>(nullptr), ctx);
-    }
-    const uint32_t saved = at<uint32_t>(base + FADE_STRENGTH);
-    at<uint32_t>(base + FADE_STRENGTH) = F_ONE;
-    game_call<void>(base + FN_FADE_QUAD, static_cast<void *>(nullptr), static_cast<void *>(nullptr));
-    if (focus) {
-        if (const uintptr_t fn = valid_entry(focus, 0x18)) game_call<void>(fn, focus, static_cast<void *>(nullptr), ctx);
-    }
-    at<uint32_t>(base + FADE_STRENGTH) = saved;
+// The game's record of a pad, or null when there is no pad object.
+[[gnu::always_inline]] inline uint8_t *pad_record(uintptr_t base, uint32_t pad) {
+    uint8_t *pads = at<uint8_t *>(base + 0x16e2fa0);
+    return ptr_ok(pads) ? pads + 0x7e0 + 0x1d8 * pad : nullptr;
 }
 
-// PAGE DRAW (4.4): find the page with this id in the menu, update it and draw it with its children.
-U3X_FN void page_draw(uintptr_t base, uint8_t *menu, uint32_t id, uint32_t alpha, uint32_t x, uint32_t y) {
-    if (rd<uint32_t>(menu, 0x08) != 0) {
-        eb(183) += 1;
-        return;
-    }
-    uint8_t *page = nullptr;
-    for (int i = 0; i < 160; ++i) {
-        uint8_t *p = rd<uint8_t *>(menu, 0x390 + 8 * static_cast<uintptr_t>(i));
-        if (!p) break;
-        if (ptr_ok(p) && rd<uint32_t>(p, 0x10) == id) { page = p; break; }
-    }
-    if (!page || !valid_entry(page, 0x10) || !valid_entry(page, 0x30)) {
-        eb(183) += 1;
-        return;
-    }
+// ---- 1. the tick
 
-    const uint32_t g = rd<uint8_t>(menu, 0xdf5);
-    at<uint32_t>(base + MENU_USER) = g;
-    *reinterpret_cast<uint32_t *>(menu + 0x2694) = g;
+enum : int32_t { TYPE_ELIMINATION = 10, TYPE_TWELVE = 12 };
+enum : int32_t { ROUND_RUNS = 2, ROUND_OVER = 3, AFTER_ROUND = 4, LAST_STAGE = 5 };
 
-    // draw context: zeroed, then the fields; the transform is the identity-with-alpha combined with the offset one
-    Context ctx;
-    {
-        volatile uint64_t *w = reinterpret_cast<volatile uint64_t *>(&ctx);
-        for (unsigned i = 0; i < sizeof(Context) / 8; ++i) w[i] = 0;
+// What the boards of one screen depend on in this frame.
+struct Round {
+    uint8_t *net_game;   // the process that runs the net game, or null
+    int32_t type, state, last_state;
+    bool coop, film;
+    bool ready;       // the round is over and its results are ready
+    bool rewinding;   // the match goes back to its start
+    bool leaving;     // the player is on the way out of the match
+    bool last_step;   // the step word is 3
+};
+
+// The answer of a game process to a question.
+struct Answer {
+    bool given;
+    uint64_t value;
+    [[gnu::always_inline]] bool yes() const { return given && (value & 0xff) != 0; }
+};
+
+enum : uint32_t { WATCHED_PLAYER = 0x8a87d1da, FREE_CAMERA = 0xe68ae001, HUD_SHOWN = 0xf498c2b5 };
+
+U3X_FN Answer ask(uintptr_t base, uint8_t *process, uint32_t question) {
+    struct alignas(16) Value { uint64_t word[3]; } value[5];   // the result and four empty arguments
+    clear(value, sizeof value);
+    game_call<void>(base + 0x1197380, value[0].word, static_cast<void *>(nullptr), question, process, value[1].word,
+                    value[2].word, value[3].word, value[4].word);
+    return {value[0].word[2] != 0, value[0].word[0]};
+}
+
+// The id of the state a process is in; 0 when it has none.
+U3X_FN uint32_t state_id(const uint8_t *process) {
+    if (!ptr_ok(process)) return 0;
+    const uint8_t *p = rd<const uint8_t *>(process, 0x80);
+    if (!ptr_ok(p)) return 0;
+    p = rd<const uint8_t *>(p, 0);
+    if (!ptr_ok(p)) return 0;
+    p = rd<const uint8_t *>(p, 0x10);
+    return ptr_ok(p) ? rd<uint32_t>(p, 0x18) : 0;
+}
+
+U3X_FN void look_at_round(Round &r, uintptr_t base, void *s, const Board &board) {
+    uint8_t *process = u3x_rp_h(reinterpret_cast<const uint8_t *>(base + 0x1b3ee38));
+    r.net_game = ptr_ok(process) ? process : nullptr;
+    r.type = u3h_pm_type(base, s);
+    r.coop = u3h_pm_coop(base, s) != 0;
+    r.state = at<int32_t>(base + 0x17d1868);
+    r.last_state = board.last_state;
+    r.film = at<uint8_t>(base + 0x17d1a84) != 0;
+    r.ready = r.state == ROUND_OVER && board.results_ready != 0;
+    r.last_step = at<int32_t>(base + 0x17d1870) == 3;
+    const uint32_t id = state_id(r.net_game);
+    const int32_t mode = at<int32_t>(base + 0x17d186c);
+    r.rewinding = id == 0x1f574fac;
+    r.leaving = id == 0x9f514949 && (mode == 3 || mode == 8);
+}
+
+// Opens and closes the pages of one screen.
+struct Pages {
+    uintptr_t base;
+    Board *board;
+    bool only_scoreboard;   // setting: the results and the Elimination scoreboard never open
+
+    [[gnu::always_inline]] void turn(uint32_t slot, uint32_t open, uint32_t sound) {
+        game_call<void>(base + 0x796640, reinterpret_cast<uint8_t *>(board), slot, open, sound);
     }
-    ctx.part = reinterpret_cast<uint64_t>(menu + 0x10);
-    for (int i = 0; i < 4; ++i) ctx.xf[i] = f_mul(F_ONE, F_ONE);
-    ctx.xf[4] = f_mul(F_ONE, alpha);
-    ctx.xf[5] = f_add(F_ZERO, F_ZERO);
-    ctx.xf[6] = f_add(F_ZERO, F_ZERO);
-    ctx.xf[7] = f_mul(F_ONE, F_ONE);
-    ctx.xf[8] = f_add(x, F_ZERO);
-    ctx.xf[9] = f_add(y, F_ZERO);
-    ctx.rect[0] = 0;
-    ctx.rect[1] = 0;
-    ctx.rect[2] = F_1280;
-    ctx.rect[3] = F_720;
-    ctx.seconds = f_div(f_from_int(at<int32_t>(base + CLOCK + 0x114)), F_300);
-    ctx.open = 0;
-    ctx.user_word = rd<uint32_t>(menu, 0x13fc);
+    [[gnu::always_inline]] void open(uint32_t slot) {
+        if (only_scoreboard && slot >= RESULTS) ++ext_eb()[188];
+        else turn(slot, 1, 0);
+    }
+    [[gnu::always_inline]] void close(uint32_t slot) { turn(slot, 0, 0); }
+    // Without the game's own closing: a popup over the menu stays, no sound.
+    [[gnu::always_inline]] void close_quietly(uint32_t slot) { board->slot[slot].open = 0; }
+};
 
-    int32_t st = game_call<int32_t>(base + FN_INPUT_STATE, menu, uint64_t{0}, uint64_t{0});
-    if (st == 8) st = 5;
-    else if (st != 1 && st != 2) st = 0;
+// Did the player of this screen press Select, and may Select show the scoreboard now?
+U3X_FN bool select_pressed(uintptr_t base, uint32_t screen, bool film) {
+    const uint8_t *pad = pad_record(base, screen);
+    if (!pad || !(rd<uint32_t>(pad, 0x94) & 0x100000) || (rd<uint32_t>(pad, 0x9c) & 2)) return false;
+    const uint8_t *menu = reinterpret_cast<const uint8_t *>(base + (screen ? 0x17bfa10 : 0x17bd080));
+    const bool page_open = rd<uint32_t>(menu, 0x08) != 0 && rd<uint32_t>(menu, 0x0c) == 1;
+    const bool off_in_film = film && at<uint8_t>(base + 0x17c5b70) != 0;
+    return !page_open && !off_in_film && at<uint64_t>(base + 0x17b4a68) == 0 && at<uint8_t>(base + 0x17d7ab4) == 0;
+}
 
-    // joypad commands that stay enabled while the page is up
-    uint8_t *pads = at<uint8_t *>(base + PAD_OBJECT);
-    if (ptr_ok(pads)) {
-        alignas(16) uint32_t cmds[10];
-        const char *name = pad_cmd_names;
-        int k = 0;
-        while (*name) {
-            cmds[k++] = u3h_crc_sid(name);
-            while (*name) ++name;
-            ++name;
+// The scoreboard: the player's own while the round runs, shown by itself at the end of the match.
+U3X_FN void run_scoreboard(const Round &r, Pages &pages, uint32_t screen) {
+    if (r.type == TYPE_TWELVE) {
+        pages.close_quietly(SCOREBOARD);
+    } else if (r.state == ROUND_RUNS) {
+        if (r.last_state == LAST_STAGE) pages.close(SCOREBOARD);   // a new round starts without the board of the last one
+        if (select_pressed(pages.base, screen, r.film)) {
+            Slot &board = pages.board->slot[SCOREBOARD];
+            pages.turn(SCOREBOARD, board.open ? 0 : 1, 1);
+            board.speed = 0x40000000;   // 2.0: a board the player asked for comes and goes quickly
+            ++ext_eb()[185];
         }
-        cmds[k++] = PAD_CMD_9;
-        cmds[k] = 0;
-        const uint32_t n = g == 0 ? 2u : 3u;
-        game_call<void>(base + FN_PAD_COMMANDS, pads + 0x7e0 + 0x1d8 * static_cast<uintptr_t>(n), n, uint32_t{2},
-                        static_cast<uint32_t *>(cmds), uint32_t{0x24});
+    } else if (r.state == LAST_STAGE) {
+        if (r.rewinding) pages.close(SCOREBOARD);
+        else if (r.coop) pages.close_quietly(SCOREBOARD);
+        else if (!r.last_step) pages.open(SCOREBOARD);
+    } else if (!r.leaving) {
+        pages.close(SCOREBOARD);
+    } else {
+        // Somebody who leaves sees the scoreboard, unless another board has its turn.
+        pages.open(SCOREBOARD);
+        if (r.ready || (r.state == AFTER_ROUND && r.type != TYPE_ELIMINATION)) pages.close_quietly(SCOREBOARD);
     }
-
-    // activate, then update (entries read again at call time, no further check)
-    game_call<void>(rd<uintptr_t>(rd<const uint8_t *>(page, 0), 0x30), page, int32_t{1});
-    UpdateRecord rec;
-    rec.menu = reinterpret_cast<uint64_t>(menu);
-    rec.state = st;
-    rec.frame_time = at<uint32_t>(base + CLOCK + 0x11c);
-    game_call<void>(rd<uintptr_t>(rd<const uint8_t *>(page, 0), 0x10), page, &rec);
-
-    // layout, then the page's own frame with the rectangle the layout returned
-    {
-        volatile uint8_t *b = layout_out;
-        for (unsigned i = 0; i < sizeof(layout_out); ++i) b[i] = 0;
-    }
-    game_call<void>(base + FN_LAYOUT, page, &ctx, static_cast<uint8_t *>(layout_out));
-    alignas(16) uint32_t rect[4];
-    for (int i = 0; i < 4; ++i) rect[i] = rd<uint32_t>(layout_out, 4 * static_cast<uintptr_t>(i));
-    game_call<void>(base + FN_FRAME, page, static_cast<void *>(nullptr), &ctx, static_cast<void *>(ctx.xf),
-                    static_cast<uint32_t *>(rect));
-
-    draw_children(base, page, &ctx);
-
-    eb(182) += 1;
-    eb(184) = id;
 }
 
-}  // namespace g60b
+// The results of the round: there as soon as they are ready, until the next stage begins.
+U3X_FN void run_results(const Round &r, Pages &pages) {
+    if (r.type == TYPE_TWELVE) pages.close_quietly(RESULTS);   // laid out anew in every frame
+    if (r.ready) pages.open(RESULTS);
+    else if (r.type != TYPE_TWELVE) pages.close(RESULTS);
+}
 
-// 4.3: draw the highest visible slot of screen scr's round-screen object (only screen 0 is drawn).
-extern "C" U3X_FN void u3x_r19_draw(uintptr_t base, void *, uint8_t *obj, int scr) {
-    using namespace g60b;
-    if (at<uint8_t>(base + NO_OVERLAY) != 0) return;
-
-    uint8_t *slot = nullptr;
-    for (int n = 3; n >= 0; --n) {
-        uint8_t *sl = obj + 0x08 + 24 * n;
-        if ((rd<uint32_t>(sl, 4) & 0x7fffffffu) != 0) { slot = sl; break; }   // alpha != 0.0 (a NaN counts)
+// The scoreboard of Elimination: after the results of a round.
+U3X_FN void run_elimination(const Round &r, Pages &pages) {
+    const bool elimination = r.type == TYPE_ELIMINATION;
+    if (elimination && r.state == AFTER_ROUND) {
+        pages.open(ELIMINATION);
+        return;
     }
-    if (!slot) return;
-    if (scr != 0) {
-        eb(186) += 1;
+    // At the last step the page is laid out once more in every frame while it fades out.
+    if (elimination && r.state == LAST_STAGE && r.last_step && !r.rewinding) pages.open(ELIMINATION);
+
+    const bool quietly = r.type == TYPE_TWELVE || r.ready || r.state == AFTER_ROUND || (r.coop && r.state == LAST_STAGE);
+    if (quietly) pages.close_quietly(ELIMINATION);
+    else pages.close(ELIMINATION);
+}
+
+// Does the player of this screen (in a film: the watched player) count as dead?
+U3X_FN bool counts_as_dead(const Round &r, uintptr_t base, uint32_t screen) {
+    const uint8_t *own = at<const uint8_t *>(base + 0x17cb3d0 + 8 * screen);
+    const bool present = ptr_ok(own);
+    // A co-op hunter who has picked the next enemy to play is only between two lives.
+    if (r.coop && present && rd<int32_t>(own, 0x21c) == 1 && rd<int32_t>(own, 0x600) != 0) return false;
+    if (!r.film) return !present || u3x_rp_dead(own) != 0;
+
+    if (r.rewinding || !ask(base, r.net_game, HUD_SHOWN).yes()) return false;
+    const Answer watched = ask(base, r.net_game, WATCHED_PLAYER);
+    const uint32_t player = static_cast<uint32_t>(watched.value);
+    return watched.given && player < 10 &&
+           u3x_rp_dead(reinterpret_cast<const uint8_t *>(base + 0x17cb3f0 + uintptr_t{0x9c0} * player)) != 0;
+}
+
+// One frame of fading: towards 1 while the page is open, towards 0 while it is closed.
+U3X_FN void fade(Slot &slot, uint32_t frame_seconds) {
+    const uint32_t step = f_mul(f_mul(0x40800000, slot.speed), frame_seconds);   // 4.0 * speed * time
+    const uint32_t v = slot.open ? f_add(slot.visibility, step) : f_sub(slot.visibility, step);
+    slot.visibility = !f_less(0, v) ? 0 : f_less(v, F_ONE) ? v : F_ONE;
+}
+
+// ---- 2. the drawing
+
+// How a page stands on the screen while it comes or goes.
+struct Motion {
+    uint32_t opacity, strength, shift;   // floats; shift = down the screen
+};
+
+// An opening page comes quickly from above and settles gently, a closing one moves off downwards.
+[[gnu::always_inline]] inline Motion motion_of(const Slot &slot) {
+    const uint32_t v = slot.visibility;
+    if (!slot.open) {
+        const uint32_t strength = f_mul(v, v);
+        return {v, strength, f_mul(0x41a00000, f_sub(F_ONE, strength))};   // 20.0
+    }
+    const uint32_t rest = f_sub(F_ONE, v), missing = f_mul(rest, rest);
+    return {v, f_sub(F_ONE, missing), f_mul(0xc1a00000, missing)};   // -20.0
+}
+
+// What the game's drawing functions want to know about where and how to draw.
+struct alignas(16) Context {
+    uint64_t menu_part;
+    uint32_t colour[4], opacity;
+    uint32_t zero[2];
+    uint32_t size, shift_x, shift_y;
+    uint32_t screen[4];
+    uint32_t seconds;
+    uint32_t off;
+    uint32_t menu_word;
+    uint32_t rest;
+};
+static_assert(sizeof(Context) == 0x50 && __builtin_offsetof(Context, colour) == 0x08 &&
+              __builtin_offsetof(Context, size) == 0x24 && __builtin_offsetof(Context, screen) == 0x30 &&
+              __builtin_offsetof(Context, menu_word) == 0x48);
+
+U3X_FN void fill_context(Context &c, uintptr_t base, uint8_t *menu, const Motion &motion) {
+    clear(&c, sizeof c);
+    c.menu_part = reinterpret_cast<uint64_t>(menu + 0x10);
+    for (uint32_t &part : c.colour) part = F_ONE;
+    c.opacity = motion.opacity;
+    c.size = F_ONE;
+    c.shift_y = motion.shift;
+    c.screen[2] = 0x44a00000;   // 1280.0
+    c.screen[3] = 0x44340000;   // 720.0
+    c.seconds = f_div(f_from_int(at<int32_t>(base + 0x17b4ba4)), 0x43960000);   // 300.0 ticks per second
+    c.menu_word = rd<uint32_t>(menu, 0x13fc);
+}
+
+// A function from the table of a page or a child; 0 when it is missing.
+U3X_FN uintptr_t own_function(const uint8_t *object, uint32_t offset) {
+    const uint8_t *table = rd<const uint8_t *>(object, 0);
+    if (!ptr_ok(table)) return 0;
+    const void *function = rd<const void *>(table, offset);
+    return ptr_ok(function) ? reinterpret_cast<uintptr_t>(function) : 0;
+}
+
+U3X_FN uint8_t *find_page(const uint8_t *menu, uint32_t id) {
+    for (uint32_t i = 0; i < 160; ++i) {
+        uint8_t *page = rd<uint8_t *>(menu, 0x390 + 8 * i);
+        if (!page) break;
+        if (ptr_ok(page) && rd<uint32_t>(page, 0x10) == id) return page;
+    }
+    return nullptr;
+}
+
+// What the player cannot do while a board is drawn.
+U3X_RO const char blocked_commands[][24] = {"buddy-up",     "look",              "look-press",           "medal-streak",
+                                            "melee-attack", "melee-attack-hold", "melee-attack-release", "melee-attack-repeat"};
+
+U3X_FN void block_commands(uintptr_t base, uint32_t user) {
+    const uint32_t pad = user == 0 ? 2 : 3;
+    uint8_t *record = pad_record(base, pad);
+    if (!record) return;
+    uint32_t ids[9], count = 0;
+    for (const char *name : blocked_commands) ids[count++] = u3h_crc_sid(name);
+    ids[count++] = 0xc1e54d53;   // one more command, its name is not known
+    game_call<void>(base + 0x10dda70, record, pad, uint32_t{2}, static_cast<const uint32_t *>(ids), count);
+}
+
+U3X_FN void draw_child(uint8_t *child, Context &context) {
+    if (!ptr_ok(child)) return;
+    if (const uintptr_t draw = own_function(child, 0x18))
+        game_call<void>(draw, child, static_cast<void *>(nullptr), static_cast<void *>(&context));
+}
+
+// The parts of the page. The one with the focus lies on top, parted from the others by a layer of full strength.
+// It is drawn only there, also when the list names it more than once.
+U3X_FN void draw_children(uintptr_t base, const uint8_t *page, Context &context) {
+    const int32_t count = rd<int32_t>(page, 0xac);
+    uint8_t *const *children = rd<uint8_t *const *>(page, 0xb0);
+    if (count > 64 || (count > 0 && !ptr_ok(children))) {
+        ++ext_eb()[183];
         return;
     }
 
-    // easing of the fade: e is the eased alpha, y the vertical slide offset
-    const uint32_t a = rd<uint32_t>(slot, 4);
-    uint32_t e, k;
-    if (rd<uint8_t>(slot, 0) != 0) {
-        const uint32_t t = f_sub(F_ONE, a);
-        e = f_sub(F_ONE, f_mul(t, t));
-        k = f_mul(F_MINUS_ONE, F_TWENTY);
-    } else {
-        e = f_mul(a, a);
-        k = f_mul(F_ONE, F_TWENTY);
+    int32_t focused = 0;
+    while (focused < count && !(ptr_ok(children[focused]) && children[focused][8] != 0)) ++focused;
+
+    const uint8_t *const on_top = focused < count ? children[focused] : nullptr;
+    for (int32_t i = 0; i < count; ++i)
+        if (children[i] != on_top) draw_child(children[i], context);
+
+    // Read only now: the children drawn so far may have changed it, and what they leave there is kept.
+    uint32_t &layer_strength = at<uint32_t>(base + 0x16e8110);
+    const uint32_t before = layer_strength;
+    layer_strength = F_ONE;
+    game_call<void>(base + 0x63c430, static_cast<void *>(nullptr), static_cast<void *>(nullptr));
+    if (focused < count) draw_child(children[focused], context);
+    layer_strength = before;
+}
+
+// What a page wants to know in its update.
+struct alignas(16) Update {
+    uint64_t menu;
+    int32_t input;
+    uint32_t frame_seconds;
+};
+
+// The menu input as a page understands it.
+[[gnu::always_inline]] inline int32_t page_input(int32_t menu_input) {
+    return menu_input == 1 || menu_input == 2 ? menu_input : menu_input == 8 ? 5 : 0;
+}
+
+// Draws the menu page with this id over the game; false when it cannot be drawn now.
+U3X_FN bool draw_page(uintptr_t base, uint8_t *menu, uint32_t id, const Motion &motion) {
+    if (rd<uint32_t>(menu, 0x08) != 0) return false;   // a real menu page is up
+    uint8_t *page = find_page(menu, id);
+    if (!page) return false;
+    const uintptr_t update_page = own_function(page, 0x10), switch_page = own_function(page, 0x30);
+    if (!update_page || !switch_page) return false;
+
+    // The game functions below look up the user in these two places.
+    const uint32_t user = rd<uint8_t>(menu, 0xdf5);
+    at<uint32_t>(base + 0x17c23a0) = user;
+    *reinterpret_cast<uint32_t *>(menu + 0x2694) = user;
+
+    block_commands(base, user);   // before the page is on: it finds the commands blocked from its first frame
+    Update update;
+    update.menu = reinterpret_cast<uint64_t>(menu);
+    update.input = page_input(game_call<int32_t>(base + 0x658050, menu, uint64_t{0}, uint64_t{0}));
+    update.frame_seconds = at<uint32_t>(base + 0x17b4bac);
+
+    Context context;
+    fill_context(context, base, menu, motion);
+    alignas(16) uint8_t layout[0x320];   // starts with the rectangle of the page
+    clear(layout, sizeof layout);
+
+    game_call<void>(switch_page, page, int32_t{1});
+    game_call<void>(update_page, page, static_cast<void *>(&update));
+    game_call<void>(base + 0x624500, page, static_cast<void *>(&context), static_cast<uint8_t *>(layout));
+    game_call<void>(base + 0x627520, page, static_cast<void *>(nullptr), static_cast<void *>(&context),
+                    static_cast<void *>(context.colour), static_cast<void *>(layout));
+    draw_children(base, page, context);
+    return true;
+}
+
+}  // namespace round_board
+
+// Once per frame and screen: opens and closes the boards, notes whether the player is dead, and fades the boards.
+extern "C" U3X_FN void u3x_r19_tick(uintptr_t base, void *s, uint8_t *obj, int scr) {
+    using namespace round_board;
+    const bool two_players = at<uint8_t>(base + 0x17d7b06) != 0 || at<int32_t>(base + 0x17f2fc0) == 3;
+    if (scr == 1 && !two_players) return;
+
+    const uint32_t screen = scr == 1;
+    Board &board = *reinterpret_cast<Board *>(obj);
+    uint32_t *words = ext_eb();
+    Round round;
+    look_at_round(round, base, s, board);
+    Pages pages{base, &board, (words[0] & 0x80) != 0};
+
+    run_scoreboard(round, pages, screen);
+    run_results(round, pages);
+    run_elimination(round, pages);
+    if (at<uint8_t>(base + 0x17d7aa4) != 0) {   // test setting: always show the results
+        for (uint32_t slot = 0; slot < SLOTS; ++slot)
+            if (slot != RESULTS) pages.close_quietly(slot);
+        pages.open(RESULTS);
     }
-    const uint32_t y = f_mul(f_sub(F_ONE, e), k);
-    const uint32_t alpha = f_mul(a, F_ONE);
+    if (ask(base, round.net_game, FREE_CAMERA).yes())   // nothing may stand in the way of the free camera
+        for (uint32_t slot = 0; slot < SLOTS; ++slot) pages.close_quietly(slot);
 
-    uint8_t *menu = &at<uint8_t>(base + MENU_SCREEN0);
-    page_draw(base, menu, rd<uint32_t>(slot, 16), alpha, F_ZERO, y);
+    if (round.state == ROUND_RUNS && round.type != TYPE_TWELVE) board.dead = counts_as_dead(round, base, screen);
 
-    // background dim (also when the page draw was refused)
-    if (rd<uint8_t>(slot, 12) == 0) return;
-    if (at<uint8_t>(base + NGM + 0x6cb0) != 0) return;
-    if (rd<uint8_t>(menu, 0xdd4) == 0) {
-        *reinterpret_cast<uint32_t *>(menu + 0xdcc) = e;
+    const uint32_t frame_seconds = at<uint32_t>(base + 0x17b4bac);
+    for (Slot &slot : board.slot) fade(slot, frame_seconds);
+
+    board.last_state = round.state;
+    ++words[181];
+    words[190] = board.slot[SCOREBOARD].visibility;
+}
+
+// Once per frame and screen, after the tick: draws the board that is to be seen, also while it fades out.
+extern "C" U3X_FN void u3x_r19_draw(uintptr_t base, void *, uint8_t *obj, int scr) {
+    using namespace round_board;
+    const Board &board = *reinterpret_cast<const Board *>(obj);
+    const Slot *slot = nullptr;
+    for (const Slot &candidate : board.slot)
+        if (candidate.visibility << 1) slot = &candidate;   // not 0.0, whatever its sign; the highest slot wins
+    if (!slot || at<uint8_t>(base + 0x17b4a5f) != 0) return;
+
+    uint32_t *words = ext_eb();
+    if (scr == 1) {   // boards are drawn on screen 0 only
+        ++words[186];
+        return;
+    }
+
+    uint8_t *menu = reinterpret_cast<uint8_t *>(base + 0x17bd080);
+    const Motion motion = motion_of(*slot);
+    if (draw_page(base, menu, slot->page, motion)) {
+        ++words[182];
+        words[184] = slot->page;
+    } else {
+        ++words[183];
+    }
+
+    // The game darkens the background, unless somebody has asked for it in this frame already.
+    if (slot->darkens && at<uint8_t>(base + 0x17d1d10) == 0 && menu[0xdd4] == 0) {
+        *reinterpret_cast<uint32_t *>(menu + 0xdcc) = motion.strength;
         menu[0xdd4] = 1;
-        eb(187) += 1;
+        ++words[187];
     }
 }
-// ===== r2 end G60/part_b.cpp =====
+
+// Film playback: hands the wanted fade of the HUD to the game, bit for bit.
+extern "C" U3X_FN void u3x_rp_hud_fade(uintptr_t base, uint32_t a, uint32_t b, uint32_t c, uint32_t i, uint8_t by) {
+    uint8_t *hud_fade = at<uint8_t *>(base + 0x18061c0);
+    uint32_t *word = reinterpret_cast<uint32_t *>(hud_fade);
+    word[1] = i;
+    hud_fade[8] = by;
+    word[3] = a;
+    word[4] = b;
+    word[5] = c;
+}
+// ===== r2 end round-board/part.cpp =====
 }  // namespace r2_G60
 
 namespace r2_S07 {
@@ -29900,10 +30016,8 @@ namespace g32 {
 
 // ---- pages
 constexpr uint32_t PAGE_LAN_PROFILES = 0x4608c1adu;
-constexpr uint32_t PAGE_MULTIPLAYER = 0x53cbb5f2u;
 constexpr uint32_t PAGE_PLAYLISTS = 0x0b7714b5u;
 constexpr uint32_t PAGE_COMMUNITY = 0xdb53e8ffu;
-constexpr uint32_t PAGE_MATCHMAKING = 0xe35f0f1au;
 constexpr uint32_t PAGE_LOBBY = 0xb99a3235u;
 constexpr uint32_t PAGE_LAN_PARTIES = 0xbb3595bcu;
 constexpr uint32_t PAGE_MEDALS = 0xc98ee52au;
@@ -29911,7 +30025,6 @@ constexpr uint32_t PAGE_TREASURES = 0xda577facu;
 constexpr uint32_t PAGE_RECORDS = 0x6281f21fu;
 constexpr uint32_t PAGE_UNLOCKS = 0x0c3a3716u;
 constexpr uint32_t PAGE_MISSIONS = 0xdfdb36fau;
-constexpr uint32_t TAB_MATCHMAKING = 0xea2119f2u;
 
 // ---- the "no second user" dialog
 constexpr uint32_t TEXT_NO_SECOND_USER = 0x7c31f4d0u;
@@ -29928,7 +30041,6 @@ constexpr uint32_t ROW_FIND_GAME = 0x649e809au;
 constexpr uint32_t ROW_COMMUNITY = 0x8891e664u;
 
 // ---- catch-all actions
-constexpr uint32_t ACT_START_MATCH = 0xa0448333u;
 constexpr uint32_t ACT_PARTY_ROW_CLICK = 0x3406420cu;
 constexpr uint32_t ACT_MEDALS = 0x9db19163u;
 constexpr uint32_t ACT_TREASURES = 0xe9bce205u;
@@ -29947,11 +30059,7 @@ constexpr uint32_t ACT_DELETE_PROFILE_YES = 0xda18d7d3u;
 constexpr uint32_t ACT_REPORT_REASON_FIRST = 0x7ebae89cu;
 constexpr uint32_t REPORT_REASONS = 8;
 
-constexpr uint32_t MSG_MATCHMAKING_STARTS = 0x118;
-constexpr uint32_t NET_STATE_MATCHMAKING_STARTS = 20;
-
 // ---- game data (image offsets)
-constexpr uintptr_t G_CLOCK = 0x17b4ba4;
 constexpr uintptr_t G_MENU = 0x17bd080;
 constexpr uintptr_t G_UI_STATE = 0x17bd088;
 constexpr uintptr_t G_MENU_USER = 0x17bf714;
@@ -29960,34 +30068,21 @@ constexpr uintptr_t G_NET_GAME_MANAGER = 0x17cb060;
 constexpr uintptr_t G_NET_MENU_MODE = 0x17d603c;
 constexpr uintptr_t G_COOP_FLAG = 0x17d6065;
 constexpr uintptr_t G_MATCH_SESSION = 0x17d6420;
-constexpr uintptr_t G_PARTY_SESSION = 0x17dc298;
 constexpr uintptr_t G_PROFILES = 0x17dd610;
-constexpr uintptr_t G_NET_STATE = 0x1b68810;
-constexpr uintptr_t G_NET_STATE_TIME = 0x1b68814;
 constexpr uintptr_t G_HIGHLIGHTED_PROFILE = 0x1b6a400;
 
 // ---- game functions (image offsets)
-constexpr uintptr_t FN_MENU_SOUND = 0x651fa0;
-constexpr uintptr_t FN_REBUILD_HISTORY = 0x6530e0;
 constexpr uintptr_t FN_REFRESH_PLAYER = 0x6b7b30;
-constexpr uintptr_t FN_SET_TAB = 0x751aa0;
-constexpr uintptr_t FN_MENU_BACK = 0x652200;
 
 // ---- session fields and backend slots
 constexpr uintptr_t SES_BACKEND = 0x08;
-constexpr uintptr_t SES_ROOM = 0x18;
-constexpr uintptr_t SES_LEAVE_DONE = 0xc8;
-constexpr uintptr_t SES_OWN_MEMBER = 0x12e4;
-constexpr uintptr_t SES_HOST_MEMBER = 0x12e8;
-constexpr uintptr_t SES_LEAVE_ASKED = 0x1334;
 constexpr int SLOT_ATTACH = 3;
-constexpr int SLOT_LEAVE = 7;
 
 // ---- helper state block words
 constexpr uintptr_t EXT_COOP_WORDS = 0x100;
 constexpr uint32_t SWITCH_OFF = 2;   // bit 1 of ea[0] / ea[1]
 constexpr int EA_DELETE_SWITCH = 0, EA_119_SWITCH = 1, EA_QUITS = 37, EA_REPORT_HANDLER = 96;
-constexpr int EB_LOBBY_ACTION = 168, EB_START_MATCH = 169;
+constexpr int EB_LOBBY_ACTION = 168;
 
 // ---- state object fields
 constexpr uintptr_t S_ROW_PRESSED = 84;
@@ -30035,31 +30130,83 @@ U3X_FN void u3x_lobby_action(uintptr_t base, void *s, uint32_t action) {
     }
 }
 
-// 4.3 Start Match in an online party
-U3X_FN int u3x_start_match_catch(uintptr_t base, void *s, uint32_t id) {
-    using namespace g32;
-    if (id != ACT_START_MATCH) return 0;
-    ext_eb()[EB_START_MATCH]++;
-    uint8_t *party = reinterpret_cast<uint8_t *>(base + G_PARTY_SESSION);
-    uint8_t *match = reinterpret_cast<uint8_t *>(base + G_MATCH_SESSION);
-    const bool leader = rd<uint64_t>(party, SES_ROOM) == 0 ||
-                        rd<uint32_t>(party, SES_OWN_MEMBER) == rd<uint32_t>(party, SES_HOST_MEMBER);
-    if (leader) {
-        // tell the members which match room to follow, then let the game's net machine start matchmaking
-        uint64_t room = rd<uint8_t>(match, SES_LEAVE_DONE) != 0 ? rd<uint64_t>(match, SES_ROOM) : 0;
-        u3h_party_send(base, MSG_MATCHMAKING_STARTS, &room, 8);
-        at<uint32_t>(base + G_NET_STATE) = NET_STATE_MATCHMAKING_STARTS;
-        at<int32_t>(base + G_NET_STATE_TIME) = at<int32_t>(base + G_CLOCK);
-        if (can_show(s)) u3h_show(base, s, PAGE_MATCHMAKING, 0);
-        game_call<void>(base + FN_SET_TAB, PAGE_MATCHMAKING, TAB_MATCHMAKING);
-    } else {
-        party[SES_LEAVE_ASKED] = 1;
-        game_call<void>(base + FN_MENU_BACK, reinterpret_cast<void *>(base + G_MENU), static_cast<int32_t>(0));
+// December 2026, written from spec/S18_small_rest.md only; copy: reimpl2/S18/part.cpp
+// ===== r2 begin small-rest/part.cpp (4 of 9: Start Match) =====
+// ---- 4. "Start Match" in a party's lobby -----------------------------------------------------------------------------
+
+// "Start Match" in the lobby of a party. The leader starts the search for a match and tells the members to come along;
+// a member who chooses it leaves the party. Either way the player first gets out of the match room he may still be in.
+extern "C" int u3h_party_send(uintptr_t base, uint32_t message, const void *data, uint32_t length);
+extern "C" int u3h_show(uintptr_t base, void *s, uint32_t page, int silent);
+
+namespace lobby_go {
+
+constexpr uint32_t kAction = 0xa0448333u;
+constexpr uint32_t kSearchPage = 0xe35f0f1au;
+constexpr uint32_t kSearchTab = 0xea2119f2u;
+constexpr uint32_t kFollowMessage = 0x118;
+constexpr uint32_t kLookForMatch = 20;
+constexpr int kUseCounter = 169;   // word of eb[] that counts the uses of the entry
+constexpr int kLeaveRoomEntry = 7;
+
+// One of the game's two network sessions (match or party).
+struct Session {
+    uintptr_t address;
+
+    [[gnu::always_inline]] uint64_t room() const { return at<uint64_t>(address + 0x18); }
+    [[gnu::always_inline]] bool leaving() const { return at<uint8_t>(address + 0xc8) == 0; }
+    [[gnu::always_inline]] bool hosted_by_us() const { return at<uint32_t>(address + 0x12e4) == at<uint32_t>(address + 0x12e8); }
+
+    // Leaves the room through the backend; without a usable backend there is nothing to leave.
+    [[gnu::always_inline]] void leave_room() const {
+        void *const backend = at<void *>(address + 8);
+        if (!backend) return;
+        const uintptr_t *const functions = rd<const uintptr_t *>(backend, 0);
+        if (functions) game_call<int64_t>(functions[kLeaveRoomEntry], backend, reinterpret_cast<void *>(address));
     }
-    void *backend = rd<void *>(match, SES_BACKEND);
-    if (backend && rd<uintptr_t>(backend, 0) != 0) backend_slot(backend, SLOT_LEAVE, match);
+};
+
+// The member's side: ask to get out of the party and go back to the page before the lobby.
+[[gnu::always_inline]] inline void quit_party(uintptr_t base, Session party) {
+    at<uint8_t>(party.address + 0x1334) = 1;
+    game_call<void>(base + 0x652200, reinterpret_cast<void *>(base + 0x17bd080), int32_t{0});
+}
+
+// Tells the party which match room we are in, so that the members can come along (0 when we are just leaving it).
+[[gnu::always_inline]] inline void call_party(uintptr_t base, Session match) {
+    const uint64_t room = match.leaving() ? 0 : match.room();
+    u3h_party_send(base, kFollowMessage, &room, sizeof room);
+}
+
+// The leader's side: start looking for a match and show the search.
+[[gnu::always_inline]] inline void lead_search(uintptr_t base, void *s) {
+    at<int32_t>(base + 0x1b68814) = at<int32_t>(base + 0x17b4ba4);
+    at<uint32_t>(base + 0x1b68810) = kLookForMatch;
+
+    if (rd<void *>(s, 648)) u3h_show(base, s, kSearchPage, 0);
+    // after the page, which may have chosen a tab of its own
+    game_call<void>(base + 0x751aa0, kSearchPage, kSearchTab);
+}
+
+}  // namespace lobby_go
+
+extern "C" U3X_FN int u3x_start_match_catch(uintptr_t base, void *s, uint32_t id) {
+    using namespace lobby_go;
+    if (id != kAction) return 0;
+    ++ext_eb()[kUseCounter];
+
+    const Session match{base + 0x17d6420}, party{base + 0x17dc298};
+    const bool leader = !party.room() || party.hosted_by_us();
+
+    // the message goes first: it names the room, and members may be reached over the connections of the match
+    if (leader) call_party(base, match);
+    match.leave_room();
+
+    if (leader) lead_search(base, s);
+    else quit_party(base, party);
     return 1;
 }
+// ===== r2 end small-rest/part.cpp (4 of 9: Start Match) =====
 
 // 4.4 the lobby's Custom Game row
 U3X_FN void u3x_custom_game(uintptr_t base, void *s) {
@@ -30674,35 +30821,11 @@ namespace g33c {
 // the helper's state block
 constexpr uintptr_t EXT_IMAGE_BASE = 0x21b0;   // u64: image base for the natives (0 before they are linked)
 constexpr uintptr_t EXT_NATIVE     = 0x2218;   // u32 n[]: counters of the natives
-constexpr uintptr_t EXT_SPOTTED    = 0x2fe0;   // u32 h[]: counters of the spotted icon
 
-enum : uint32_t { N_WATER_CALLS = 1, N_WATER_ANSWER, N_ZIP_CALLS, N_ZIP_PLAYER, N_ZIP_QUEUED };
-enum : uint32_t { H_CALLS = 0, H_DRAWS, H_IMAGE, H_INDEX };
+enum : uint32_t { N_WATER_CALLS = 1, N_WATER_ANSWER };
 
 // game functions
 constexpr uintptr_t FN_CAMERA_UNDERWATER = 0x1221430;   // (s32 screen) -> u8
-constexpr uintptr_t FN_QUEUE_SETTING     = 0x12284e0;   // queues a change of a script setting -> queue entry
-constexpr uintptr_t FN_COMPARE_BYTE      = 0x12284c0;   // argument only: 1-byte compare
-constexpr uintptr_t FN_SET_SCALED        = 0x1228ca0;   // argument only: 4-byte scaled set
-constexpr uintptr_t FN_SET_BYTE          = 0x12284d0;   // argument only: 1-byte set
-constexpr uintptr_t FN_SYMBOL_DATA       = 0x11f2e30;   // (u32 symbol id) -> data or null
-constexpr uintptr_t FN_SPRITE_DRAW       = 0x11b8dd0;   // the HUD sprite draw
-
-// game data
-constexpr uintptr_t G_PLAYER_SETTINGS = 0x17fad00;   // 0x20 bytes per player; u8 +0xf = zipline disabled
-constexpr uintptr_t G_BLEND_WEIGHT    = 0x14481f0;   // float pattern: weight of a queued setting
-constexpr uintptr_t G_CLOCK           = 0x1b24b98;   // pointer; s32 +0x94 = tick count
-constexpr uintptr_t G_HUD             = 0x1806480;   // pointer: the HUD being drawn; s32 +0x1d0 = screen
-constexpr uintptr_t G_LOCAL_PLAYERS   = 0x17cb3d0;   // pointer per screen: the local net player
-constexpr uintptr_t G_IMAGE_DIRECTORY = 0x1b24bc8;   // pointer; +0x20 = pointer to the HUD image table
-
-// ids
-constexpr uint32_t EVENT_CANCEL_CHANGE = 0x309861e2;
-constexpr uint32_t EVENT_SET_VALUE     = 0x4d95edb1;
-constexpr uint32_t SYMBOL_HUD_SETTINGS = 0x9353ed16;
-
-// queue entry of FN_QUEUE_SETTING
-constexpr uintptr_t ENTRY_DUE = 0x10, ENTRY_PRIORITY = 0x28, ENTRY_FLAGS = 0x49;
 
 U3X_FN static uint32_t *ext_words(uintptr_t offset)
 {
@@ -30714,55 +30837,6 @@ U3X_FN static int32_t first_argument(int32_t argc, const uint64_t *argv)
 {
     if (argc <= 0 || !argv) return 0;
     return static_cast<int32_t>(static_cast<uint32_t>(argv[0]));
-}
-
-// a call block with every slot 0
-U3X_FN static void clear_call(GameCall *call)
-{
-    call->fn = 0;
-    for (int k = 0; k < 6; k++) call->i[k] = 0;
-    for (int k = 0; k < 5; k++) call->x[k] = 0;
-    for (int k = 0; k < 2; k++) call->s[k] = 0;
-    call->al = 0;
-}
-
-// two neighbouring 32-bit patterns as one 8-byte float slot (the first in the low half)
-U3X_FN static uint64_t pattern_pair(const uint8_t *p)
-{
-    return static_cast<uint64_t>(rd<uint32_t>(p, 0)) | (static_cast<uint64_t>(rd<uint32_t>(p, 4)) << 32);
-}
-
-// queues the 1-byte `value` for a script setting; result = the queue entry or null
-U3X_FN static uint8_t *queue_byte(uintptr_t image, uint32_t weight, uint32_t event, uint8_t *setting, uint8_t value,
-                                  uintptr_t set_function)
-{
-    uint8_t held = value;   // has to be valid only during the call
-    GameCall call;
-    clear_call(&call);
-    call.fn = image + FN_QUEUE_SETTING;
-    call.i[0] = event;
-    call.i[1] = reinterpret_cast<uintptr_t>(setting);
-    call.i[2] = reinterpret_cast<uintptr_t>(&held);
-    call.i[3] = 1;                                // size of the value in bytes
-    call.i[4] = image + FN_COMPARE_BYTE;
-    call.i[5] = image + set_function;
-    call.x[0] = weight;                           // float register 0; both stack arguments and al stay 0
-    return reinterpret_cast<uint8_t *>(u3x_k26_call(&call));
-}
-
-// position of `image` in the game's HUD image table; -1 when it is not there or there is no table
-U3X_FN static int32_t image_index(uintptr_t base, uint32_t image)
-{
-    const uint8_t *directory = at<const uint8_t *>(base + G_IMAGE_DIRECTORY);
-    if (!directory) return -1;
-    const uint8_t *table = rd<const uint8_t *>(directory, 0x20);
-    if (!table) return -1;
-    const uint32_t count = rd<uint16_t>(table, 2);
-    const uint8_t *entries = rd<const uint8_t *>(table, 8);
-    if (!count || !entries) return -1;
-    for (uint32_t k = 0; k < count; k++)
-        if (rd<uint32_t>(entries + 0x28 * static_cast<uintptr_t>(k), 8) == image) return static_cast<int32_t>(k);
-    return -1;
 }
 
 }  // namespace g33c
@@ -30780,84 +30854,127 @@ extern "C" U3X_FN int64_t u3x_native_underwater(int32_t argc, uint64_t *argv)
     return under ? 1 : 0;
 }
 
-// "player-disable-zipline": queues "zipline disabled" = 1 for the player given as first argument
-extern "C" U3X_FN int64_t u3x_native_disable_zipline(int32_t argc, uint64_t *argv)
-{
-    using namespace g33c;
-    uint32_t *n = ext_words(EXT_NATIVE);
-    n[N_ZIP_CALLS] += 1;
-    const uintptr_t image = rd<uint64_t>(u3h_ext(), EXT_IMAGE_BASE);
-    if (!image) return 0;
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (13 of 13: no zipline) =====
+// ---- 12. a level script keeps a player off the ziplines for a moment ----------------------------------------------------
+namespace {
+namespace no_ziplines {
 
-    const int32_t player = first_argument(argc, argv);
-    n[N_ZIP_PLAYER] = static_cast<uint32_t>(player);
-    // not range checked (kept): the player index is used as it comes
-    uint8_t *setting = reinterpret_cast<uint8_t *>(image + G_PLAYER_SETTINGS) + static_cast<int64_t>(player) * 0x20 + 0xf;
-    const uint32_t weight = at<uint32_t>(image + G_BLEND_WEIGHT);
+enum Kind : uint32_t { cancel_waiting = 0x309861e2u, set_value = 0x4d95edb1u };
 
-    // cancel the pending change (this call names the 4-byte scaled set for the 1-byte setting: kept)
-    if (uint8_t *entry = queue_byte(image, weight, EVENT_CANCEL_CHANGE, setting, 0, FN_SET_SCALED)) {
-        *reinterpret_cast<uint32_t *>(entry + ENTRY_PRIORITY) = 0;
-        entry[ENTRY_FLAGS] |= 8;
+// Asks the game to change the one-byte setting later on. Returns the new entry of its queue, or null when that is full.
+[[gnu::always_inline]] inline uint8_t *queue_change(uintptr_t base, Kind kind, uintptr_t setting, uint8_t value,
+                                                    uintptr_t writer) {
+    GameCall call = {};
+    call.fn = base + 0x12284e0;
+    call.i[0] = kind;
+    call.i[1] = setting;
+    call.i[2] = reinterpret_cast<uintptr_t>(&value);
+    call.i[3] = sizeof value;
+    call.i[4] = base + 0x12284c0;   // reads one byte
+    call.i[5] = base + writer;
+    call.x[0] = at<uint32_t>(base + 0x14481f0);
+    return reinterpret_cast<uint8_t *>(u3x_k26_call(&call));
+}
+
+[[gnu::always_inline]] inline void set_priority(uint8_t *entry, uint32_t priority) {
+    *reinterpret_cast<uint32_t *>(entry + 0x28) = priority;
+}
+
+}  // namespace no_ziplines
+}  // namespace
+
+extern "C" U3X_FN int64_t u3x_native_disable_zipline(int32_t argc, uint64_t *argv) {
+    using namespace no_ziplines;
+    uint8_t *ext = u3h_ext();
+    uint32_t *words = reinterpret_cast<uint32_t *>(ext + 0x2218);
+    words[3]++;
+    const uintptr_t base = rd<uint64_t>(ext, 0x21b0);
+    if (!base) return 0;
+
+    const int32_t player = argc > 0 && argv ? static_cast<int32_t>(argv[0]) : 0;
+    words[4] = static_cast<uint32_t>(player);
+    const uintptr_t setting = base + 0x17fad0f + static_cast<uintptr_t>(int64_t{player} * 0x20);
+
+    // what an earlier call left waiting goes away first, or it would undo this one
+    if (uint8_t *entry = queue_change(base, cancel_waiting, setting, 0, 0x1228ca0)) {
+        set_priority(entry, 0);
+        entry[0x49] |= 0x08;
     }
-
-    // queue the value 1
-    if (uint8_t *entry = queue_byte(image, weight, EVENT_SET_VALUE, setting, 1, FN_SET_BYTE)) {
-        entry[ENTRY_FLAGS] = static_cast<uint8_t>((entry[ENTRY_FLAGS] & 0xdb) | 4);
-        *reinterpret_cast<uint32_t *>(entry + ENTRY_PRIORITY) = 101;
-        const uint8_t *clock = at<const uint8_t *>(image + G_CLOCK);
-        const uint32_t tick = clock ? rd<uint32_t>(clock, 0x94) : 0;
-        *reinterpret_cast<uint32_t *>(entry + ENTRY_DUE) = 9 + tick;
-        n[N_ZIP_QUEUED] += 1;
+    if (uint8_t *entry = queue_change(base, set_value, setting, 1, 0x12284d0)) {
+        const uint8_t *clock = at<const uint8_t *>(base + 0x1b24b98);
+        const uint32_t now = clock ? rd<uint32_t>(clock, 0x94) : 0;
+        set_priority(entry, 101);
+        *reinterpret_cast<uint32_t *>(entry + 0x10) = now + 9;
+        entry[0x49] = static_cast<uint8_t>((entry[0x49] | 0x04) & ~0x20);
+        words[5]++;
     }
     return 0;
 }
+// ===== r2 end menu-bits/part.cpp (13 of 13: no zipline) =====
 
-// the HUD image PS3 shows while the local player of the screen being drawn is spotted
-extern "C" U3X_FN void u3x_hud_spotted(uintptr_t base)
-{
-    using namespace g33c;
-    uint32_t *h = ext_words(EXT_SPOTTED);
-    h[H_CALLS] += 1;
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (12 of 13: spotted) =====
+// ---- 11. the picture "you are spotted" ----------------------------------------------------------------------------------
+extern "C" uint8_t u3h_spot_flag(uintptr_t base, uint8_t *player);
 
-    const uint8_t *settings = game_call<const uint8_t *, uint32_t>(base + FN_SYMBOL_DATA, SYMBOL_HUD_SETTINGS);
-    if (!settings) return;
-    const uint8_t *object = rd<const uint8_t *>(settings, 0x78);
-    const uint8_t *hud = at<const uint8_t *>(base + G_HUD);
-    if (!object || !hud) return;
-    const int32_t screen = rd<int32_t>(hud, 0x1d0);
-    if (screen != 0 && screen != 1) return;
-    uint8_t *player = at<uint8_t *>(base + G_LOCAL_PLAYERS + 8 * static_cast<uintptr_t>(screen));
-    if (!player) return;
-    if (!u3h_spot_flag(base, player)) return;
-    const uint8_t *element = rd<const uint8_t *>(object, 0x158);
-    if (!element) return;
+namespace {
+namespace spotted {
 
-    // the element is drawn also when its image is not in the table (index -1: kept)
-    const uint32_t image = rd<uint32_t>(element, 4);
-    const int32_t index = image_index(base, image);
-    // the colour is copied before the counters are written
-    alignas(16) uint32_t colour[4];
-    for (int k = 0; k < 4; k++) colour[k] = rd<uint32_t>(element, 0x30 + 4 * static_cast<uintptr_t>(k));
-
-    h[H_IMAGE] = image;
-    h[H_INDEX] = static_cast<uint32_t>(index);
-    h[H_DRAWS] += 1;
-
-    GameCall call;
-    clear_call(&call);
-    call.fn = base + FN_SPRITE_DRAW;
-    call.i[1] = image;
-    call.i[2] = static_cast<uint32_t>(index);
-    call.i[3] = reinterpret_cast<uintptr_t>(colour);
-    call.i[4] = rd<int32_t>(element, 0x24) != 0 ? 1 : 0;
-    call.i[5] = 1;
-    call.x[0] = pattern_pair(element + 0x1c);                        // position x, y
-    call.x[1] = pattern_pair(element + 0x14);                        // width, height
-    call.x[2] = pattern_pair(element + 0x28);                        // direction pair
-    call.x[4] = static_cast<uint64_t>(F_ONE) << 32 | F_ONE;          // 1.0, 1.0
-    u3x_k26_call(&call);
+// The HUD's element for "spotted": which picture, where, how big and in which colour. Null when the level has none.
+[[gnu::always_inline]] inline const uint8_t *find_element(uintptr_t base) {
+    const uint8_t *settings = game_call<const uint8_t *>(base + 0x11f2e30, 0x9353ed16u);
+    const uint8_t *elements = settings ? rd<const uint8_t *>(settings, 0x78) : nullptr;
+    return elements ? rd<const uint8_t *>(elements, 0x158) : nullptr;
 }
+
+// the player whose half of the screen is being drawn, or null
+[[gnu::always_inline]] inline uint8_t *player_of_screen(uintptr_t base) {
+    const uint8_t *hud = at<const uint8_t *>(base + 0x1806480);
+    if (!hud) return nullptr;
+    const uint32_t screen = rd<uint32_t>(hud, 0x1d0);
+    return screen < 2 ? at<uint8_t *>(base + 0x17cb3d0 + 8 * screen) : nullptr;
+}
+
+}  // namespace spotted
+}  // namespace
+
+extern "C" U3X_FN void u3x_hud_spotted(uintptr_t base) {
+    using namespace spotted;
+    uint32_t *words = reinterpret_cast<uint32_t *>(u3h_ext() + 0x2fe0);
+    words[0]++;
+
+    const uint8_t *element = find_element(base);
+    if (!element) return;
+    uint8_t *player = player_of_screen(base);
+    if (!player || !u3h_spot_flag(base, player)) return;
+
+    const uint32_t picture = rd<uint32_t>(element, 0x04);
+    const uint8_t *pictures = at<const uint8_t *>(base + 0x1b24bc8);
+    const uint8_t *table = pictures ? rd<const uint8_t *>(pictures, 0x20) : nullptr;
+    const uint32_t entry = menu_bits::find_picture(table, picture);
+    alignas(16) uint32_t colour[4];
+    __builtin_memcpy(colour, element + 0x30, sizeof colour);
+    const bool from_middle = rd<int32_t>(element, 0x24) != 0;
+
+    GameCall draw = {};
+    draw.fn = base + 0x11b8dd0;
+    draw.i[1] = picture;
+    draw.i[2] = entry;
+    draw.i[3] = reinterpret_cast<uintptr_t>(colour);
+    draw.i[4] = from_middle;
+    draw.i[5] = 1;
+    draw.x[0] = menu_bits::read_u64(element + 0x1c);   // place
+    draw.x[1] = menu_bits::read_u64(element + 0x14);   // size
+    draw.x[2] = menu_bits::read_u64(element + 0x28);   // direction
+    draw.x[4] = uint64_t{F_ONE} << 32 | F_ONE;
+    u3x_k26_call(&draw);
+
+    words[1]++;
+    words[2] = picture;
+    words[3] = entry;
+}
+// ===== r2 end menu-bits/part.cpp (12 of 13: spotted) =====
 // ===== r2 end G33/part_c.cpp =====
 }  // namespace r2_G33
 namespace r2_G34 {
@@ -30881,7 +30998,6 @@ void u3h_stage_tick(uintptr_t base, void *s);
 void u3h_loadout_tick(uintptr_t base, void *s);
 // other groups
 uint8_t *u3x_netgame_cur(uintptr_t base, void *s);
-int32_t u3x_netgame_type(uintptr_t base, void *s);
 int u3x_pm_coop(uintptr_t base, void *s);
 // this group: functions that stay, and part B
 uint8_t *u3x_i01_md(uintptr_t base, uint8_t *m);
@@ -30890,12 +31006,9 @@ void u3x_i01_ngi_pop(uintptr_t base, int16_t keep);
 void u3x_i01_focus(uintptr_t base, void *s);
 // part A
 uint8_t *u3x_np_by_id(uintptr_t base, uint32_t id);
-uint8_t *u3x_i01_np_by_code(uintptr_t base, uint32_t id);
 int u3x_i01_self(uintptr_t base, uint8_t *m);
 void u3x_i01_rows(uintptr_t base);
-int32_t u3x_i01_type(uintptr_t base, void *s);
 uint32_t u3x_i01_colour(uintptr_t base, int32_t idx);
-int u3x_i01_strcmp(const uint8_t *a, const uint8_t *b);
 void u3x_i01_row_colour(uintptr_t base, void *s, int32_t *event, uint8_t *m, int guest, uint32_t row);
 int u3x_i01_party(uintptr_t base, int32_t *event, void *s, const char *selfname);
 // v7.228
@@ -30906,27 +31019,20 @@ namespace g34a {
 
 // image offsets
 constexpr uintptr_t NET_GAMES = 0x17cb060;      // the net game manager
-constexpr uintptr_t NET_MENU_MODE = 0x17d603c;  // 2 = custom game
-constexpr uintptr_t MATCH_SESSION = 0x17d6420;
 constexpr uintptr_t PARTY_SESSION = 0x17dc298;
 constexpr uintptr_t FN_TEAM_COLOURS = 0x7418e0;
-constexpr uintptr_t FN_PARTY_PLAYERS = 0x7a2b10;
-constexpr uintptr_t FN_TEAM_COUNT = 0x7210a0;
 
 // a session
-constexpr uintptr_t SES_ROOM = 0x18, SES_SLOTS = 0x680, SES_OWN_ID = 0x12e4, SES_HOST_ID = 0x12e8;
-constexpr uint32_t SLOT_COUNT = 10;
+constexpr uintptr_t SES_OWN_ID = 0x12e4;
 constexpr uintptr_t SLOT_SIZE = 0x120;
 // a member slot
-constexpr uintptr_t SLOT_IN_USE = 0x25, SLOT_ID = 0x2c, SLOT_CONN = 0x34;
+constexpr uintptr_t SLOT_ID = 0x2c, SLOT_CONN = 0x34;
 // a member's lobby data
-constexpr uintptr_t MD_TEAM = 9, MD_GUEST_ID = 0x19;
 // a net player record
-constexpr uintptr_t NP_FIRST = 0x390, NP_SIZE = 0x9c0, NP_ID = 0x1e4, NP_USER = 0x1e8, NP_TEAM = 0x21c;
+constexpr uintptr_t NP_FIRST = 0x390, NP_SIZE = 0x9c0;
 
 constexpr uint32_t MAX_ROWS = 20;
 constexpr uint32_t GUEST_ROW = 0x100;
-constexpr uint32_t NO_TEAM = 0xff;
 
 U3X_RO const char guest_suffix[] = {' ', '(', '1', ')', 0};
 U3X_RO const char empty_text[] = {0};
@@ -30952,8 +31058,6 @@ static_assert(__builtin_offsetof(PartyList, members) == 0x30 && __builtin_offset
 
 [[gnu::always_inline]] inline PartyList *party_list() { return static_cast<PartyList *>(u3h_i01_state()); }
 [[gnu::always_inline]] inline uint8_t *image(uintptr_t base, uintptr_t offset) { return reinterpret_cast<uint8_t *>(base + offset); }
-[[gnu::always_inline]] inline uint8_t *session_slot(uint8_t *session, uint32_t i) { return session + SES_SLOTS + i * SLOT_SIZE; }
-[[gnu::always_inline]] inline uint32_t shown_colour(uint32_t c) { return (c & 0xffffffu) | 0x80000000u; }
 [[gnu::always_inline]] inline bool focus_on() { return !(ext_eb()[1] & 0x20000u); }
 
 // the first net player record with that code
@@ -30962,23 +31066,6 @@ U3X_FN uint8_t *net_player(uintptr_t base, uint32_t code) {
     for (uint32_t i = 0; i < 10; i++) {
         uint8_t *np = image(base, NET_GAMES + NP_FIRST + i * NP_SIZE);
         if (u3h_np_code(np) == code) return np;
-    }
-    return nullptr;
-}
-
-// number of teams of the shown net game; the net game index is put back afterwards
-U3X_FN int32_t team_count(uintptr_t base) {
-    const int16_t keep = u3x_i01_ngi_push(base);
-    const int32_t n = game_call<int32_t>(base + FN_TEAM_COUNT, image(base, NET_GAMES));
-    u3x_i01_ngi_pop(base, keep);
-    return n;
-}
-
-// the in-use member of the match session that has the same name as m
-U3X_FN uint8_t *match_member(uintptr_t base, const uint8_t *m) {
-    for (uint32_t i = 0; i < SLOT_COUNT; i++) {
-        uint8_t *slot = session_slot(image(base, MATCH_SESSION), i);
-        if (rd<uint8_t>(slot, SLOT_IN_USE) && u3x_i01_strcmp(slot, m) == 0) return slot;
     }
     return nullptr;
 }
@@ -31029,74 +31116,129 @@ extern "C" {
 
 U3X_FN uint8_t *u3x_np_by_id(uintptr_t base, uint32_t id) { return g34a::net_player(base, id); }
 
-U3X_FN uint8_t *u3x_i01_np_by_code(uintptr_t base, uint32_t id) { return g34a::net_player(base, id); }
-
 // is this member this PC
 U3X_FN int u3x_i01_self(uintptr_t base, uint8_t *m) {
     using namespace g34a;
     return rd<uint32_t>(m, SLOT_ID) == rd<uint32_t>(image(base, PARTY_SESSION), SES_OWN_ID) ? 1 : 0;
 }
 
-// rebuild the member list (host, host's team, the others) and the rows (a member, then its second player)
-U3X_FN void u3x_i01_rows(uintptr_t base) {
-    using namespace g34a;
-    PartyList *const list = party_list();
-    uint8_t *const session = image(base, PARTY_SESSION);
-    // the counts live in the list state while the lists are rebuilt
-    list->member_count = 0;
-    list->row_count = 0;
-    list->d[0]++;
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (2 of 13: party rows) =====
+// ---- 1. the party list: the leader first, then the leader's team, then the others ------------------------------------
+extern "C" void *u3h_i01_state(void);
+extern "C" uint8_t *u3x_i01_md(uintptr_t base, uint8_t *slot);
+extern "C" uint8_t *u3h_ec_find_np(uintptr_t base, const uint8_t *slot, int32_t user);
 
-    if (rd<uint64_t>(session, SES_ROOM) == 0) {
-        // no party: the pseudo member stands for this PC
-        uint8_t *const pseudo = list->pseudo;
-        for (uintptr_t i = 0; i < SLOT_SIZE; i++) pseudo[i] = 0;
-        at<uint32_t>(reinterpret_cast<uintptr_t>(pseudo) + SLOT_ID) = rd<uint32_t>(session, SES_OWN_ID);
-        at<int32_t>(reinterpret_cast<uintptr_t>(pseudo) + SLOT_CONN) = -1;
-        list->members[list->member_count++] = pseudo;
+namespace {
+namespace party_rows {
+
+constexpr int slot_count = 10;
+constexpr uint32_t slot_size = 0x120;
+constexpr uint32_t second_player_row = 0x100;
+
+// Fills the list that the drawing and clicking code reads. Most of the list belongs to other code, so this knows only
+// the places it writes to, and nothing else is touched.
+class ListWriter {
+    enum Place : uint32_t {
+        times_built = 0x000,
+        rows_last_time = 0x004,
+        shown_slots = 0x030,   // addresses
+        shown_total = 0x080,
+        row_words = 0x084,
+        row_total = 0x0d4,
+        stand_in_slot = 0x0dc,
+    };
+    static_assert(shown_slots + slot_count * sizeof(uint8_t *) == shown_total);
+    static_assert(row_words + 2 * slot_count * sizeof(uint32_t) == row_total);
+
+    uint8_t *const start;
+    uint32_t members = 0, rows = 0;
+
+    [[gnu::always_inline]] uint32_t &word(uint32_t place) { return *reinterpret_cast<uint32_t *>(start + place); }
+
+public:
+    [[gnu::always_inline]] explicit ListWriter(void *list) : start(static_cast<uint8_t *>(list)) {}
+
+    [[gnu::always_inline]] uint8_t *stand_in() { return start + stand_in_slot; }
+    [[gnu::always_inline]] uint32_t shown() const { return members; }
+    [[gnu::always_inline]] uint8_t *shown_slot(uint32_t i) const { return rd<uint8_t *>(start, shown_slots + 8 * i); }
+
+    [[gnu::always_inline]] void show(uint8_t *slot) {
+        *reinterpret_cast<uint8_t **>(start + shown_slots + 8 * members++) = slot;
+    }
+    [[gnu::always_inline]] void add_row(uint32_t row) { word(row_words + 4 * rows++) = row; }
+    [[gnu::always_inline]] void finish() {
+        word(shown_total) = members;
+        word(row_total) = rows;
+        word(rows_last_time) = rows;
+        word(times_built)++;
+    }
+};
+
+// The number members are grouped by: the team in the running match, else the one chosen in the lobby, else 0.
+[[gnu::always_inline]] inline int32_t team_value(uintptr_t base, uint8_t *slot) {
+    const uint8_t *player = u3h_ec_find_np(base, slot, 0);
+    const int32_t match_team = player ? rd<int32_t>(player, 0x21c) : -1;
+    if (match_team != -1) return match_team;
+    const uint8_t *lobby = u3x_i01_md(base, slot);
+    return lobby ? lobby[0x09] : 0;
+}
+
+// Without a party the player still sees a row of their own; this slot stands for this PC then.
+[[gnu::always_inline]] inline void fill_stand_in(uint8_t *slot, uint32_t own_id) {
+    for (uint32_t i = 0; i < slot_size; i++) slot[i] = 0;
+    *reinterpret_cast<uint32_t *>(slot + 0x2c) = own_id;
+    *reinterpret_cast<int32_t *>(slot + 0x34) = -1;
+}
+
+// Puts the party's members into the list in the order they are shown.
+[[gnu::always_inline]] inline void list_members(uintptr_t base, uintptr_t session, ListWriter &list) {
+    const uint32_t leader_id = at<uint32_t>(session + 0x12e8);
+    uint8_t *used[slot_count];
+    int32_t team[slot_count];
+    int used_count = 0, leader = -1;
+    for (int i = 0; i < slot_count; i++) {
+        uint8_t *slot = reinterpret_cast<uint8_t *>(session + 0x680 + slot_size * static_cast<uint32_t>(i));
+        if (!slot[0x25]) continue;
+        if (rd<uint32_t>(slot, 0x2c) == leader_id) leader = used_count;
+        used[used_count] = slot;
+        team[used_count] = team_value(base, slot);
+        used_count++;
+    }
+    const int32_t leader_team = leader >= 0 ? team[leader] : 0;
+
+    if (leader >= 0) list.show(used[leader]);
+    for (int i = 0; i < used_count; i++)
+        if (i != leader && team[i] == leader_team) list.show(used[i]);
+    for (int i = 0; i < used_count; i++)
+        if (team[i] != leader_team) list.show(used[i]);
+}
+
+}  // namespace party_rows
+}  // namespace
+
+extern "C" U3X_FN void u3x_i01_rows(uintptr_t base) {
+    using namespace party_rows;
+    const uintptr_t session = base + 0x17dc298;
+    ListWriter list(u3h_i01_state());
+
+    const bool in_party = at<uint64_t>(session + 0x18) != 0;
+    if (in_party) {
+        list_members(base, session, list);
     } else {
-        uint8_t *slot[SLOT_COUNT];
-        int32_t team[SLOT_COUNT];
-        bool host[SLOT_COUNT];
-        uint32_t used = 0;
-        int32_t host_team = 0;
-        for (uint32_t i = 0; i < SLOT_COUNT; i++) {
-            uint8_t *const m = session_slot(session, i);
-            if (!rd<uint8_t>(m, SLOT_IN_USE)) continue;
-            // the team from the lobby data (team number), replaced by the net player's team (team index) when it has one
-            const uint8_t *const data = u3x_i01_md(base, m);
-            int32_t t = data ? rd<uint8_t>(data, MD_TEAM) : 0;
-            const uint8_t *const np = u3h_ec_find_np(base, m, 0);
-            if (np && rd<int32_t>(np, NP_TEAM) != -1) t = rd<int32_t>(np, NP_TEAM);
-            slot[used] = m;
-            team[used] = t;
-            // the host's member id is read anew for every slot, after the slot's two calls
-            host[used] = rd<uint32_t>(m, SLOT_ID) == rd<uint32_t>(session, SES_HOST_ID);
-            if (host[used]) host_team = t;
-            used++;
-        }
-        for (int group = 0; group < 3; group++) {
-            for (uint32_t k = 0; k < used; k++) {
-                const int of_slot = host[k] ? 0 : team[k] == host_team ? 1 : 2;
-                if (of_slot == group) list->members[list->member_count++] = slot[k];
-            }
-        }
+        fill_stand_in(list.stand_in(), at<uint32_t>(session + 0x12e4));
+        list.show(list.stand_in());
     }
-    for (uint32_t i = 0; i < list->member_count && list->row_count < MAX_ROWS; i++) {
-        list->rows[list->row_count++] = i;
-        const uint8_t *const data = u3x_i01_md(base, list->members[i]);
-        if (data && rd<uint8_t>(data, MD_GUEST_ID) && list->row_count < MAX_ROWS) list->rows[list->row_count++] = i | GUEST_ROW;
-    }
-    list->d[1] = list->row_count;
-}
 
-// the game type of the shown net game, -1 for none
-U3X_FN int32_t u3x_i01_type(uintptr_t base, void *s) {
-    const int16_t keep = u3x_i01_ngi_push(base);
-    const int32_t type = u3x_netgame_cur(base, s) ? u3x_netgame_type(base, s) : -1;
-    u3x_i01_ngi_pop(base, keep);
-    return type;
+    // one row for each member, and one directly below it for a second player on the same PC
+    for (uint32_t i = 0; i < list.shown(); i++) {
+        list.add_row(i);
+        const uint8_t *lobby = u3x_i01_md(base, list.shown_slot(i));
+        if (lobby && lobby[0x19]) list.add_row(i | second_player_row);
+    }
+    list.finish();
 }
+// ===== r2 end menu-bits/part.cpp (2 of 13: party rows) =====
 
 // the colour word of a team of the shown net game (not masked)
 U3X_FN uint32_t u3x_i01_colour(uintptr_t base, int32_t idx) {
@@ -31110,68 +31252,91 @@ U3X_FN uint32_t u3x_i01_colour(uintptr_t base, int32_t idx) {
     return colours[3];
 }
 
-// compare two texts: 0 = equal, else the difference of the first two bytes that differ
-U3X_FN int u3x_i01_strcmp(const uint8_t *a, const uint8_t *b) {
-    while (*a && *a == *b) {
-        a++;
-        b++;
-    }
-    return static_cast<int>(*a) - static_cast<int>(*b);
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (3 of 13: row colours) =====
+// ---- 2. the party list of a custom game: every name in the colour of its team ----------------------------------------
+extern "C" void u3h_set_text(int32_t *event, const char *text);
+extern "C" uint32_t u3x_i01_colour(uintptr_t base, int32_t team);
+extern "C" uint8_t *u3x_np_by_id(uintptr_t base, uint32_t id);
+extern "C" uint8_t *u3x_netgame_cur(uintptr_t base, void *s);
+extern "C" int u3x_pm_coop(uintptr_t base, void *s);
+
+namespace {
+namespace row_colour {
+
+constexpr int32_t no_team = -1;
+constexpr uint32_t opaque = 0x80000000u;
+U3X_RO const char blank_answer[] = "";
+
+[[gnu::always_inline]] inline bool names_match(const uint8_t *a, const uint8_t *b) {
+    while (*a && *a == *b) a++, b++;
+    return *a == *b;
 }
 
-// operation 20: the team tint of a row
-U3X_FN void u3x_i01_row_colour(uintptr_t base, void *s, int32_t *event, uint8_t *m, int guest, uint32_t row) {
-    using namespace g34a;
-    PartyList *const list = party_list();
-    if (at<uint32_t>(base + NET_MENU_MODE) != 2) {
-        u3h_set_text(event, empty_text);
+[[gnu::always_inline]] inline int32_t players_in_party(uintptr_t base) {
+    return game_call<int32_t>(base + 0x7a2b10, reinterpret_cast<void *>(base + 0x17dc298));
+}
+
+// The team this PC's player has in the running match. The match knows the PC by its name.
+[[gnu::always_inline]] inline int32_t team_in_match(uintptr_t base, const uint8_t *member) {
+    const uint8_t *slot = reinterpret_cast<const uint8_t *>(base + 0x17d6420 + 0x680);
+    for (int i = 0; i < 10; i++, slot += 0x120) {
+        if (!slot[0x25] || !names_match(slot, member)) continue;
+        const uint8_t *player = u3x_np_by_id(base, rd<uint32_t>(slot, 0x2c));
+        const int32_t team = player ? rd<int32_t>(player, 0x21c) : no_team;
+        return team < 0 ? no_team : team;
+    }
+    return no_team;
+}
+
+// Two players at one PC, nobody else, in a match of two teams: do they play against each other?
+[[gnu::always_inline]] inline bool pair_plays_apart(uintptr_t base, void *s) {
+    if (players_in_party(base) != 2) return false;
+    if (game_call<int32_t>(base + 0x7210a0, reinterpret_cast<void *>(base + 0x17cb060)) != 2) return false;
+    const uint8_t *match = u3x_netgame_cur(base, s);
+    if (!match) return true;
+    const int32_t type = rd<int32_t>(match, 0x0c);
+    return type <= 1 || type == 10 || type == 18 || type == 19;
+}
+
+}  // namespace row_colour
+}  // namespace
+
+extern "C" U3X_FN void u3x_i01_row_colour(uintptr_t base, void *s, int32_t *event, uint8_t *m, int guest, uint32_t row) {
+    using namespace row_colour;
+    if (at<uint32_t>(base + 0x17d603c) != 2) {   // not the lobby of a custom game
+        u3h_set_text(event, blank_answer);
         event[1] = 0;
         return;
     }
-    const int32_t type = u3x_i01_type(base, s);
-    // a co-op game has colours only with two or more players
-    if (u3x_pm_coop(base, s) && game_call<int32_t>(base + FN_PARTY_PLAYERS, image(base, PARTY_SESSION)) < 2) return;
     if (event[0x16] != 2) return;
-    const uint8_t *const data = u3x_i01_md(base, m);
-    if (!data) {
-        list->d[8]++;
+    if (u3x_pm_coop(base, s) && players_in_party(base) < 2) return;
+
+    uint8_t *list = static_cast<uint8_t *>(u3h_i01_state());
+    uint32_t *words = reinterpret_cast<uint32_t *>(list);
+    const uint8_t *lobby = u3x_i01_md(base, m);
+    if (!lobby) {
+        words[0x20 / 4]++;
         return;
     }
 
-    // the team the lobby data gives
-    uint32_t colour = 0x80000000u;
-    uint32_t team = NO_TEAM;
-    const uint8_t team_number = rd<uint8_t>(data, MD_TEAM);
-    if (team_number) {
-        team = team_number - 1u;
-        if (guest && game_call<int32_t>(base + FN_PARTY_PLAYERS, image(base, PARTY_SESSION)) == 2 && team_count(base) == 2) {
-            // two players on one PC in a game without fixed teams: the second player shows the other team
-            if (type < 0 || type == 0 || type == 1 || type == 19 || type == 18 || type == 10) team = team == 0 ? 1 : 0;
-        }
-        colour = shown_colour(u3x_i01_colour(base, static_cast<int32_t>(team)));
-    }
-    event[0xf] = static_cast<int32_t>(colour);
-    list->d[2]++;
+    const uint32_t lobby_value = lobby[0x09];
+    int32_t lobby_team = lobby_value ? static_cast<int32_t>(lobby_value) - 1 : no_team;
+    if (guest && lobby_team != no_team && pair_plays_apart(base, s)) lobby_team = lobby_team == 0 ? 1 : 0;
 
-    // the member's net player in the match overrides it once it has a team
-    uint32_t np_team = NO_TEAM;
-    if (m != list->pseudo) {
-        if (const uint8_t *const member = match_member(base, m)) {
-            const uint8_t *np = u3x_i01_np_by_code(base, rd<uint32_t>(member, SLOT_ID));
-            if (guest && np) {
-                const uint32_t code = (rd<uint32_t>(np, NP_ID) & 0xfffu) + (rd<int32_t>(np, NP_USER) != 0 ? 0x1000u : 0u);
-                np = u3x_i01_np_by_code(base, code);
-            }
-            if (np && rd<int32_t>(np, NP_TEAM) >= 0) {
-                np_team = rd<uint32_t>(np, NP_TEAM);
-                event[0xf] = static_cast<int32_t>(shown_colour(u3x_i01_colour(base, static_cast<int32_t>(np_team))));
-            }
-        }
-    }
-    // the low byte is the team byte as the lobby data holds it now
-    list->d[3] = rd<uint8_t>(data, MD_TEAM) | ((team & 0xffu) << 8) | ((np_team & 0xffu) << 16) | (row << 24);
-    list->d[9] = static_cast<uint32_t>(event[0xf]);
+    const bool is_stand_in = m == list + 0xdc;
+    const int32_t match_team = is_stand_in ? no_team : team_in_match(base, m);
+
+    const int32_t team = match_team != no_team ? match_team : lobby_team;
+    const uint32_t colour = opaque | (team != no_team ? u3x_i01_colour(base, team) & 0xffffffu : 0);
+    event[0x0f] = static_cast<int32_t>(colour);
+
+    words[0x08 / 4]++;
+    words[0x0c / 4] = lobby_value | (static_cast<uint32_t>(lobby_team) & 0xff) << 8 |
+                      (static_cast<uint32_t>(match_team) & 0xff) << 16 | row << 24;
+    words[0x24 / 4] = colour;
 }
+// ===== r2 end menu-bits/part.cpp (3 of 13: row colours) =====
 
 // the data source of the party box: 1 = answered, 0 = the caller answers
 U3X_FN int u3x_i01_party(uintptr_t base, int32_t *event, void *s, const char *selfname) {
@@ -31570,7 +31735,7 @@ extern "C" U3X_FN void u3x_report_popup(uintptr_t base, void *s) {
 }  // namespace r2_G34
 namespace r2_G39 {
 // ===== r2 begin G39/part_1.cpp =====
-// G39 part 1: the level manager's want lists (spec G39_mp_startup.md, sections 4.1 to 4.5).
+// G39 part 1: the level manager's want lists (spec G39_mp_startup.md, sections 4.1 to 4.3).
 // Written from the behaviour description only.
 
 extern "C" {
@@ -31583,8 +31748,6 @@ uint32_t u3x_level_state(uintptr_t base, void *s, uint32_t sid);
 uint8_t *u3x_level_want_entry(uintptr_t base, uint32_t sid);
 int u3x_actor_want(uintptr_t base, void *s, const char *name);
 void u3x_title_unwant(uintptr_t base, void *s);
-void u3x_net_init_levels(uintptr_t base, void *s);
-void u3x_net_shutdown_levels(uintptr_t base, void *s);
 }
 
 namespace g39p1 {
@@ -31602,17 +31765,12 @@ constexpr uint32_t LIST_MAX = 4096;
 constexpr uintptr_t ENTRY_SIZE = 0x18;
 
 // script facts (spec 3.3, 3.7)
-constexpr uint32_t BOOT_LIST_SYMBOL = 0x1020810b;
 constexpr uint32_t SP_PROTO_SID = 0xe0fdf8f6;
-constexpr int32_t BOOT_LIST_MAX = 256;    // largest list accepted
-constexpr int32_t BOOT_LIST_USED = 32;    // names handled
 
 // natives of the state object (spec 3.5)
-constexpr int NATIVE_SYMBOL = 13, NATIVE_HASH = 40, NATIVE_REQUEST = 41;
+constexpr int NATIVE_HASH = 40;
 
-using SymbolFn = const uint8_t *(*)(uint32_t symbol);
 using HashFn = uint64_t (*)(const char *name);
-using RequestFn = void (*)(void *manager, void *request);
 
 // an entry of a want list / a request block (spec 3.2)
 struct Want {
@@ -31631,13 +31789,6 @@ template <typename F> [[gnu::always_inline]] inline F native(void *s, int k) {
 }
 
 [[gnu::always_inline]] inline uint32_t *lob() { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x1ff0); }
-[[gnu::always_inline]] inline uint32_t *lob2() { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x2030); }
-
-// a name pointer of the boot list: any address in the user range, no alignment asked
-[[gnu::always_inline]] inline bool name_ok(const char *p) {
-    const uintptr_t v = reinterpret_cast<uintptr_t>(p);
-    return v >= 0x10000u && v < (1ull << 47);
-}
 
 // One want list searched for a sid: -1 = the list cannot be read, 1 = found, 0 = not in it.
 U3X_FN int list_has(const uint8_t *mgr, uintptr_t count_at, uintptr_t ptr_at, uint32_t sid) {
@@ -31647,21 +31798,6 @@ U3X_FN int list_has(const uint8_t *mgr, uintptr_t count_at, uintptr_t ptr_at, ui
     for (uint32_t i = 0; i < count; i++)
         if (rd<uint32_t>(entries, i * ENTRY_SIZE + 8) == sid) return 1;
     return 0;
-}
-
-// The boot level list as the script holds it now, asked for through native 13 (may be null): its address when it
-// is valid, else null.
-U3X_FN const uint8_t *boot_list(SymbolFn symbol) {
-    const uint8_t *list = symbol ? symbol(BOOT_LIST_SYMBOL) : nullptr;
-    if (!ptr_ok(list)) return nullptr;
-    const int32_t count = rd<int32_t>(list, 0);
-    return count >= 0 && count <= BOOT_LIST_MAX ? list : nullptr;
-}
-
-// Name of record i of the boot list's records, or null when its pointer is not usable.
-[[gnu::always_inline]] inline const char *boot_name(const uint8_t *records, int32_t i) {
-    const char *name = rd<const char *>(records, static_cast<uintptr_t>(i) * 0x10);
-    return name_ok(name) ? name : nullptr;
 }
 
 // One title level: out of the want lists when the level want list has it.
@@ -31725,96 +31861,19 @@ extern "C" U3X_FN void u3x_title_unwant(uintptr_t base, void *s) {
     lob()[15] = state_1 + 256 * state_2;
 }
 
-// 4.4: the level step of NetInit: the single-player boot levels go, then the title scene.
-extern "C" U3X_FN void u3x_net_init_levels(uintptr_t base, void *s) {
-    using namespace g39p1;
-    uint32_t *const l = lob();
-    uint32_t *const l2 = lob2();
-    l[0]++;
-
-    const uint8_t *list = boot_list(native<SymbolFn>(s, NATIVE_SYMBOL));
-    if (!list) {
-        l[2] = 0xffffffffu;   // the words of an earlier run stay
-    } else {
-        l[2] = static_cast<uint32_t>(rd<int32_t>(list, 0));
-        l[11] = 0;
-        const uint8_t *records = rd<const uint8_t *>(list, 8);
-        if (ptr_ok(records)) {
-            // the game's list may change while its levels go: its count is read anew on every pass
-            for (int32_t i = 0; i < rd<int32_t>(list, 0) && i < BOOT_LIST_USED; i++) {
-                const char *name = boot_name(records, i);
-                if (!name) continue;
-                const uint32_t sid = u3h_crc_sid(name);
-                if (i < 8) l[3 + i] = sid;
-                if (u3x_level_want_entry(base, sid)) l[11] |= 1u << i;
-                if (!(l2[2] & 1)) {
-                    const uint32_t removed = static_cast<uint32_t>(u3h_stage_unwant(base, sid));
-                    l2[0] += removed;
-                    if (removed) l2[4] = 1;   // NetShutdown has levels to want again
-                }
-            }
-        }
-    }
-
-    if (l2[2] & 2) l2[3] += static_cast<uint32_t>(u3h_stage_unwant(base, SP_PROTO_SID));
-    u3x_title_unwant(base, s);
-}
-
-// 4.5: the level step of NetShutdown: wants the boot levels again that NetInit removed.
-extern "C" U3X_FN void u3x_net_shutdown_levels(uintptr_t base, void *s) {
-    using namespace g39p1;
-    uint32_t *const l2 = lob2();
-    if (!l2[4]) return;
-    l2[4] = 0;   // cleared first: no second try when something is missing below
-
-    // the three natives as they are before the list is asked for
-    const SymbolFn symbol = native<SymbolFn>(s, NATIVE_SYMBOL);
-    const HashFn hash = native<HashFn>(s, NATIVE_HASH);
-    const RequestFn request = native<RequestFn>(s, NATIVE_REQUEST);
-    const uint8_t *list = boot_list(symbol);   // asked for before the natives are tested
-    if (!hash || !request || !list) return;
-
-    const uint8_t *records = rd<const uint8_t *>(list, 8);
-    if (!ptr_ok(records)) return;
-    for (int32_t i = 0; i < rd<int32_t>(list, 0) && i < BOOT_LIST_USED; i++) {   // the count as it is on each pass
-        const char *name = boot_name(records, i);
-        if (!name) continue;
-        const uint32_t sid = u3h_crc_sid(name);
-        if (u3x_level_want_entry(base, sid)) continue;   // still wanted
-        Want w{};
-        w.hash = hash(name);
-        w.sid = sid;
-        w.number = 4;   // as the boot code sets it
-        w.flags = 3;    // wanted and shown
-        request(manager(base), &w);
-        l2[1]++;
-    }
-}
 // ===== r2 end G39/part_1.cpp =====
 // ===== r2 begin G39/part_2.cpp =====
-// G39 part 2: the lobby stage and leaving multiplayer (spec G39_mp_startup.md, sections 5.1 to 5.5).
+// G39 part 2: leaving multiplayer (spec G39_mp_startup.md, sections 5.2 to 5.5).
 
 extern "C" {
-// part 1 of this group
-uint8_t *u3x_level_want_entry(uintptr_t base, uint32_t sid);
-int u3x_actor_want(uintptr_t base, void *s, const char *name);
-void u3x_title_unwant(uintptr_t base, void *s);
-void u3x_net_shutdown_levels(uintptr_t base, void *s);
 // other groups and the C part
-uint32_t u3h_crc_sid(const char *text);
-int u3h_stage_unwant(uintptr_t base, uint32_t sid);
-void u3h_multi_all(uintptr_t base, void *s, int keep);
-int u3h_stage_logout_hold(uintptr_t base, void *s, const char *stage);
-void u3h_match_stage_cleanup(uintptr_t base, void *s, void *find, void *show);
 int u3x_mp_lan_or_online(uintptr_t base);
 uint32_t u3h_active_page(uintptr_t base);
 void u3x_emblem_shutdown(uintptr_t base);
 void u3x_lan_shutdown(uintptr_t base);
 void u3x_friend_shutdown(uintptr_t base, void *s);
 void u3x_lobby_scene_shutdown(uintptr_t base);
-const char *u3x_random_stage(uintptr_t base, void *s);
 // this part
-void u3x_stage_tick(uintptr_t base, void *s);
 void u3x_net_shutdown_parts(uintptr_t base, void *s);
 void u3x_net_shutdown_do(uintptr_t base, void *s);
 void u3x_net_shutdown_tick(uintptr_t base, void *s);
@@ -31824,34 +31883,17 @@ int u3x_leave_mp_yes(uintptr_t base, void *s);
 namespace g39_part2 {
 
 // game data (image offsets)
-constexpr uintptr_t MENU_SCENE = 0x17bba90;
 constexpr uintptr_t MATCH_STATE = 0x17d1868;   // u32, 2 = in a match
-constexpr uintptr_t STAGE_NAME = 0x17d2518;    // text, empty = none named
 constexpr uintptr_t LAN_FLAG = 0x17d5c60;
 constexpr uintptr_t MP_ACTIVE = 0x17d5c61;
-constexpr uintptr_t LEVEL_MANAGER = 0x1afcf10;
 constexpr uintptr_t NET_STATE = 0x1b68810;     // u32, the net state machine's state (0 = not in multiplayer)
 
 // the helper's state object
 constexpr uintptr_t S_PHASE = 680;             // startup phase
-constexpr uintptr_t S_NATIVES = 768;
 constexpr uintptr_t S_SWITCHES = 0x20c0;       // bit 8 = NetShutdown switched off
 constexpr uintptr_t S_SHUTDOWNS = 0x20c4;      // NetShutdowns run
-constexpr uintptr_t S_TITLE_CAMERA = 0x26c0;   // [0] title state object, [1] hand the camera back
-constexpr uintptr_t S_SWITCHES2 = 0x3d78;      // bit 22 = no stage cleanup in a match
-constexpr uintptr_t S_STAGE_WORDS = 0x3e10;
-
-constexpr uint32_t ST_DEFAULT_NAMED = 1u;
-constexpr uint32_t ST_SCENE_ENTERED = 0x10000u;
-constexpr uint32_t ST_PROTO_WANTED = 0x20000u;
 
 // the helper's state block: the LOB words
-constexpr uintptr_t EXT_LOB = 0x1ff0;
-
-// a level object
-constexpr uintptr_t LEVEL_FLAGS = 2;
-constexpr uintptr_t LEVEL_STATE = 0x30;
-constexpr uint32_t LEVEL_LOADED = 8;
 
 // the front-end pages that lie before NetInit
 constexpr uint32_t PAGE_ROOT_TILES = 0xd45dfccau;
@@ -31859,31 +31901,13 @@ constexpr uint32_t PAGE_ROOT_MAIN = 0x37656388u;
 constexpr uint32_t PAGE_MP_CHOICE = 0x1e66a744u;
 constexpr uint32_t PAGE_COOP_CHOICE = 0xb0e67b0eu;
 
-// the helper's own fallback stage, and the multiplayer proto actor package
-U3X_RO const char default_stage[] = {'s','a','n','-','u','p','p','e','r','-','m','u','l','t','i','-','s','t','a','g','e',0};
-U3X_RO const char proto_actor[] = {'a','n','i','m','-','p','r','o','t','o','-','m','u','l','t','i','p','l','a','y','e','r',0};
-
 // diagnostics only
 U3X_BSS uint32_t leave_yes_calls;
 U3X_BSS uint32_t leave_yes_shutdowns;
 
-// a level request, as native 41 takes it
-struct Request {
-    uint64_t hash;
-    uint32_t sid;
-    uint16_t number;
-    uint8_t flags;
-    uint8_t zero_f;
-    uint64_t zero_10;
-};
-
 template <typename T> [[gnu::always_inline]] inline T &field(void *p, uintptr_t off) {
     return *reinterpret_cast<T *>(static_cast<uint8_t *>(p) + off);
 }
-
-[[gnu::always_inline]] inline void *native(void *s, int k) { return field<void *>(s, S_NATIVES + 8u * k); }
-
-[[gnu::always_inline]] inline uint32_t *lob() { return reinterpret_cast<uint32_t *>(u3h_ext() + EXT_LOB); }
 
 // NetShutdown must not run now: switched off, startup under way, or in a match
 [[gnu::always_inline]] inline bool shutdown_blocked(uintptr_t base, void *s) {
@@ -31893,118 +31917,7 @@ template <typename T> [[gnu::always_inline]] inline T &field(void *p, uintptr_t 
     return at<uint32_t>(base + MATCH_STATE) == 2;
 }
 
-// multiplayer is over: let the stage go and give the title its camera back
-U3X_FN void stage_over(uintptr_t base, void *s) {
-    uint32_t *st = &field<uint32_t>(s, S_STAGE_WORDS);
-    if (st[0] != 0) {
-        char *stage = &at<char>(base + STAGE_NAME);
-        if (stage[0] != 0) {
-            lob()[14] += static_cast<uint32_t>(u3h_stage_unwant(base, u3h_crc_sid(stage)));
-            stage[0] = 0;
-        }
-        u3h_multi_all(base, s, 0);
-        u3x_net_shutdown_levels(base, s);
-        st[0] = 0;
-        st[1] = 0;
-    }
-    uint64_t *camera = &field<uint64_t>(s, S_TITLE_CAMERA);
-    if (camera[1] != 0 && camera[0] != 0 && native(s, 52)) {
-        camera[1] = 0;
-        reinterpret_cast<void (*)(uint64_t)>(native(s, 52))(camera[0]);
-    }
-}
-
-// multiplayer is active: keep the lobby stage wanted, visible and shown
-// (find = native 42 as it was before the caller asked whether multiplayer is active)
-U3X_FN void stage_keep(uintptr_t base, void *s, void *find) {
-    using Find = void *(*)(void *manager, uint32_t sid);
-    using Hash = uint64_t (*)(const char *name);
-    using Want = void (*)(void *manager, void *request);
-    using Show = void (*)(void *level, int on);
-    using Scene = void (*)(void *scene);
-
-    void *const hash = native(s, 40);
-    void *const want = native(s, 41);
-    void *const show = native(s, 45);
-    if (!find || !hash || !want || !show) return;
-
-    char *stage = &at<char>(base + STAGE_NAME);
-    void *const manager = reinterpret_cast<void *>(base + LEVEL_MANAGER);
-    void *const scene = reinterpret_cast<void *>(base + MENU_SCENE);
-    uint32_t *st = &field<uint32_t>(s, S_STAGE_WORDS);
-
-    u3h_multi_all(base, s, 1);
-    if (u3h_stage_logout_hold(base, s, stage)) return;
-    if (at<uint32_t>(base + MATCH_STATE) == 2) {
-        if (!(field<uint32_t>(s, S_SWITCHES2) & 0x400000u)) u3h_match_stage_cleanup(base, s, find, show);
-        return;
-    }
-
-    // once per multiplayer session: the menu scene and the proto actor package
-    if (!(st[0] & ST_SCENE_ENTERED) && native(s, 46)) {
-        reinterpret_cast<Scene>(native(s, 46))(scene);
-        st[0] |= ST_SCENE_ENTERED;
-    }
-    if (!(st[0] & ST_PROTO_WANTED)) {
-        u3x_actor_want(base, s, proto_actor);
-        st[0] |= ST_PROTO_WANTED;
-    }
-    u3x_title_unwant(base, s);
-
-    // no stage named (a new multiplayer start): a random map's lobby stage as on PS3 (v7.275), else the helper's default
-    if (stage[0] == 0) {
-        const char *pick = u3x_random_stage(base, s);
-        if (!pick) pick = default_stage;
-        for (unsigned i = 0; i < 32; i++) {
-            stage[i] = pick[i];
-            if (pick[i] == 0) break;
-        }
-        st[0] |= ST_DEFAULT_NAMED;
-    }
-
-    // wanted and shown in the level want list
-    const uint32_t sid = u3h_crc_sid(stage);
-    uint8_t *entry = u3x_level_want_entry(base, sid);
-    if (!entry) {
-        Request r;
-        r.hash = 0; r.sid = 0; r.number = 0; r.flags = 0; r.zero_f = 0; r.zero_10 = 0;
-        r.hash = reinterpret_cast<Hash>(hash)(stage);
-        r.sid = sid;
-        r.flags = 3;
-        reinterpret_cast<Want>(want)(manager, &r);
-        entry = u3x_level_want_entry(base, sid);
-    }
-    uint32_t *const l = lob();
-    if (entry && (entry[0xe] & 3) != 3) {
-        entry[0xe] |= 3;
-        l[12]++;
-    }
-    l[13] = entry ? entry[0xe] : 0xffu;
-
-    // show the level once it is loaded
-    void *const level = reinterpret_cast<Find>(find)(manager, sid);
-    if (level && field<uint32_t>(level, LEVEL_STATE) == LEVEL_LOADED && st[1] != sid) {
-        reinterpret_cast<Show>(show)(level, 1);
-        field<uint8_t>(level, LEVEL_FLAGS) |= 0x10;
-    }
-    st[4] = level ? (field<uint16_t>(level, LEVEL_FLAGS) | (field<uint32_t>(level, LEVEL_STATE) << 16)) : 0xffffffffu;
-    st[5]++;
-
-    // the lobby camera; the stage counts as shown from here on
-    if (level && field<uint32_t>(level, LEVEL_STATE) == LEVEL_LOADED && native(s, 47)) {
-        if (ext_eb()[1] & 8u) reinterpret_cast<Scene>(native(s, 47))(scene);
-        st[1] = sid;
-    }
-}
-
 }  // namespace g39_part2
-
-// 5.1: the lobby stage
-extern "C" U3X_FN void u3x_stage_tick(uintptr_t base, void *s) {
-    void *const find = g39_part2::native(s, 42);   // read first: the value of before the next call is the one used
-    if (u3x_mp_lan_or_online(base)) g39_part2::stage_keep(base, s, find);
-    else g39_part2::stage_over(base, s);
-}
 
 // 5.2: the four service shutdowns of NetShutdown
 extern "C" U3X_FN void u3x_net_shutdown_parts(uintptr_t base, void *s) {
@@ -32048,39 +31961,18 @@ extern "C" U3X_FN int u3x_leave_mp_yes(uintptr_t base, void *s) {
 }
 // ===== r2 end G39/part_2.cpp =====
 // ===== r2 begin G39/part_3.cpp =====
-// G39 part 3: the multiplayer startup (begin, the per-frame startup tick with the NetInit step, the net services).
+// G39 part 3: the multiplayer startup (the per-frame startup tick, the net services).
 // Written from spec G39_mp_startup.md, sections 6.1 to 6.6 (facts: section 3).
 
 extern "C" {
-// part 1 and part 2 of this group
-void u3x_net_init_levels(uintptr_t base, void *s);
-void u3x_net_shutdown_do(uintptr_t base, void *s);
 // other groups and the C part (spec 2.4)
-int u3h_register_lobby_click(uintptr_t base);
 int u3h_show(uintptr_t base, void *s, uint32_t page, int silent);
 uint32_t u3h_k01_back_page(void);
-void u3h_k43_step(uintptr_t base, uint32_t v);
 int u3h_k43_gate(uintptr_t base, void *s);
-int u3h_onb_signin_wait(uintptr_t base, void *s);
-int u3h_onb_lan_flag(void);
-int u3x_signin_possible(uintptr_t base, void *s);   // G13 part 1 (v7.312)
-void u3x_pv_load(void *s);   // v7.313: /data/u3-ps3-values.bin again (room cookies, PS3 net game table)
-void u3x_cg_load(void *s);   // v7.313: the content gates from the same file
-void u3h_ngm_init(uintptr_t base);
-void u3h_onp_name_apply(uintptr_t base);
-void u3h_cin_netinit(uintptr_t base, void *s);
 void u3x_friend_init(uintptr_t base);
 void u3x_lb_init(uintptr_t base, void *s);
 void u3h_fi_netinit(uintptr_t base, void *s);
-void u3h_lnb_netinit(uintptr_t base, void *s);
-int u3h_onb_netinit(uintptr_t base, void *s);
-void u3h_mp_profile_start(uintptr_t base, void *s);
-int u3h_onp_fail_take(void);
-void u3h_so_note(const char *a, const char *name, int32_t v, const char *b);
-void u3x_online_failed(uintptr_t base, void *s);
-int u3h_emb_netinit(uintptr_t base, void *s);
 
-void u3x_begin_startup(uintptr_t base, void *s);
 void u3x_startup_tick(uintptr_t base, void *s);
 void u3x_netinit_services(uintptr_t base, void *s);
 }
@@ -32088,86 +31980,26 @@ void u3x_netinit_services(uintptr_t base, void *s);
 namespace g39p3 {
 
 // ---- the helper's state object (spec 3.4)
-constexpr uintptr_t S_DIALOG_PHASE = 76, S_PROFILE_COUNT = 128, S_PROFILE_SELECTED = 132, S_PROFILE_NAMES = 136;
-constexpr uintptr_t S_SHOW_PAGE = 648, S_SYMBOL_LOOKUP = 656, S_MODULE_LOADER = 664, S_POOL_SETUP = 672;
-constexpr uintptr_t S_PHASE = 680, S_ERROR = 684, S_TICKS = 688, S_NATIVES = 768;
+constexpr uintptr_t S_DIALOG_PHASE = 76;
+constexpr uintptr_t S_PHASE = 680, S_ERROR = 684, S_TICKS = 688;
 constexpr uintptr_t S_PROBE_MARKER = 1280, S_PROBE_RUN = 1284, S_PROBE_MASK_LOW = 1472, S_PROBE_MASK_HIGH = 1476;
-constexpr uintptr_t S_PROBE_ALLOCATOR = 1480, S_OWN_CLOCK = 0x2000, S_SWITCHES = 0x20c0, S_SWITCHES_2 = 0x3d78;
+constexpr uintptr_t S_PROBE_ALLOCATOR = 1480, S_OWN_CLOCK = 0x2000, S_SWITCHES_2 = 0x3d78;
 
 enum : uint32_t { PHASE_IDLE = 0, PHASE_NETINIT = 1, PHASE_NET_LEVEL = 2, PHASE_LOBBY = 3, PHASE_ERROR = 4 };
 enum : uint32_t { ERR_NO_CONNECTING_PAGE = 1, ERR_NO_NET_MODULE = 2, ERR_NO_POOLS = 3, ERR_NO_LOBBY_PAGE = 4 };
 
 // ---- game data (spec 3.1)
-constexpr uintptr_t G_ABORT = 0x16e7170, G_ALL_STORE_ITEMS = 0x17b2a94, G_CLOCK_3 = 0x17b4b98, G_CLOCK_7 = 0x17b4c98;
-constexpr uintptr_t G_MENU_UI_STATE = 0x17bd080 + 8, G_MENU_SECOND_USER = 0x17bde75, G_MENU_USER = 0x17bf714;
-constexpr uintptr_t G_EMBLEM_STATE = 0x17c3440, G_NET_CLOCK = 0x17c3580, G_CHARACTER_MANAGER = 0x17c3b40;
-constexpr uintptr_t G_LAN_FLAG = 0x17d5c60, G_MP_ACTIVE = 0x17d5c61, G_OWN_NAME = 0x17d6010, G_MATCH_SESSION = 0x17d6420;
-constexpr uintptr_t G_PROFILES = 0x17dd610, G_ALLOCATORS = 0x18417b0, G_LEVEL_MANAGER = 0x1afcf10;
+constexpr uintptr_t G_CLOCK_3 = 0x17b4b98, G_CLOCK_7 = 0x17b4c98;
+constexpr uintptr_t G_MENU_UI_STATE = 0x17bd080 + 8;
+constexpr uintptr_t G_NET_CLOCK = 0x17c3580;
+constexpr uintptr_t G_ALLOCATORS = 0x18417b0;
 
 // ---- ids (spec 3.7)
-constexpr uint32_t PAGE_CONNECTING = 0x9e1863b1, PAGE_LOBBY = 0x53cbb5f2;
-constexpr uint32_t SYM_NET_SCRIPT = 0xbd3bb3b9, SID_NET = 0x4240ef2e, NET_LOAD_TAG = 0x12;
-constexpr uint32_t SYM_MP_CHARACTERS = 0x916e03b0, PROBE_MARKER = 0x424f5250;
-
-U3X_RO const char net_name[] = "net";
-U3X_RO const char note_download_failed[] =
-    "Play Online stopped (No connection found): the online profile could not be downloaded, state ";
-
-// a level request block (spec 3.2), 0x18 bytes
-struct LevelRequest {
-    uint64_t hash;
-    uint32_t sid;
-    uint16_t number;
-    uint8_t flags;
-    uint8_t zero[9];
-};
+constexpr uint32_t PAGE_LOBBY = 0x53cbb5f2;
+constexpr uint32_t PROBE_MARKER = 0x424f5250;
 
 template <typename T> [[gnu::always_inline]] inline T &field(void *s, uintptr_t off) {
     return *reinterpret_cast<T *>(static_cast<uint8_t *>(s) + off);
-}
-[[gnu::always_inline]] inline uintptr_t native(void *s, int k) { return field<uintptr_t>(s, S_NATIVES + 8 * k); }
-
-// the net script symbol is there when the lookup answers a pointer to a non-null pointer
-U3X_FN bool net_script_present(void *s) {
-    const void *const *slot = game_call<const void *const *>(field<uintptr_t>(s, S_SYMBOL_LOOKUP), SYM_NET_SCRIPT);
-    return slot && *slot;
-}
-
-// 6.3 step 7: asks for the "net" level unless the level manager already knows it
-U3X_FN void want_net_level(uintptr_t base, void *s) {
-    const uintptr_t find = native(s, 42), hash = native(s, 40), request = native(s, 41);
-    void *manager = reinterpret_cast<void *>(base + G_LEVEL_MANAGER);
-    if (!find || !hash || !request) return;
-    if (game_call<void *>(find, manager, SID_NET)) return;
-    LevelRequest block;
-    uint8_t *bytes = reinterpret_cast<uint8_t *>(&block);
-    for (unsigned i = 0; i < sizeof block; i++) bytes[i] = 0;
-    block.hash = game_call<uint64_t>(hash, static_cast<const char *>(net_name));
-    block.sid = SID_NET;
-    block.flags = 0x0a;
-    game_call<void>(request, manager, &block);
-}
-
-// 6.3 step 10: the selected profile's name becomes the own network name (16 characters at most)
-U3X_FN void copy_profile_name(uintptr_t base, void *s) {
-    const uint32_t selected = field<uint32_t>(s, S_PROFILE_SELECTED);
-    if (selected == 0 || selected > field<uint32_t>(s, S_PROFILE_COUNT)) return;
-    const char *from = &field<char>(s, S_PROFILE_NAMES + 64 * static_cast<uintptr_t>(selected - 1));
-    char *to = &at<char>(base + G_OWN_NAME);
-    int n = 0;
-    while (n < 16 && from[n]) { to[n] = from[n]; n++; }
-    to[n] = 0;
-}
-
-// 6.3 step 14: a backslash in the menu user's clan tag becomes a blank
-U3X_FN void clean_clan_tag(uintptr_t base) {
-    uint8_t *profiles = at<uint8_t *>(base + G_PROFILES);
-    if (!profiles) return;
-    const uint32_t user = at<uint8_t>(base + G_MENU_SECOND_USER) ? 1u : at<uint32_t>(base + G_MENU_USER);
-    if (user >= 4) return;
-    uint8_t *tag = profiles + static_cast<uintptr_t>(user) * 0x7b00 + 0xac0;
-    for (int i = 0; i < 4; i++)
-        if (tag[i] == 0x5c) tag[i] = 0x20;
 }
 
 // 6.4: the two network allocators (table entries 0x14, 0x15) share the first general one that exists
@@ -32209,364 +32041,11 @@ U3X_FN void set_net_clock(uintptr_t base, void *s) {
     at<uintptr_t>(base + G_NET_CLOCK) = reinterpret_cast<uintptr_t>(own);
 }
 
-U3X_FN void stop_with_error(void *s, uint32_t error) {
-    field<uint32_t>(s, S_ERROR) = error;
-    field<uint32_t>(s, S_PHASE) = PHASE_ERROR;
-}
-
-// v7.270, the Connecting page's steps follow the same work as PS3's NetInit worker (PS3 f_2966f0, f_2bb5f0,
-// f_32a7b0), each written when its work is done. Play Online opens the page at once, as PS3 (owner, 29 Nov 2026: no
-// "Signing in..." popup in the multiplayer start; the launcher signs in to RPCN):
-//   0      sign-in, ticket, server contact (PS3: NP id / ticket / server config download; PC: G13's sign-in wait, while
-//          the RPCN sign-in still runs, and its online profile hold: the spinner holds)
-//   1 -> 3 online: the "net" script data (PS3 loads the server's net DC; PC: the net script module, whose net.bin the
-//          import built from the server's net18.bin)
-//   8..18  online: the server's live-data level list 0x4e45f19f, one entry per frame, 8 + 11 i / n, "Syncing Level
-//          Data..." (PS3 downloads and mounts each level archive; PC: the import downloaded and converted them, so each
-//          entry is done at once; the helper walks the list of the loaded net script)
-//   19..29 online: the actor list 0x5a4731d2 the same way, 19 + 11 i / n (PS3 downloads the flagged actor archives)
-//   30     online: the live data is done (PS3 then fetches the networking text; PC: merged by the import)
-//   0, 5, 7, 43, 44: the rest of NetInit in ONE frame as before (pools, game state, services, backend, profile load,
-//          emblems), so no other per-frame code ever sees half of the network state; only 44 shows.
-// The page's control is PS3's own: "Connecting..." (0xad9f50d9; "Syncing Level Data..." 0x45251d65 at steps 8..18), the
-// loading spinner at step 0 and from step 1 on the bar (steps / 44) in the spinner's place (PS3 f_215088 and PS4
-// 0x5da090 draw it the same way). LAN: no 1 / 3 and no live data (PS3 skips them too). Before the live-data frames
-// nothing of the network state is set (only the net script module is loaded). Switch U3MP_CONNECT_WORK=0 (eb[3] bit 9,
-// byte rw2+0x405d bit1): NetInit in the sign-in's frame as before, no live-data frames.
-//
-// v7.310, the server's live data synced by the game itself, as PS3 does on this page (owner, 8 Dec 2026): online,
-// after the sign-in and before the net script module, the runtime runs the import's server phase (gow3_pc
-// runtime_level_sync.h: u3import --server-only, the command the launcher hands the game): the server's game data
-// checked and downloaded (net18.bin, the Lab maps and skins of its live-data lists, the text), steps 1..7
-// "Connecting...", then converted into the PS4 files the game reads, steps 8..18 "Syncing Level Data...". The net
-// script module then loads the converted net.bin. The bar never goes back (ni_show): after a conversion the level walk
-// shows nothing new. A sync that could not be made keeps the files the game has (a note at the top right); one that
-// changed a file the game had already read (a table loaded at boot, a net script of an earlier session) ends the
-// startup with a note to start the game again. A runtime without the sync (or a launcher that hands no command): as
-// before.
-//
-// v7.312, the sync at the moment Play Online is chosen, and never for LAN (owner, 11 Dec 2026), the way PS3 1.19 does
-// it: its multiplayer start loads the disc's net script module, and when the start is online it releases that module
-// again (0x9d1f2c(net, wait): one reference less, unloaded at none, waiting until it is gone); NetInit then downloads
-// net18.bin (0x2bb774) and loads it as the net module (0x2bb5f0 -> 0x9d1994, load from a path, the bar's steps 1 -> 3).
-// A LAN start keeps the disc's module and downloads nothing. Here:
-//   - online: the sync runs first, before the sign-in and whatever its state (the downloads need no account); a press
-//     whose sign-in is not ready goes on to the Connecting page when there is a sync, and the press's sign-in check
-//     runs after it (u3x_signin_possible: the failure note and dialog, or the offline lobby, as at the press before);
-//   - every Play Online syncs again (the runtime downloads only new or changed files);
-//   - LAN never syncs; it only waits for a sync a Play Online started and the player left, which still writes files;
-//   - a sync that changed the net script module after the game had loaded it (a LAN game before) is no restart (the
-//     helper says it handles that: op 2); the runtime answers RELOAD (op 4) until the module is loaded again (op 3):
-//     online, before anything of the network is set up, the module is released and loaded again from the new file
-//     (PS4's release 0x11f8740(id, wait), the counterpart of PS3's 0x9d1f2c, then the loader). The release takes one
-//     reference and, at none left, waits until the module is gone; so it is only called when this startup's load is
-//     the module's one reference. Held more than once (or still there after the release), the startup ends with the
-//     restart note, from then on for every Play Online of this run, and a log line names the file and the count.
-//
-// v7.313: the release does not wait inside the game's function (PS3 0x9d1f2c and PS4 0x11f8740 with wait spin until
-// the unload is done, with no limit): it is asked without waiting, and the stage "unload" runs the module loader's own
-// step (0x11f7f40, the step the loader spins on) once per frame until the module is gone, at most 600 frames; a module
-// still there then is held (the restart note), so the Connecting page never waits on an unload without a limit (one
-// step can still wait for the loader's own locks, as the game's loads do from here). After every sync the
-// helper reads /data/u3-ps3-values.bin again (the runtime puts the sync's new copy there): the PS3 net game table
-// follows the new net script module.
-constexpr uint8_t NI_SIGNIN = 0, NI_MODULE = 1, NI_LEVELS = 2, NI_ACTORS = 3, NI_MAIN = 4, NI_SYNC = 5, NI_UNLOAD = 6;
-constexpr uint32_t UNLOAD_FRAMES = 600;
-constexpr uintptr_t G_MODULE_STEP = 0x11f7f40;   // (bool): one step of the module loader (loads and unloads) (v7.313)
-constexpr int LEVEL_SYNC_RUNNING = 0, LEVEL_SYNC_KEPT = 2, LEVEL_SYNC_RESTART = 3;   // runtime_level_sync.h
-constexpr int LEVEL_SYNC_RELOAD = 4, LEVEL_SYNC_AVAILABLE = 16;                       // runtime_level_sync.h (v7.312)
-constexpr int LEVEL_SYNC_UPDATE_DUE = 17;                                               // runtime_level_sync.h, op 5
-constexpr uintptr_t G_MODULE_RELEASE = 0x11f8740;   // (u32 module id, bool wait): one reference less (v7.312)
-constexpr uintptr_t G_MODULE_MANAGER = 0x1b3aea0;   // +8: its list of loaded modules: next +0, id +0x10, references +0x24
-constexpr uint32_t SYM_LIVE_LEVELS = 0x4e45f19f, SYM_LIVE_ACTORS = 0x5a4731d2;
-U3X_BSS uint8_t ni_stage;     // NI_*: where this startup's NetInit is
-U3X_BSS uint32_t ni_index;    // the next entry of the live-data list being walked
-U3X_BSS uint32_t ni_shown;    // v7.310: the highest live step shown this startup
-U3X_BSS uint8_t ni_synced;    // v7.312: this startup's sync is done (or there was none)
-U3X_BSS uint8_t ni_recheck;   // v7.312: the press's sign-in check runs after the sync
-U3X_BSS uint16_t ni_again;    // v7.316: menu frames the server sign-in again has taken (0: not asked yet)
-constexpr uint16_t AGAIN_FRAMES = 900;   // v7.316: at most this long (15 s at 60 frames a second), then the sync anyway
-U3X_BSS uint8_t net_held;     // v7.312: it could not be released: a restart reads it (for the rest of the run)
-U3X_BSS uint8_t net_released; // v7.313: released by this helper, its unload not seen yet (a startup left in NI_UNLOAD)
-U3X_RO const char note_net_held[] =
-    "the sync changed dc1/ps4/net.bin after the game had loaded it; the old net script module stays (references: ";
-U3X_RO const char note_net_held_end[] = "): restart needed";
-U3X_RO const char note_net_slow[] =
-    "the old net script module was released but did not unload within 600 frames: restart needed";
-U3X_RO const char note_net_again[] =
-    "the sync changed dc1/ps4/net.bin after the game had loaded it (a LAN game): the net script module is loaded again";
-U3X_RO const char note_restart[] = "New level data from the server is in place: start the game again to play online.";
-[[gnu::always_inline]] inline bool work_steps_on() { return (ext_eb()[3] & 0x200u) == 0; }
-// a live step on the bar, never one below what it showed (v7.310)
-U3X_FN void ni_show(uintptr_t base, uint32_t step) {
-    if (step <= ni_shown) return;
-    ni_shown = step;
-    u3h_k43_step(base, step);
-}
-
-// entries of one of the net script's live-data lists (u32 count, entry array at +8); 0 when the list is not there
-U3X_FN uint32_t live_list_count(void *s, uint32_t sym) {
-    const uintptr_t lookup = field<uintptr_t>(s, S_SYMBOL_LOOKUP);
-    if (!lookup) return 0;
-    const void *const *slot = game_call<const void *const *>(lookup, sym);
-    if (!slot || !*slot || !rd<const void *>(*slot, 8)) return 0;
-    return rd<uint32_t>(*slot, 0);
-}
-
-// v7.312: how many references the module loader counts for a loaded module (0: not in its list)
-U3X_FN int32_t module_refs(uintptr_t base, uint32_t id) {
-    const uintptr_t head = *reinterpret_cast<const uintptr_t *>(base + G_MODULE_MANAGER + 8);
-    if (!head) return 0;
-    for (uintptr_t n = *reinterpret_cast<const uintptr_t *>(head); n && n != head; n = *reinterpret_cast<const uintptr_t *>(n))
-        if (*reinterpret_cast<const uint32_t *>(n + 0x10) == id) return *reinterpret_cast<const int32_t *>(n + 0x24);
-    return 0;
-}
-
-// the startup ends before NetInit (nothing of the network is set): back to the page it came from
-U3X_FN void startup_stop(uintptr_t base, void *s) {
-    field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
-    if (field<uintptr_t>(s, S_SHOW_PAGE)) u3h_show(base, s, u3h_k01_back_page(), 1);
-}
-
-// 6.3: NetInit, one attempt per menu frame while the startup phase is 1
-U3X_FN void netinit_step(uintptr_t base, void *s) {
-    const bool lan = u3h_onb_lan_flag() != 0;
-    if (ni_stage == NI_SIGNIN) {
-        if (work_steps_on() && !lan) {
-            // v7.312: online, the server's live data first, downloaded and converted by the game, on every Play Online
-            if (!ni_synced) {
-                // v7.316: the server sign-in again first (u3h_srv_again), as PS3 signs in to the ticket-server before
-                // it downloads: a server may serve its live data only for a few minutes after that
-                if (!ni_again) {
-                    ni_again = 1;
-                    if (u3h_srv_again(1)) return;
-                } else if (ni_again < AGAIN_FRAMES && u3h_srv_again(0)) {
-                    ni_again++;
-                    return;
-                }
-                ni_synced = 1;
-                u3h_level_sync(2, nullptr, nullptr, 0);   // this helper loads the net script module again (RELOAD)
-                if (u3h_level_sync(0, nullptr, nullptr, 0) == LEVEL_SYNC_RUNNING) {
-                    ni_stage = NI_SYNC;
-                    return;
-                }
-            }
-        } else if (u3h_level_sync(1, nullptr, nullptr, 0) == LEVEL_SYNC_RUNNING) {
-            return;   // v7.312: LAN syncs nothing, but waits for a sync a Play Online started (it writes the files LAN reads)
-        }
-        if (ni_recheck) {   // v7.312: the press's sign-in check, after the sync (online only)
-            ni_recheck = 0;
-            if (!lan && !u3x_signin_possible(base, s)) return;   // it has ended the startup (the failure note and dialog)
-        }
-        if (u3h_onb_signin_wait(base, s)) return;   // still waiting (step 0 holds), or it has ended the startup
-        ni_stage = NI_MODULE;   // signed in: NetInit starts in this frame, as before
-    }
-    const bool live = work_steps_on() && !lan;   // v7.270: online, PS3's steps 1..30
-    if (ni_stage == NI_SYNC) {
-        uint32_t step = 0;
-        char note[160];
-        note[0] = 0;
-        const int r = u3h_level_sync(1, &step, note, sizeof note);
-        ni_show(base, step);
-        if (r == LEVEL_SYNC_RUNNING) return;
-        if (r == LEVEL_SYNC_RESTART) {
-            // a file the game had already read changed: this run cannot use the new data online
-            u3h_toast(note);
-            startup_stop(base, s);
-            return;
-        }
-        if (r == LEVEL_SYNC_KEPT && u3h_level_sync(5, nullptr, nullptr, 0) == LEVEL_SYNC_UPDATE_DUE) {
-            // the import is not current (the launcher's update is due): its level data differs from the other
-            // players' (idol spawn points ...), so no online play with it, as PS3 asks for the current update first
-            u3h_toast(note);
-            startup_stop(base, s);
-            return;
-        }
-        // goes on with the files it has
-        if (r == LEVEL_SYNC_KEPT && note[0]) u3h_toast(note);
-        u3x_pv_load(s);   // v7.313: the PS3-only values as the sync left them
-        u3x_cg_load(s);
-        ni_stage = NI_SIGNIN;   // v7.312: then the sign-in
-        return;
-    }
-
-    if (ni_stage == NI_UNLOAD) {   // v7.313: the released net script module goes, one loader step per frame
-        game_call<void>(base + G_MODULE_STEP, uint32_t{1});
-        if (net_script_present(s) && ++ni_index < UNLOAD_FRAMES) return;
-        if (net_script_present(s)) {
-            net_held = 1;
-            net_released = 0;
-            u3h_so_note(note_net_slow, nullptr, -1, nullptr);
-        }
-        ni_index = 0;
-        ni_stage = NI_MODULE;   // loaded from the new file there (or the held stop)
-    }
-
-    if (ni_stage == NI_MODULE) {
-        // the net script module (PS3 steps 1 -> 3 online)
-        if (live) ni_show(base, 1);
-        // v7.313: the module this helper released: its unload first (a startup left in NI_UNLOAD: LAN too, so nothing
-        // uses or keeps a module that is about to go); once gone, the load below reads the new file
-        bool fresh = false;
-        if (net_released) {
-            if (net_script_present(s)) {
-                ni_index = 0;
-                ni_stage = NI_UNLOAD;
-                return;
-            }
-            net_released = 0;
-            fresh = true;
-        }
-        // v7.312: online, a net script module the sync changed after the game had loaded it is released and loaded again
-        // from the new file (PS3 releases its disc module at each online start and loads the downloaded one)
-        const bool stale = !lan && !net_held && u3h_level_sync(4, nullptr, nullptr, 0) == LEVEL_SYNC_RELOAD;
-        if (stale && net_script_present(s)) {
-            const int32_t refs = module_refs(base, SID_NET);
-            if (refs == 1) {   // only this startup's load holds it: released; NI_UNLOAD waits until it is gone
-                u3h_so_note(note_net_again, nullptr, -1, nullptr);
-                game_call<void>(base + G_MODULE_RELEASE, SID_NET, uint32_t{0});
-                net_released = 1;
-                ni_index = 0;
-                ni_stage = NI_UNLOAD;
-                return;
-            }
-            net_held = 1;   // held by more than this startup
-            u3h_so_note(note_net_held, nullptr, refs, note_net_held_end);
-        }
-        if (!lan && net_held) {
-            u3h_toast(note_restart);
-            startup_stop(base, s);
-            return;
-        }
-        if (!net_script_present(s)) {
-            uint32_t tag = NET_LOAD_TAG;
-            game_call<void>(field<uintptr_t>(s, S_MODULE_LOADER), SID_NET, &tag);
-            if (!net_script_present(s)) { stop_with_error(s, ERR_NO_NET_MODULE); return; }
-        }
-        if (stale || fresh) u3h_level_sync(3, nullptr, nullptr, 0);   // v7.312: loaded from the new file
-        ni_index = 0;
-        if (!live) {
-            ni_stage = NI_MAIN;   // LAN / switch off: the rest in this frame
-        } else {
-            ni_show(base, 3);
-            ni_stage = NI_LEVELS;
-            return;
-        }
-    }
-    // v7.270: the live-data lists, one entry per frame (PS3 steps 8..18 "Syncing Level Data...", 19..29, then 30)
-    if (ni_stage == NI_LEVELS) {
-        const uint32_t n = ni_shown >= 18 ? 0 : live_list_count(s, SYM_LIVE_LEVELS);   // v7.310: shown by the sync
-        if (ni_index < n) {
-            ni_show(base, 8 + ni_index * 11 / n);
-            ni_index++;
-            return;
-        }
-        ni_stage = NI_ACTORS;
-        ni_index = 0;
-    }
-    if (ni_stage == NI_ACTORS) {
-        const uint32_t n = live_list_count(s, SYM_LIVE_ACTORS);
-        if (ni_index < n) {
-            ni_show(base, 19 + ni_index * 11 / n);
-            ni_index++;
-            return;
-        }
-        ni_show(base, 30);
-        ni_stage = NI_MAIN;
-        return;
-    }
-
-    // NI_MAIN: everything that sets network state, in this one frame (PS3 0x296fc8: step 0 again, then 5)
-    u3h_k43_step(base, 0);
-    u3h_k43_step(base, 5);
-
-    // the net pools
-    if (!game_call<int>(field<uintptr_t>(s, S_POOL_SETUP), base)) { stop_with_error(s, ERR_NO_POOLS); return; }
-
-    at<uint8_t>(base + G_LAN_FLAG) = static_cast<uint8_t>(u3h_onb_lan_flag());
-    at<uint8_t>(base + G_MP_ACTIVE) = 1;
-    at<uint8_t>(base + G_ALL_STORE_ITEMS) = 1;
-
-    want_net_level(base, s);
-    u3h_ngm_init(base);
-    u3x_net_init_levels(base, s);
-    copy_profile_name(base, s);
-    u3h_onp_name_apply(base);
-    u3h_cin_netinit(base, s);
-    u3x_netinit_services(base, s);
-    clean_clan_tag(base);
-    if (!(field<uint32_t>(s, S_SWITCHES) & 8)) fill_net_allocators(base, s);
-    set_net_clock(base, s);
-    at<uint8_t>(base + G_ABORT) = 0;
-
-    // the game's session initialisation, on the match session
-    if (const uintptr_t session_init = native(s, 12))
-        game_call<void>(session_init, reinterpret_cast<void *>(base + G_MATCH_SESSION));
-
-    // the handle of the multiplayer character list, when it has no symbol yet
-    const uintptr_t characters = base + G_CHARACTER_MANAGER;
-    if (at<uint32_t>(characters + 0x2c) == 0) {
-        at<uint32_t>(characters + 0x2c) = SYM_MP_CHARACTERS;
-        at<uint64_t>(characters + 0x30) = 0;
-        at<int32_t>(characters + 0x28) = -1;
-    }
-    u3h_k43_step(base, 7);
-
-    // the backend
-    if (u3h_onb_lan_flag()) u3h_lnb_netinit(base, s);
-    else u3h_onb_netinit(base, s);
-    u3h_k43_step(base, 43);
-
-    u3h_mp_profile_start(base, s);
-    // a second local player present (the co-op profile path signs them in at NetInit): their profile, as PS3 makes it
-    if (u3x_split_screen(base)) ::split_entry::u3x_guest_profile(base, true);
-    if (u3h_onp_fail_take()) {
-        // the online profile could not be downloaded: leave multiplayer again and say so
-        ext_eb()[150] = 8;
-        const int32_t state = static_cast<int32_t>(rd<uint32_t>(u3h_ext(), 0x4450 + 4 * 101));
-        u3h_so_note(note_download_failed, nullptr, state, nullptr);
-        u3x_net_shutdown_do(base, s);
-        if (field<uintptr_t>(s, S_SHOW_PAGE)) u3h_show(base, s, u3h_k01_back_page(), 1);
-        u3x_online_failed(base, s);
-        return;
-    }
-
-    // emblems: the game's own init unless the emblem group has done it or it is switched off
-    if (!u3h_emb_netinit(base, s) && !(field<uint32_t>(s, S_SWITCHES_2) & 0x40000000u)) {
-        if (const uintptr_t emblem_init = native(s, 11)) {
-            at<uint8_t>(base + G_EMBLEM_STATE) = 1;
-            game_call<void>(emblem_init, reinterpret_cast<void *>(base + G_EMBLEM_STATE));
-        }
-    }
-    u3h_k43_step(base, 44);
-    field<uint32_t>(s, S_PHASE) = PHASE_NET_LEVEL;
-}
+// The main stage of a start: everything that sets network state, in one frame (steps 0, 5, 7, 43, 44 of the bar). The block
+// connect-progress calls it when the online work of the Connecting page is done; netinit_step is that block's too.
+U3X_FN void netinit_step(uintptr_t base, void *s);
 
 }  // namespace g39p3
-
-// 6.1: the player has a profile: show the connecting page and let the startup tick run NetInit
-extern "C" U3X_FN void u3x_begin_startup(uintptr_t base, void *s) {
-    using namespace g39p3;
-    if (!field<uintptr_t>(s, S_SHOW_PAGE)) return;
-    if (field<uint32_t>(s, S_PHASE) != PHASE_IDLE) return;
-    const uint32_t selected = field<uint32_t>(s, S_PROFILE_SELECTED);
-    if (selected == 0 || selected > field<uint32_t>(s, S_PROFILE_COUNT)) return;
-
-    u3h_register_lobby_click(base);
-    field<uint32_t>(s, S_PHASE) = PHASE_NETINIT;
-    field<uint32_t>(s, S_TICKS) = 0;
-    field<uint32_t>(s, S_ERROR) = 0;
-    u3h_k43_step(base, 0);
-    ni_stage = NI_SIGNIN;   // v7.270: NetInit's stages start over
-    ni_index = 0;
-    ni_shown = 0;
-    ni_synced = 0;   // v7.312: every Play Online syncs again
-    ni_again = 0;    // v7.316: and signs in to the server again first
-    if (!u3h_show(base, s, PAGE_CONNECTING, 0)) {
-        field<uint32_t>(s, S_PHASE) = PHASE_IDLE;
-        field<uint32_t>(s, S_ERROR) = ERR_NO_CONNECTING_PAGE;
-    }
-}
 
 // 6.2: one step of the startup per menu frame
 extern "C" U3X_FN void u3x_startup_tick(uintptr_t base, void *s) {
@@ -32591,17 +32070,6 @@ extern "C" U3X_FN void u3x_startup_tick(uintptr_t base, void *s) {
     }
 }
 
-// v7.312: the Play Online press: 1 when the game has a sync (its startup then syncs before the sign-in); with it the
-// runtime is told that this helper loads the net script module again
-extern "C" U3X_FN int u3x_sync_first(void) {
-    using namespace g39p3;
-    return work_steps_on() && u3h_level_sync(2, nullptr, nullptr, 0) == LEVEL_SYNC_AVAILABLE;
-}
-// v7.312: 1 = the press went on without a sign-in under way: its check runs after the sync; 0 = it does not
-extern "C" U3X_FN void u3x_signin_recheck(int on) { g39p3::ni_recheck = on ? 1 : 0; }
-// v7.312: the startup's bar has gone past step 0 (the sync showed its steps): the sign-in wait does not take it back
-extern "C" U3X_FN int u3x_bar_moved(void) { return g39p3::ni_shown != 0; }
-
 // 6.6: friends, leaderboards, invites
 extern "C" U3X_FN void u3x_netinit_services(uintptr_t base, void *s) {
     u3x_friend_init(base);
@@ -32609,6 +32077,878 @@ extern "C" U3X_FN void u3x_netinit_services(uintptr_t base, void *s) {
     u3h_fi_netinit(base, s);
 }
 // ===== r2 end G39/part_3.cpp =====
+// December 2026, written from spec/G39_connect_progress.md only; copy: reimpl2/G39/redone_connect.cpp
+// ===== r2 begin connect-progress/part.cpp =====
+// connect-progress: the work behind the Connecting page, from the Play Online press to the network start.
+//
+// A start begins in u3x_begin_startup. From then on the startup tick calls g39p3::netinit_step once per drawn frame of
+// the page, and each call does one small piece of the work, in this order:
+//
+//   live (online, U3MP_CONNECT_WORK on)                   not live (LAN play, or the switch off)
+//   -----------------------------------------------------------------------------------------------------------
+//   1. fresh sign-in at the game server                   1. a sync that an earlier start left running ends
+//   2. level data sync, followed to its result
+//   3. the press's sign-in check, the player's sign-in    2. the same
+//   4. net script module loaded, or exchanged when the    3. the same; the main stage follows in the very
+//      sync has written a newer file                         frame that has the module in place
+//   5. level list, then actor list, one entry per frame
+//   6. one frame "live data done"
+//   7. main stage
+//
+// Existing code, not defined here: u3x_startup_tick (the caller; it counts the startup ticks) and g39p3::netinit_main
+// (the main stage).
+
+// ---- functions of other groups
+extern "C" {
+int u3h_level_sync(int op, uint32_t *step, char *note, uint32_t cap);
+int u3h_onb_lan_flag(void);
+int u3h_onb_signin_wait(uintptr_t base, void *s);
+int u3h_register_lobby_click(uintptr_t base);
+int u3h_show(uintptr_t base, void *s, uint32_t page, int silent);
+int u3h_srv_again(int op);
+int u3x_signin_possible(uintptr_t base, void *s);
+uint32_t u3h_k01_back_page(void);
+void u3h_k43_step(uintptr_t base, uint32_t v);
+void u3h_so_note(const char *a, const char *name, int32_t v, const char *b);
+void u3h_toast(const char *text);
+void u3x_cg_load(void *s);
+void u3x_pv_load(void *s);
+}
+
+namespace g39p3 {
+
+// The main stage (existing code): sets up the whole network state, writes P and the startup phase itself.
+U3X_FN void netinit_main(uintptr_t base, void *s);
+
+// Private to this part: a namespace of its own, so that the names cannot meet other g39p3 code.
+namespace connect_progress {
+
+// ---- fields of the helper's state object
+constexpr uintptr_t S_PROFILE_COUNT = 128;
+constexpr uintptr_t S_PROFILE_SEL = 132;   // counted from 1
+constexpr uintptr_t S_SHOW_PAGE = 648;     // only tested for null, never called
+constexpr uintptr_t S_SYM_LOOKUP = 656;
+constexpr uintptr_t S_MODULE_LOAD = 664;
+constexpr uintptr_t S_PHASE = 680;
+constexpr uintptr_t S_ERROR = 684;
+constexpr uintptr_t S_TICKS = 688;         // counted by the tick, only cleared here
+
+constexpr uint32_t PHASE_IDLE = 0;
+constexpr uint32_t PHASE_WORK = 1;         // a start runs: the work of this part
+constexpr uint32_t PHASE_ERROR = 4;
+constexpr uint32_t ERR_NO_PAGE = 1;
+constexpr uint32_t ERR_NO_MODULE = 2;
+
+// ---- the game image
+constexpr uintptr_t G_LOADER_STEP = 0x11f7f40;      // (1): one piece of the loader's pending work
+constexpr uintptr_t G_MODULE_RELEASE = 0x11f8740;   // (module, 0): gives one reference back
+constexpr uintptr_t G_LOADED_MODULES = 0x1b3aea8;   // address of the head of the loader's ring
+constexpr uintptr_t RECORD_MODULE = 0x10;
+constexpr uintptr_t RECORD_REFERENCES = 0x24;
+
+constexpr uint32_t PAGE_CONNECTING = 0x9e1863b1u;
+constexpr uint32_t MODULE_NET = 0x4240ef2eu;
+constexpr uint32_t MODULE_NET_TAG = 0x12u;
+constexpr uint32_t SYM_NET_MODULE = 0xbd3bb3b9u;    // has data while the net script module is in memory
+constexpr uint32_t SYM_LEVEL_LIST = 0x4e45f19fu;
+constexpr uint32_t SYM_ACTOR_LIST = 0x5a4731d2u;
+constexpr uintptr_t LIST_COUNT = 0;
+constexpr uintptr_t LIST_ENTRIES = 8;
+
+using SymLookup = const void *const *(*)(uint32_t symbol);
+using ModuleLoad = void (*)(uint32_t module, uint32_t *tag);
+
+// ---- the runtime's level data sync. Only the exact answer means yes: an older runtime answers every query like a poll
+constexpr int SYNC_START = 0;
+constexpr int SYNC_POLL = 1;
+constexpr int SYNC_OWN_EXCHANGE = 2;    // tells it that this helper exchanges the net script module by itself
+constexpr int SYNC_NEW_LOADED = 3;      // tells it that the module now comes from its newer file
+constexpr int SYNC_NEWER_FILE = 4;      // asks whether the module in memory is older than its file
+constexpr int SYNC_IMPORT_OLD = 5;      // asks whether the player's own import is out of date
+
+constexpr int SYNC_RUNNING = 0;
+constexpr int SYNC_KEPT = 2;
+constexpr int SYNC_RESTART = 3;
+constexpr int SYNC_RELOAD = 4;
+constexpr int SYNC_AVAILABLE = 16;
+constexpr int SYNC_UPDATE_DUE = 17;
+
+constexpr uint32_t NOTE_SIZE = 160;
+
+// ---- limits
+constexpr uint32_t SERVER_FRAMES_MAX = 900;   // held for the fresh server sign-in, the frame of the request included
+constexpr uint32_t UNLOAD_FRAMES_MAX = 600;   // given to a released module (LOG_NOT_UNLOADED names the number)
+
+constexpr uint32_t CONNECT_WORK_OFF = 0x200u;   // in ext_eb()[3]
+
+// ---- values of the bar (P). The page's caption is "Syncing Level Data..." from 8 to 18.
+constexpr uint32_t BAR_SPINNER = 0;
+constexpr uint32_t BAR_MODULE = 7;
+constexpr uint32_t BAR_LEVELS_FIRST = 8;
+constexpr uint32_t BAR_LEVELS_LAST = 18;
+constexpr uint32_t BAR_ACTORS_FIRST = 19;
+constexpr uint32_t BAR_ACTORS_LAST = 29;
+constexpr uint32_t BAR_LIVE_DONE = 36;
+
+// ---- texts
+constexpr int32_t NO_NUMBER = -1;   // u3h_so_note leaves a negative number out
+U3X_RO const char LOG_EXCHANGE[] = "the sync changed dc1/ps4/net.bin after the game had loaded it (a LAN game): "
+                                   "the net script module is loaded again";
+U3X_RO const char LOG_IN_USE[] = "the sync changed dc1/ps4/net.bin after the game had loaded it; "
+                                 "the old net script module stays (references: ";
+U3X_RO const char LOG_IN_USE_END[] = "): restart needed";
+U3X_RO const char LOG_NOT_UNLOADED[] = "the old net script module was released but did not unload within 600 frames: "
+                                       "restart needed";
+U3X_RO const char TOAST_START_AGAIN[] = "New level data from the server is in place: "
+                                        "start the game again to play online.";
+
+// ---- private memory
+enum class Stage : uint32_t {
+    SignIn,   // everything up to the frame in which the player is signed in (F in the description)
+    Unload,   // the released net script module is given time to leave memory
+    Levels,   // level entries, one per frame
+    Actors,   // actor entries, one per frame, then the frame "live data done"
+    Main,     // the main stage is next
+    Over,     // the main stage was called: nothing more in this start
+};
+enum class Sync : uint32_t { NotStarted, Running, Over };
+
+// One start. Begin sets it back to zero: nothing done, nothing shown.
+struct Start {
+    Stage stage;
+    Sync sync;
+    uint32_t server_frames;   // frames held for the fresh server sign-in; SERVER_FRAMES_MAX once that is over
+    uint32_t unload_frames;   // frames given to a released module
+    uint32_t entries;         // entries of the current list that had their frame
+    uint32_t highest;         // highest value a live start has asked for, which is what its bar shows
+};
+U3X_BSS Start g_start;
+
+// What outlasts a start. Zero when the helper is loaded.
+enum class OldModule : uint32_t {
+    None,
+    Leaving,   // released by this helper and not seen gone yet
+    Stuck,     // could not be exchanged: no online play until the program is opened again
+};
+struct Kept {
+    OldModule old_module;
+    uint32_t check_asked;     // the press has left its sign-in check to the next start
+};
+U3X_BSS Kept g_kept;
+
+[[gnu::always_inline]] inline uint32_t &field(void *s, uintptr_t off) {
+    return *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(s) + off);
+}
+
+// ---- the kind of start, asked anew in every frame until the module is in place
+[[gnu::always_inline]] inline bool online() { return !u3h_onb_lan_flag(); }
+[[gnu::always_inline]] inline bool work_switch_on() { return !(ext_eb()[3] & CONNECT_WORK_OFF); }
+[[gnu::always_inline]] inline bool live() { return online() && work_switch_on(); }
+
+[[gnu::always_inline]] inline int sync_op(int op) { return u3h_level_sync(op, nullptr, nullptr, 0); }
+
+// The bar of a live start shows the highest value asked for so far, so it never runs back. The value is kept here and
+// not read back from P, which is not written while U3MP_CONNECT_STEPS is off.
+U3X_FN void ask_bar(uintptr_t base, uint32_t value) {
+    if (value > g_start.highest) g_start.highest = value;
+    u3h_k43_step(base, g_start.highest);
+}
+
+// The start ends before there is any network state: back to the menu page the player came from.
+U3X_FN void end_early(uintptr_t base, void *s) {
+    field(s, S_PHASE) = PHASE_IDLE;   // first: other menu code asks whether a start still runs
+    if (rd<const void *>(s, S_SHOW_PAGE)) u3h_show(base, s, u3h_k01_back_page(), 1);
+}
+
+U3X_FN void refuse_online(uintptr_t base, void *s) {
+    u3h_toast(TOAST_START_AGAIN);
+    end_early(base, s);
+}
+
+// ---- up to the player's sign-in: the pieces answer true when they use the frame up
+
+// Live: asks the game server once per start for a fresh sign-in and holds the start while that runs.
+U3X_FN bool server_sign_in_holds() {
+    if (g_start.server_frames == SERVER_FRAMES_MAX) return false;
+    const bool first = g_start.server_frames == 0;
+    const bool runs = u3h_srv_again(first ? 1 : 0) != 0;
+    g_start.server_frames = runs ? g_start.server_frames + 1 : SERVER_FRAMES_MAX;
+    return runs;
+}
+
+// Live: one look at the running sync. Its result decides whether the start goes on.
+U3X_FN void poll_sync(uintptr_t base, void *s) {
+    uint32_t step = 0;   // the runtime may give neither a step nor a note
+    char note[NOTE_SIZE];
+    note[0] = 0;
+    const int result = u3h_level_sync(SYNC_POLL, &step, note, NOTE_SIZE);
+    ask_bar(base, step);
+    if (result == SYNC_RUNNING) return;
+
+    g_start.sync = Sync::Over;
+    const bool kept = result == SYNC_KEPT;
+    const bool unusable = result == SYNC_RESTART || (kept && sync_op(SYNC_IMPORT_OLD) == SYNC_UPDATE_DUE);
+    if (unusable || (kept && note[0])) u3h_toast(note);
+    if (unusable) {
+        end_early(base, s);
+        return;
+    }
+    u3x_pv_load(s);   // the sync has put a new values file in place
+    u3x_cg_load(s);
+}
+
+// Live: starts the sync and follows it to its result.
+U3X_FN bool sync_holds(uintptr_t base, void *s) {
+    if (g_start.sync == Sync::Over) return false;
+    if (g_start.sync == Sync::Running) {
+        poll_sync(base, s);
+        return true;
+    }
+    sync_op(SYNC_OWN_EXCHANGE);   // before the start: the runtime judges a changed module file by it
+    const bool runs = sync_op(SYNC_START) == SYNC_RUNNING;
+    g_start.sync = runs ? Sync::Running : Sync::Over;
+    return runs;
+}
+
+// Not live: a sync that an earlier start left behind still writes files which this start is about to read.
+[[gnu::always_inline]] inline bool old_sync_holds() { return sync_op(SYNC_POLL) == SYNC_RUNNING; }
+
+// One frame up to the sign-in. True: the player is signed in and the frame goes on with the module.
+U3X_FN bool signed_in(uintptr_t base, void *s) {
+    if (live() ? server_sign_in_holds() || sync_holds(base, s) : old_sync_holds()) return false;
+
+    const bool check = g_kept.check_asked != 0;   // settled by the first start that gets here, LAN play drops it
+    g_kept.check_asked = 0;
+    if (check && online() && !u3x_signin_possible(base, s)) return false;   // it has closed the start itself
+
+    return u3h_onb_signin_wait(base, s) == 0;   // otherwise not yet, or it has closed the start itself
+}
+
+// ---- the net script module
+
+// The data of a net script symbol, or null.
+U3X_FN const void *symbol_data(void *s, uint32_t symbol) {
+    const SymLookup lookup = rd<SymLookup>(s, S_SYM_LOOKUP);
+    const void *const *const slot = lookup ? lookup(symbol) : nullptr;
+    return slot ? *slot : nullptr;
+}
+
+[[gnu::always_inline]] inline bool module_in_memory(void *s) { return symbol_data(s, SYM_NET_MODULE) != nullptr; }
+
+// False: the module did not come into memory, and the start has failed.
+U3X_FN bool load_module(void *s) {
+    const ModuleLoad load = rd<ModuleLoad>(s, S_MODULE_LOAD);
+    uint32_t tag = MODULE_NET_TAG;
+    if (load) load(MODULE_NET, &tag);
+    if (module_in_memory(s)) return true;
+    field(s, S_ERROR) = ERR_NO_MODULE;
+    field(s, S_PHASE) = PHASE_ERROR;
+    return false;
+}
+
+// Loads the module from its newer file, or again after this helper had released it, and tells the runtime.
+U3X_FN bool load_new_module(void *s) {
+    g_kept.old_module = OldModule::None;   // also when the load fails: nothing of the old module is left
+    if (!load_module(s)) return false;
+    sync_op(SYNC_NEW_LOADED);
+    return true;
+}
+
+// The reference count in the loader's record of a module; 0 without a record.
+U3X_FN int32_t module_references(uintptr_t base, uint32_t module) {
+    const void *const head = at<const void *>(base + G_LOADED_MODULES);
+    if (!head) return 0;
+    for (const void *r = rd<const void *>(head, 0); r && r != head; r = rd<const void *>(r, 0))
+        if (rd<uint32_t>(r, RECORD_MODULE) == module) return rd<int32_t>(r, RECORD_REFERENCES);
+    return 0;
+}
+
+// The frame in which the player is signed in (F). True: the module is in place.
+U3X_FN bool find_module(uintptr_t base, void *s) {
+    const bool in_memory = module_in_memory(s);
+    if (g_kept.old_module == OldModule::Leaving) return !in_memory && load_new_module(s);   // left by an earlier start
+
+    const bool is_online = online();
+    if (is_online && g_kept.old_module == OldModule::Stuck) {
+        refuse_online(base, s);
+        return false;
+    }
+    const bool newer_file = is_online && sync_op(SYNC_NEWER_FILE) == SYNC_RELOAD;
+    if (!in_memory) return newer_file ? load_new_module(s) : load_module(s);
+    if (!newer_file) return true;
+
+    // The old module can only be exchanged while the reference of the script load is the only one.
+    const int32_t references = module_references(base, MODULE_NET);
+    if (references != 1) {
+        u3h_so_note(LOG_IN_USE, nullptr, references, LOG_IN_USE_END);
+        g_kept.old_module = OldModule::Stuck;
+        refuse_online(base, s);
+        return false;
+    }
+    u3h_so_note(LOG_EXCHANGE, nullptr, NO_NUMBER, nullptr);
+    game_call<void>(base + G_MODULE_RELEASE, MODULE_NET, uint32_t{0});   // any other second value blocks the game
+    g_kept.old_module = OldModule::Leaving;
+    return false;
+}
+
+// Each frame after that while the released module leaves memory. True: the module is in place.
+U3X_FN bool unload_module(uintptr_t base, void *s) {
+    game_call<void>(base + G_LOADER_STEP, uint32_t{1});
+    if (!module_in_memory(s)) return load_new_module(s);
+    if (++g_start.unload_frames < UNLOAD_FRAMES_MAX) return false;
+
+    u3h_so_note(LOG_NOT_UNLOADED, nullptr, NO_NUMBER, nullptr);
+    g_kept.old_module = OldModule::Stuck;
+    if (!online()) return true;   // LAN play goes on with the old module
+    refuse_online(base, s);
+    return false;
+}
+
+// ---- from the sign-in to the network start
+
+U3X_FN void main_stage(uintptr_t base, void *s) {
+    g_start.stage = Stage::Over;   // whatever phase it leaves, it is called once per start
+    netinit_main(base, s);
+}
+
+// A frame that works on the module, `first` in the one of the sign-in. The frame that has it in place settles whether
+// the start is live: then the lists follow in the next frames, otherwise the main stage at once.
+U3X_FN void module_frame(uintptr_t base, void *s, bool first) {
+    if (live())
+        ask_bar(base, BAR_MODULE);
+    else
+        u3h_k43_step(base, BAR_SPINNER);
+
+    g_start.stage = Stage::Unload;
+    if (!(first ? find_module(base, s) : unload_module(base, s))) return;   // still leaving, or the start is over
+    if (live())
+        g_start.stage = Stage::Levels;
+    else
+        main_stage(base, s);
+}
+
+// The entry count of a live-data list; 0 when the list or its entries are missing.
+U3X_FN uint32_t list_count(void *s, uint32_t list) {
+    const void *const record = symbol_data(s, list);
+    return record && rd<const void *>(record, LIST_ENTRIES) ? rd<uint32_t>(record, LIST_COUNT) : 0;
+}
+
+// Takes in the next entry of a list; false when none is left. The bar goes from `low` to `high` in even steps and is at
+// `high` with the last entry, not before.
+U3X_FN bool take_entry(uintptr_t base, void *s, uint32_t list, uint32_t low, uint32_t high) {
+    const uint32_t count = list_count(s, list);
+    if (g_start.entries >= count) return false;
+    const uint64_t done = ++g_start.entries;
+    ask_bar(base, low + static_cast<uint32_t>(done * (high - low) / count));
+    return true;
+}
+
+U3X_FN void step(uintptr_t base, void *s) {
+    switch (g_start.stage) {
+    case Stage::SignIn:
+        if (signed_in(base, s)) module_frame(base, s, true);
+        return;
+    case Stage::Unload:
+        module_frame(base, s, false);
+        return;
+    case Stage::Levels:   // also over when a sync that converted something has brought the bar to the end of this part
+        if (g_start.highest < BAR_LEVELS_LAST &&
+            take_entry(base, s, SYM_LEVEL_LIST, BAR_LEVELS_FIRST, BAR_LEVELS_LAST))
+            return;
+        g_start.stage = Stage::Actors;
+        g_start.entries = 0;
+        [[fallthrough]];
+    case Stage::Actors:
+        if (take_entry(base, s, SYM_ACTOR_LIST, BAR_ACTORS_FIRST, BAR_ACTORS_LAST)) return;
+        ask_bar(base, BAR_LIVE_DONE);
+        g_start.stage = Stage::Main;
+        return;
+    case Stage::Main:
+        main_stage(base, s);
+        return;
+    case Stage::Over:
+        return;
+    }
+}
+
+U3X_FN void begin(uintptr_t base, void *s) {
+    const uint32_t profile = field(s, S_PROFILE_SEL);
+    if (field(s, S_PHASE) != PHASE_IDLE) return;
+    if (profile < 1 || profile > field(s, S_PROFILE_COUNT)) return;
+    if (!rd<const void *>(s, S_SHOW_PAGE)) return;
+
+    // Everything is in place before the page opens: the page reads it.
+    g_start = Start{};
+    field(s, S_ERROR) = 0;
+    field(s, S_TICKS) = 0;
+    field(s, S_PHASE) = PHASE_WORK;
+    u3h_k43_step(base, BAR_SPINNER);
+    u3h_register_lobby_click(base);
+    if (!u3h_show(base, s, PAGE_CONNECTING, 0)) {
+        field(s, S_PHASE) = PHASE_IDLE;
+        field(s, S_ERROR) = ERR_NO_PAGE;
+    }
+}
+
+}  // namespace connect_progress
+
+// Called by the startup tick, once per drawn frame of the Connecting page, in startup phase 1 only.
+U3X_FN void netinit_step(uintptr_t base, void *s) { connect_progress::step(base, s); }
+
+}  // namespace g39p3
+
+// Play Online (or LAN play) was chosen: opens the Connecting page and begins a start.
+extern "C" U3X_FN void u3x_begin_startup(uintptr_t base, void *s) { g39p3::connect_progress::begin(base, s); }
+
+// The press, without a sign-in: 1 when a start has a level data sync to do first, which needs no account.
+extern "C" U3X_FN int u3x_sync_first(void) {
+    namespace part = g39p3::connect_progress;
+    return part::work_switch_on() && part::sync_op(part::SYNC_OWN_EXCHANGE) == part::SYNC_AVAILABLE;
+}
+
+// The press: `on` leaves its sign-in check to the start that follows, 0 takes that back.
+extern "C" U3X_FN void u3x_signin_recheck(int on) { g39p3::connect_progress::g_kept.check_asked = on != 0; }
+
+// The sign-in wait: non-zero once the bar of this start has moved, so that it does not put the spinner back.
+extern "C" U3X_FN int u3x_bar_moved(void) { return g39p3::connect_progress::g_start.highest != 0; }
+// ===== r2 end connect-progress/part.cpp =====
+// December 2026, written from spec/G39_enter_leave.md only; copy: reimpl2/G39/redone_startup.cpp
+// ===== r2 begin g39-startup/part.cpp =====
+// g39-startup: entering and leaving multiplayer, the lobby stage. M, O and rule numbers: spec/G39_enter_leave.md. Needs
+// u3x_split_screen and split_entry::u3x_guest_profile at global scope in front of it.
+
+extern "C" {
+uint32_t u3h_crc_sid(const char *text);
+uint8_t *u3x_level_want_entry(uintptr_t base, uint32_t sid);
+int u3h_stage_unwant(uintptr_t base, uint32_t sid);
+int u3x_actor_want(uintptr_t base, void *s, const char *name);
+void u3x_title_unwant(uintptr_t base, void *s);
+void u3h_multi_all(uintptr_t base, void *s, int keep);
+int u3h_stage_logout_hold(uintptr_t base, void *s, const char *stage);
+void u3h_match_stage_cleanup(uintptr_t base, void *s, void *find, void *show);
+int u3x_mp_lan_or_online(uintptr_t base);
+const char *u3x_random_stage(uintptr_t base, void *s);
+void u3h_k43_step(uintptr_t base, uint32_t v);
+int u3h_onb_lan_flag(void);
+void u3h_ngm_init(uintptr_t base);
+void u3h_onp_name_apply(uintptr_t base);
+void u3h_cin_netinit(uintptr_t base, void *s);
+void u3x_netinit_services(uintptr_t base, void *s);
+void u3h_lnb_netinit(uintptr_t base, void *s);
+int u3h_onb_netinit(uintptr_t base, void *s);
+void u3h_mp_profile_start(uintptr_t base, void *s);
+int u3h_onp_fail_take(void);
+void u3h_so_note(const char *a, const char *name, int32_t v, const char *b);
+void u3x_net_shutdown_do(uintptr_t base, void *s);
+int u3h_show(uintptr_t base, void *s, uint32_t page, int silent);
+uint32_t u3h_k01_back_page(void);
+void u3x_online_failed(uintptr_t base, void *s);
+int u3h_emb_netinit(uintptr_t base, void *s);
+// this part's own entry points (also declared earlier in u3x_fixes.cpp)
+void u3x_net_init_levels(uintptr_t base, void *s);
+void u3x_net_shutdown_levels(uintptr_t base, void *s);
+void u3x_stage_tick(uintptr_t base, void *s);
+}
+namespace g39p3 {
+U3X_FN void fill_net_allocators(uintptr_t base, void *s);
+U3X_FN void set_net_clock(uintptr_t base, void *s);
+}
+
+namespace g39_startup {
+
+// ---- texts
+U3X_RO const char txt_net[] = "net";
+U3X_RO const char txt_proto[] = "anim-proto-multiplayer";
+U3X_RO const char txt_default_stage[] = "san-upper-multi-stage";
+U3X_RO const char txt_profile_failed[] =
+    "Play Online stopped (No connection found): the online profile could not be downloaded, state ";
+
+// ---- image offsets
+constexpr uintptr_t IMG_ABORT = 0x16e7170;
+constexpr uintptr_t IMG_STORE = 0x17b2a94;
+constexpr uintptr_t IMG_MENU_SCENE = 0x17bba90;
+constexpr uintptr_t IMG_SECOND_USER = 0x17bde75;
+constexpr uintptr_t IMG_MENU_USER = 0x17bf714;
+constexpr uintptr_t IMG_EMBLEM = 0x17c3440;
+constexpr uintptr_t IMG_CHAR_MGR = 0x17c3b40;
+constexpr uintptr_t IMG_MATCH_STATE = 0x17d1868;
+constexpr uintptr_t IMG_STAGE_NAME = 0x17d2518;
+constexpr uintptr_t IMG_LAN = 0x17d5c60;
+constexpr uintptr_t IMG_MP_ON = 0x17d5c61;
+constexpr uintptr_t IMG_OWN_NAME = 0x17d6010;
+constexpr uintptr_t IMG_SESSION = 0x17d6420;
+constexpr uintptr_t IMG_PROFILES = 0x17dd610;
+constexpr uintptr_t IMG_LEVEL_MGR = 0x1afcf10;
+
+// ---- state object offsets
+constexpr uintptr_t S_PROFILE_COUNT = 128;
+constexpr uintptr_t S_PROFILE_SEL = 132;
+constexpr uintptr_t S_PROFILE_NAMES = 136;
+constexpr uintptr_t S_SHOW_PAGE = 648;
+constexpr uintptr_t S_POOL_SETUP = 672;
+constexpr uintptr_t S_PHASE = 680;
+constexpr uintptr_t S_ERROR = 684;
+constexpr uintptr_t S_NATIVES = 768;
+constexpr uintptr_t S_SWITCH = 0x20c0;
+constexpr uintptr_t S_CAM = 0x26c0;
+constexpr uintptr_t S_SWITCH2 = 0x3d78;
+constexpr uintptr_t S_STW = 0x3e10;
+
+// ---- natives
+constexpr int N_EMBLEM_FILL = 11;
+constexpr int N_SESSION_PREP = 12;
+constexpr int N_SYMBOL = 13;
+constexpr int N_HASH = 40;
+constexpr int N_REQUEST = 41;
+constexpr int N_FIND = 42;
+constexpr int N_SHOW = 45;
+constexpr int N_MP_SCENE = 46;
+constexpr int N_LOBBY_CAMERA = 47;
+constexpr int N_TITLE_STATE = 52;
+
+// ---- ids and bits
+constexpr uint32_t SID_NET = 0x4240ef2e;
+constexpr uint32_t SID_PROTO = 0xe0fdf8f6;
+constexpr uint32_t SYM_BOOT_LIST = 0x1020810b;
+constexpr uint32_t SYM_CHAR = 0x916e03b0;
+constexpr uint32_t STW0_NAMED = 1u;
+constexpr uint32_t STW0_SCENE = 0x10000u;
+constexpr uint32_t STW0_PROTO = 0x20000u;
+constexpr int MAX_HANDLED = 32;
+
+// state block words (5.6)
+U3X_FN uint32_t *lw() { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x1ff0); }
+U3X_FN uint32_t *bw() { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x2030); }
+U3X_FN uint32_t ec101() { return *reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450 + 4 * 101); }
+
+template <typename T> [[gnu::always_inline]] inline T &field(void *s, uintptr_t off) {
+    return *reinterpret_cast<T *>(static_cast<uint8_t *>(s) + off);
+}
+[[gnu::always_inline]] inline uintptr_t native(void *s, int k) { return field<uintptr_t>(s, S_NATIVES + 8u * k); }
+[[gnu::always_inline]] inline uint32_t *stw(void *s) { return &field<uint32_t>(s, S_STW); }
+
+// one level request (5.3): 0x18 bytes, built in three words so it is all zero except the named fields
+U3X_FN void request_level(uintptr_t base, void *s, const char *name, uint32_t sid, uint32_t number, uint32_t flags) {
+    alignas(8) uint64_t block[3];
+    block[0] = game_call<uint64_t>(native(s, N_HASH), name);
+    block[1] = static_cast<uint64_t>(sid) | (static_cast<uint64_t>(number & 0xffff) << 32) |
+               (static_cast<uint64_t>(flags & 0xff) << 48);
+    block[2] = 0;
+    game_call<void>(native(s, N_REQUEST), reinterpret_cast<void *>(base + IMG_LEVEL_MGR), static_cast<void *>(block));
+}
+
+U3X_FN bool level_wanted(uintptr_t base, uint32_t sid) { return u3x_level_want_entry(base, sid) != nullptr; }
+
+// the boot list (5.8): null when not usable; *count receives the count when usable
+U3X_FN const uint8_t *boot_list(void *s, int32_t *count) {
+    const uintptr_t fn = native(s, N_SYMBOL);
+    if (!fn) return nullptr;
+    const uint8_t *list = game_call<const uint8_t *>(fn, SYM_BOOT_LIST);
+    if (!ptr_ok(list)) return nullptr;
+    const int32_t n = rd<int32_t>(list, 0);
+    if (n < 0 || n > 256) return nullptr;
+    *count = n;
+    return list;
+}
+
+// name of handled record k, or null when that record is not handled (records pointer already checked)
+U3X_FN const char *boot_name(const uint8_t *records, int k) {
+    const uintptr_t p = rd<uintptr_t>(records, 16u * k);
+    if (p < 0x10000u || p >= (1ull << 47)) return nullptr;
+    return reinterpret_cast<const char *>(p);
+}
+
+U3X_FN int handled_limit(int32_t count) { return count < MAX_HANDLED ? count : MAX_HANDLED; }
+
+// copy at most `limit` characters of src, then a NUL; bytes behind the NUL are left alone
+U3X_FN void copy_text(char *dst, const char *src, int limit) {
+    int i = 0;
+    while (i < limit && src[i]) { dst[i] = src[i]; ++i; }
+    dst[i] = 0;
+}
+
+// ---- stage tick parts
+
+U3X_FN void stage_release(uintptr_t base, void *s) {
+    uint32_t *w = stw(s);
+    if (!w[0]) return;
+    w[0] = 0;
+    w[1] = 0;
+    char *name = &at<char>(base + IMG_STAGE_NAME);
+    if (name[0]) {
+        lw()[14] += static_cast<uint32_t>(u3h_stage_unwant(base, u3h_crc_sid(name)));
+        name[0] = 0;
+    }
+    u3h_multi_all(base, s, 0);
+    u3x_net_shutdown_levels(base, s);
+}
+
+U3X_FN void camera_hand_back(void *s) {
+    uint64_t *cam = &field<uint64_t>(s, S_CAM);
+    const uintptr_t fn = native(s, N_TITLE_STATE);
+    if (!cam[1] || !cam[0] || !fn) return;
+    cam[1] = 0;   // O7: cleared before the title state is re-entered
+    game_call<void>(fn, cam[0]);
+}
+
+U3X_FN void stage_upkeep(uintptr_t base, void *s) {
+    uint32_t *w = stw(s);
+    const uint32_t shown_at_start = w[1];
+    void *scene = reinterpret_cast<void *>(base + IMG_MENU_SCENE);
+    void *manager = reinterpret_cast<void *>(base + IMG_LEVEL_MGR);
+    w[5] += 1;
+
+    // O6: the multiplayer scene comes before this tick's wants and removals
+    const uintptr_t scene_fn = native(s, N_MP_SCENE);
+    if (!(w[0] & STW0_SCENE) && scene_fn) {
+        game_call<void>(scene_fn, scene);
+        w[0] |= STW0_SCENE;
+    }
+    if (!(w[0] & STW0_PROTO)) {
+        u3x_actor_want(base, s, txt_proto);
+        w[0] |= STW0_PROTO;
+    }
+    u3x_title_unwant(base, s);
+
+    char *name = &at<char>(base + IMG_STAGE_NAME);
+    if (!name[0]) {
+        const char *pick = u3x_random_stage(base, s);
+        copy_text(name, pick ? pick : txt_default_stage, 31);
+        w[0] |= STW0_NAMED;
+    }
+    const uint32_t sid = u3h_crc_sid(name);
+
+    // O4: look at the entry and the level only after the request
+    if (!level_wanted(base, sid)) request_level(base, s, name, sid, 0, 3);
+    uint8_t *entry = u3x_level_want_entry(base, sid);
+    if (entry) {
+        if ((entry[0xe] & 3) != 3) {
+            entry[0xe] |= 3;
+            lw()[12] += 1;
+        }
+        lw()[13] = entry[0xe];
+    } else {
+        lw()[13] = 0xff;
+    }
+
+    uint8_t *level = game_call<uint8_t *>(native(s, N_FIND), manager, sid);
+    if (!level) {
+        w[4] = 0xffffffffu;
+        return;
+    }
+    if (rd<uint32_t>(level, 0x30) == 8 && shown_at_start != sid) {
+        game_call<void>(native(s, N_SHOW), static_cast<void *>(level), 1);
+        level[2] |= 0x10;   // O5: after the show returns
+    }
+    // O5: everything below sees the level as the show left it
+    const bool loaded = rd<uint32_t>(level, 0x30) == 8;
+    const uintptr_t camera_fn = native(s, N_LOBBY_CAMERA);
+    if (loaded && camera_fn) {
+        w[1] = sid;
+        if (ext_eb()[1] & 8) game_call<void>(camera_fn, scene);
+    }
+    w[4] = static_cast<uint32_t>(rd<uint16_t>(level, 2)) | (rd<uint32_t>(level, 0x30) << 16);
+}
+
+U3X_FN void stage_on(uintptr_t base, void *s) {
+    const uintptr_t find = native(s, N_FIND);
+    const uintptr_t show = native(s, N_SHOW);
+    if (!find || !native(s, N_HASH) || !native(s, N_REQUEST) || !show) return;
+    u3h_multi_all(base, s, 1);
+    // O3: asked with the name as it stands at tick start, before any naming or request
+    if (u3h_stage_logout_hold(base, s, &at<const char>(base + IMG_STAGE_NAME))) return;
+    if (at<uint32_t>(base + IMG_MATCH_STATE) == 2) {
+        if (!(field<uint32_t>(s, S_SWITCH2) & 0x400000u))
+            u3h_match_stage_cleanup(base, s, reinterpret_cast<void *>(find), reinterpret_cast<void *>(show));
+        return;
+    }
+    stage_upkeep(base, s);
+}
+
+// ---- main start pieces
+
+U3X_FN void copy_profile_name(uintptr_t base, void *s) {
+    const uint32_t sel = field<uint32_t>(s, S_PROFILE_SEL);
+    if (sel < 1 || sel > field<uint32_t>(s, S_PROFILE_COUNT)) return;
+    const char *src = &field<const char>(s, S_PROFILE_NAMES + 64u * (sel - 1));
+    copy_text(&at<char>(base + IMG_OWN_NAME), src, 16);
+}
+
+U3X_FN void fix_clan_tag(uintptr_t base) {
+    const uint32_t user = at<uint8_t>(base + IMG_SECOND_USER) ? 1u : at<uint32_t>(base + IMG_MENU_USER);
+    const uintptr_t profiles = at<uintptr_t>(base + IMG_PROFILES);
+    if (user > 3 || !profiles) return;
+    uint8_t *tag = reinterpret_cast<uint8_t *>(profiles + 0x7b00u * user + 0xac0);
+    for (int i = 0; i < 4; ++i)
+        if (tag[i] == 0x5c) tag[i] = 0x20;
+}
+
+U3X_FN void reset_char_handle(uintptr_t base) {
+    const uintptr_t mgr = base + IMG_CHAR_MGR;
+    if (at<uint32_t>(mgr + 0x2c)) return;
+    at<uint32_t>(mgr + 0x2c) = SYM_CHAR;
+    at<uint64_t>(mgr + 0x30) = 0;
+    at<int32_t>(mgr + 0x28) = -1;
+}
+
+U3X_FN void request_net_level(uintptr_t base, void *s) {
+    const uintptr_t find = native(s, N_FIND);
+    if (!find || !native(s, N_HASH) || !native(s, N_REQUEST)) return;
+    if (game_call<void *>(find, reinterpret_cast<void *>(base + IMG_LEVEL_MGR), SID_NET)) return;
+    request_level(base, s, txt_net, SID_NET, 0, 0x0a);
+}
+
+// download_state = EC101 as the profile load left it
+U3X_FN void profile_failed(uintptr_t base, void *s, uint32_t download_state) {
+    ext_eb()[150] = 8;
+    u3h_so_note(txt_profile_failed, nullptr, static_cast<int32_t>(download_state), nullptr);
+    // M7: leave multiplayer, then the back page, then the dialog over it
+    u3x_net_shutdown_do(base, s);
+    if (field<uintptr_t>(s, S_SHOW_PAGE)) u3h_show(base, s, u3h_k01_back_page(), 1);
+    u3x_online_failed(base, s);
+}
+
+U3X_FN void emblem_step(uintptr_t base, void *s) {
+    if (u3h_emb_netinit(base, s)) return;
+    const uintptr_t fn = native(s, N_EMBLEM_FILL);
+    if ((field<uint32_t>(s, S_SWITCH2) & 0x40000000u) || !fn) return;
+    at<uint8_t>(base + IMG_EMBLEM) = 1;   // M8
+    game_call<void>(fn, reinterpret_cast<void *>(base + IMG_EMBLEM));
+}
+
+// ---- 6.1 boot-level release
+U3X_FN void release_boot_levels(uintptr_t base, void *s) {
+    uint32_t *l = lw();
+    uint32_t *b = bw();
+    int32_t count = 0;
+    const uint8_t *list = boot_list(s, &count);
+    if (!list) {
+        l[2] = 0xffffffffu;
+    } else {
+        l[2] = static_cast<uint32_t>(count);
+        const uint8_t *records = rd<const uint8_t *>(list, 8);
+        const bool remove = !(b[2] & 1);
+        uint32_t found = 0, removed = 0;
+        if (ptr_ok(records)) {
+            const int n = handled_limit(count);
+            for (int k = 0; k < n; ++k) {   // O1: list order; membership before this name's own removal
+                const char *name = boot_name(records, k);
+                if (!name) continue;
+                const uint32_t sid = u3h_crc_sid(name);
+                if (k < 8) l[3 + k] = sid;
+                if (level_wanted(base, sid)) found |= 1u << k;
+                if (remove) removed += static_cast<uint32_t>(u3h_stage_unwant(base, sid));
+            }
+        }
+        l[11] = found;
+        if (remove) {
+            b[0] += removed;
+            if (removed) b[4] = 1;
+        }
+    }
+    // O1: proto package and title levels after all boot names
+    if (b[2] & 2) b[3] += static_cast<uint32_t>(u3h_stage_unwant(base, SID_PROTO));
+    u3x_title_unwant(base, s);
+    l[0] += 1;
+}
+
+// ---- 6.2 boot-level return
+U3X_FN void return_boot_levels(uintptr_t base, void *s) {
+    uint32_t *b = bw();
+    if (!b[4]) return;
+    b[4] = 0;
+    if (!native(s, N_HASH) || !native(s, N_REQUEST)) return;
+    int32_t count = 0;
+    const uint8_t *list = boot_list(s, &count);
+    if (!list) return;
+    const uint8_t *records = rd<const uint8_t *>(list, 8);
+    if (!ptr_ok(records)) return;
+    const int n = handled_limit(count);
+    for (int k = 0; k < n; ++k) {   // O2: list order; each test sees the requests made before it
+        const char *name = boot_name(records, k);
+        if (!name) continue;
+        const uint32_t sid = u3h_crc_sid(name);
+        if (level_wanted(base, sid)) continue;
+        request_level(base, s, name, sid, 4, 3);
+        b[1] += 1;
+    }
+}
+
+// ---- 6.3 / 6.4 stage tick
+U3X_FN void stage_tick(uintptr_t base, void *s) {
+    if (u3x_mp_lan_or_online(base)) {
+        stage_on(base, s);
+        return;
+    }
+    stage_release(base, s);
+    camera_hand_back(s);
+}
+
+// ---- 6.6 main network start
+U3X_FN void main_start(uintptr_t base, void *s) {
+    // M1: pool set-up before anything else
+    if (!game_call<int>(field<uintptr_t>(s, S_POOL_SETUP), base)) {
+        field<uint32_t>(s, S_PHASE) = 4;
+        field<uint32_t>(s, S_ERROR) = 3;
+        u3h_k43_step(base, 5);
+        return;
+    }
+
+    // M2: the three bytes first
+    const int lan = u3h_onb_lan_flag();
+    at<uint8_t>(base + IMG_LAN) = static_cast<uint8_t>(lan);
+    at<uint8_t>(base + IMG_MP_ON) = 1;
+    at<uint8_t>(base + IMG_STORE) = 1;
+
+    // M3: profile name, then the account name over it
+    copy_profile_name(base, s);
+    u3h_onp_name_apply(base);
+    fix_clan_tag(base);
+    u3h_ngm_init(base);
+    u3x_netinit_services(base, s);
+
+    // M4: allocators, clock and abort flag before the session preparation
+    if (!(field<uint32_t>(s, S_SWITCH) & 8)) g39p3::fill_net_allocators(base, s);
+    g39p3::set_net_clock(base, s);
+    at<uint8_t>(base + IMG_ABORT) = 0;
+    reset_char_handle(base);
+    if (const uintptr_t prep = native(s, N_SESSION_PREP))
+        game_call<void>(prep, reinterpret_cast<void *>(base + IMG_SESSION));
+
+    request_net_level(base, s);
+    u3x_net_init_levels(base, s);
+    u3h_cin_netinit(base, s);
+
+    // M5: backend after all of the above; M6: profile, then the fail check
+    if (lan) u3h_lnb_netinit(base, s);
+    else u3h_onb_netinit(base, s);
+    u3h_mp_profile_start(base, s);
+    const uint32_t download_state = ec101();
+
+    // M9: a second local player's profile is made out of player 1's, which the load has just filled. Asked only now,
+    // because the LAN backend start may be what signs that player in.
+    if (::u3x_split_screen(base)) ::split_entry::u3x_guest_profile(base, true);
+
+    if (u3h_onp_fail_take()) {
+        profile_failed(base, s, download_state);
+        u3h_k43_step(base, 43);
+        return;
+    }
+    emblem_step(base, s);
+    u3h_k43_step(base, 44);
+    field<uint32_t>(s, S_PHASE) = 2;
+}
+
+}  // namespace g39_startup
+
+// ---- the four entry points
+extern "C" U3X_FN void u3x_net_init_levels(uintptr_t base, void *s) { g39_startup::release_boot_levels(base, s); }
+extern "C" U3X_FN void u3x_net_shutdown_levels(uintptr_t base, void *s) { g39_startup::return_boot_levels(base, s); }
+extern "C" U3X_FN void u3x_stage_tick(uintptr_t base, void *s) { g39_startup::stage_tick(base, s); }
+namespace g39p3 {
+U3X_FN void netinit_main(uintptr_t base, void *s) { g39_startup::main_start(base, s); }
+}  // namespace g39p3
+// ===== r2 end g39-startup/part.cpp =====
 }  // namespace r2_G39
 namespace r2_S02 {
 // ===== r2 begin S02/part.cpp =====
@@ -33740,7 +34080,7 @@ extern "C" U3X_FN void u3x_cg_commit_selection(uintptr_t base, void *s) {
 }  // namespace r2_S03
 namespace r2_G35 {
 // ===== r2 begin G35/part.cpp =====
-// G35: custom game start (checks, countdown, preparation, immediate start), late join entry, the Elimination
+// G35: custom game start (checks, countdown, preparation, immediate start), the Elimination
 // late-join gate and the Elimination "waiting for new players" hold and text. Written from
 // spec/G35_custom_game_start.md.
 
@@ -33750,8 +34090,6 @@ int u3h_mp_code_is(uintptr_t base, uint32_t off, const char *hex12);
 void u3h_show_dialog(uintptr_t base, void *s, uint32_t body, uint32_t title, uint32_t action, int32_t buttons,
                      uint32_t extra, uint32_t close);
 void u3h_cg_log(const char *text, int32_t value);
-void u3h_fj_note(const char *before, const uint8_t *id, const char *after, int32_t value);
-void u3h_jip_started(void);
 uint32_t *u3h_pt_state(void);
 uint32_t *u3h_cg_t0_ptr(void);
 int u3h_onb_startmatch(uintptr_t base, void *s);
@@ -33777,7 +34115,6 @@ int u3x_start_checks(uintptr_t base, void *s);
 void u3x_start_game(uintptr_t base, void *s);
 void u3x_start_prepare(uintptr_t base, void *s);
 void u3x_start_game_now(uintptr_t base, void *s);
-void u3x_jip_enter(uintptr_t base);
 int u3x_latejoin_closed(uintptr_t base, void *s, uint64_t *r);
 void u3x_elim_wait_set(uintptr_t base);
 int u3x_elim_round_end_hold(uintptr_t base, uint64_t *r);
@@ -33789,40 +34126,26 @@ namespace g35 {
 
 // ---- image offsets
 constexpr uintptr_t GAME_CLOCK = 0x17b4ba4, NET_CLOCK = 0x17b4ca4, MATCH_START = 0x17d5c64, NET_ACTIVE = 0x17d5c61;
-constexpr uintptr_t NET_MENU_MODE = 0x17d603c, NET_STATE = 0x1b68810, NET_STATE_SINCE = 0x1b68814;
-constexpr uintptr_t JIP_STATUS = 0x1b69530, ABORT_FLAG = 0x16e7170, NET_ERROR = 0x17d5c80, NET_CLOCK_OBJ = 0x17c3580;
-constexpr uintptr_t LOBBY_NETGAME = 0x17d167c, NET_OBJECT = 0x17d5c58, NG_MANAGER = 0x17cb060;
+constexpr uintptr_t NET_MENU_MODE = 0x17d603c, NET_STATE = 0x1b68810;
+constexpr uintptr_t ABORT_FLAG = 0x16e7170, NET_ERROR = 0x17d5c80, NET_CLOCK_OBJ = 0x17c3580;
+constexpr uintptr_t NG_MANAGER = 0x17cb060;
 constexpr uintptr_t TEAM_WINS = 0x17e338e, MATCH_SESSION = 0x17d6420, PARTY_SESSION = 0x17dc298, MENU = 0x17bd080;
-constexpr uintptr_t MOST_PLAYERS = 0x13a61e0, TEXT_TABLE = 0x17026b8, HUD = 0x1805fa0;
-constexpr uintptr_t HUD_IN_USE_A = 0x1806480, HUD_IN_USE_B = 0x1b24bd8;
+constexpr uintptr_t MOST_PLAYERS = 0x13a61e0;
 // game functions
-constexpr uint32_t FN_JIP_SETUP = 0x74ba60, FN_MATCH_SETUP = 0x72b570, FN_SHOW_PAGE = 0x651940;
-constexpr uint32_t FN_ROUND_LIMIT = 0x726b00, FN_LEADING_TEAM = 0x737eb0, FN_TEXT = 0xf32ae0, FN_STRNCPY = 0x139c740;
+constexpr uint32_t FN_ROUND_LIMIT = 0x726b00, FN_LEADING_TEAM = 0x737eb0;
 // ids
-constexpr uint32_t PAGE_TIMED = 0x453470dd, PAGE_LATE_JOIN = 0x69e10dad;
+constexpr uint32_t PAGE_TIMED = 0x453470dd;
 extern "C" void u3x_pmsg_ps3(uintptr_t base, uint32_t type, const void *d, uint32_t n);   // v7.276: 0x114 to PS3 members
-constexpr uint32_t TEXT_COUNTDOWN = 0x73a73dd8, ACT_COUNTDOWN_DONE = 0xe2707dbe, ACT_COUNTDOWN_CANCEL = 0xbf6ce4d5;
-constexpr uint32_t DIALOG_TITLE = 0xc6467f2d, DIALOG_CLOSE = 0xe1e040aa, TEXT_ELIM_WAIT = 0x02277bd7;
+constexpr uint32_t DIALOG_TITLE = 0xc6467f2d, DIALOG_CLOSE = 0xe1e040aa;
 constexpr uint32_t MAP_LIST_SYMBOL = 0x0dec97a4;
 constexpr int32_t ELIMINATION = 10;
 // lobby switches (s + 0x3d78)
-constexpr uint32_t SW_KEEP_KILLVIS = 8, SW_NO_COUNTDOWN = 0x40, SW_LONE_START = 0x80, SW_LONE_START_18 = 0x20000;
+constexpr uint32_t SW_KEEP_KILLVIS = 8, SW_LONE_START = 0x80, SW_LONE_START_18 = 0x20000;
 constexpr uint32_t SW_NO_MINIMUM = 0x80000, SW_NO_RESET = 0x20000000;
 
-U3X_RO const char L1[] = "Start pressed, net mode ";
-U3X_RO const char L2[] = "only the party leader can start (this PC is a party member)";
-U3X_RO const char L3[] = "already starting, net state ";
-U3X_RO const char L4[] = "a start check refused it (2 party too big, 3 too few players, 4 teams, 5 content): ";
-U3X_RO const char L5[] = "checks passed, countdown next; party size ";
-U3X_RO const char L6[] = "join in progress: late join started (0x31), status ";
 U3X_RO const char K[] = "san-upper-multi-killvis";
 U3X_RO const char CODE_ROUND_LIMIT[] = "554889e54157415641545349";
 U3X_RO const char CODE_LEADING_TEAM[] = "554889e54157415641545348";
-U3X_RO const char CODE_TEXT[] = "554889e541565389f34989fe";
-U3X_RO const char CODE_STRNCPY[] = "ff25826c3400681a000000e9";
-
-// P: game clock of the last start the countdown path issued (0 = none yet)
-U3X_BSS uint32_t last_start;
 
 template <typename T> [[gnu::always_inline]] inline T &fld(void *p, uintptr_t off) {
     return *reinterpret_cast<T *>(static_cast<uint8_t *>(p) + off);
@@ -34019,101 +34342,122 @@ extern "C" U3X_FN void u3x_start_game_now(uintptr_t base, void *s) {
     start();
 }
 
-// 4.4: the lobby's Start button
-extern "C" U3X_FN void u3x_start_game(uintptr_t base, void *s) {
-    using namespace g35;
-    uint8_t *const party = img(base, PARTY_SESSION);
-    uint8_t *const menu = img(base, MENU);
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (6 of 13: Start button) =====
+// ---- 5. the Start button of the lobby ---------------------------------------------------------------------------------
+extern "C" int u3x_party_guest(const uint8_t *party);
+extern "C" int u3h_onb_startmatch(uintptr_t base, void *s);
+extern "C" int u3h_m03_startmatch(uintptr_t base, void *s);
+extern "C" void u3h_cg_commit_selection(uintptr_t base, void *s);
+extern "C" void u3x_start_game_now(uintptr_t base, void *s);
+extern "C" int u3x_mp_lan_or_online(uintptr_t base);
+extern "C" int u3x_start_checks(uintptr_t base, void *s);
+extern "C" int u3x_lan_party_size(uintptr_t base);
+extern "C" void u3x_start_prepare(uintptr_t base, void *s);
+extern "C" void u3x_pmsg_ps3(uintptr_t base, uint32_t type, const void *data, uint32_t length);
+extern "C" int u3x_popup_timed(uintptr_t base, void *s, uint32_t text, int seconds, uint32_t done, uint32_t cancel);
+extern "C" uint32_t *u3h_cg_t0_ptr(void);
+extern "C" void u3h_cg_log(const char *text, int32_t value);
 
-    ++cd()[0];
-    u3h_cg_log(L1, at<int32_t>(base + NET_MENU_MODE));
-    if (u3x_party_guest(party)) {
-        u3h_cg_log(L2, -1);
+namespace {
+namespace start_button {
+
+constexpr uintptr_t party_session = 0x17dc298;
+constexpr uintptr_t popups = 0x17bd080;
+constexpr uint32_t half_a_minute = 9000;   // clock steps
+
+U3X_RO const char log_pressed[] = "Start pressed, net mode ";
+U3X_RO const char log_guest[] = "only the party leader can start (this PC is a party member)";
+U3X_RO const char log_already[] = "already starting, net state ";
+U3X_RO const char log_refused[] = "a start check refused it (2 party too big, 3 too few players, 4 teams, 5 content): ";
+U3X_RO const char log_passed[] = "checks passed, countdown next; party size ";
+
+// when the last countdown began; `any` tells "never" from "at clock 0"
+struct LastCountdown {
+    uint32_t any, clock;
+};
+U3X_BSS LastCountdown last_countdown;
+
+// A countdown of ours ended a moment ago and the game is still on its way into that match.
+[[gnu::always_inline]] inline bool under_way(uint32_t clock, uint32_t net_state) {
+    return last_countdown.any && clock - last_countdown.clock < half_a_minute && (net_state == 3 || net_state == 0xb);
+}
+
+[[gnu::always_inline]] inline bool countdown_is_up(uintptr_t base) {
+    const uint8_t *popup = at<const uint8_t *>(base + popups + 0x898);
+    return popup && rd<uint32_t>(popup, 0x10) == 0x453470ddu;
+}
+
+// Nobody can join the party while the match starts. False when there is nothing to lock.
+[[gnu::always_inline]] inline bool lock_party(uintptr_t base) {
+    void *connection = at<void *>(base + party_session + 8);
+    if (!connection) return false;
+    const uintptr_t lock = rd<uintptr_t>(rd<const void *>(connection, 0), 0x40);
+    if (!lock) return false;
+    game_call<uint64_t>(lock, connection, reinterpret_cast<void *>(base + party_session), 1);
+    return true;
+}
+
+[[gnu::always_inline]] inline void count_down(uintptr_t base, void *s, uint32_t clock, uint32_t *words) {
+    u3h_cg_log(log_passed, u3x_lan_party_size(base));
+    *u3h_cg_t0_ptr() = clock ? clock : 1;
+    last_countdown = {1, clock};
+    u3x_start_prepare(base, s);
+    if (lock_party(base)) words[3]++;
+    u3x_pmsg_ps3(base, 0x114, log_passed, 0);   // an empty message: only its type counts
+    at<uint8_t>(base + popups + 0x269a) = 0;
+
+    if (u3x_popup_timed(base, s, 0x73a73dd8u, 5, 0xe2707dbeu, 0xbf6ce4d5u)) {
+        words[4]++;
+    } else {   // no countdown to wait for, so the match begins right away
+        words[5]++;
+        game_call<void>(rd<uintptr_t>(s, 824));
+    }
+}
+
+}  // namespace start_button
+}  // namespace
+
+extern "C" U3X_FN void u3x_start_game(uintptr_t base, void *s) {
+    using namespace start_button;
+    uint32_t *words = reinterpret_cast<uint32_t *>(u3h_ext() + 0x2238);
+    const uintptr_t menu_mode = base + 0x17d603c;
+    words[0]++;
+    u3h_cg_log(log_pressed, at<int32_t>(menu_mode));
+
+    // whose press is it?
+    if (u3x_party_guest(reinterpret_cast<const uint8_t *>(base + party_session))) {
+        u3h_cg_log(log_guest, -1);
         return;
     }
     if (u3h_onb_startmatch(base, s)) return;
     if (u3h_m03_startmatch(base, s)) return;
+
+    // a custom game
     u3h_cg_commit_selection(base, s);
-    if (lobby_switches(s) & SW_NO_COUNTDOWN) {
+    const bool without_countdown = rd<uint32_t>(s, 0x3d78) & 0x40;
+    if (without_countdown) {
         u3x_start_game_now(base, s);
         return;
     }
+    const bool ready = rd<uintptr_t>(s, 824) && at<int32_t>(menu_mode) == 2 && u3x_mp_lan_or_online(base);
+    if (!ready) return;
 
-    const StartFn start = start_function(base, s);
-    if (!start) return;
-
-    const uint32_t now = at<uint32_t>(base + GAME_CLOCK);
-    if (last_start != 0 && now - last_start < 9000u && starting(base)) {
-        u3h_cg_log(L3, at<int32_t>(base + NET_STATE));
+    const uint32_t clock = at<uint32_t>(base + 0x17b4ba4), net_state = at<uint32_t>(base + 0x1b68810);
+    if (under_way(clock, net_state)) {
+        u3h_cg_log(log_already, static_cast<int32_t>(net_state));
         return;
     }
-    if (uint8_t *const popup = fld<uint8_t *>(menu, 0x898))
-        if (fld<uint32_t>(popup, 0x10) == PAGE_TIMED) return;   // the countdown is already up
-
-    if (!u3x_start_checks(base, s)) {
-        u3h_cg_log(L4, static_cast<int32_t>(cd()[6] & 0xff));
+    if (countdown_is_up(base)) return;
+    if (!u3x_start_checks(base, s)) {   // the player has read the reason already
+        u3h_cg_log(log_refused, static_cast<int32_t>(words[6] & 0xff));
         return;
     }
-    u3h_cg_log(L5, u3x_lan_party_size(base));
-    *u3h_cg_t0_ptr() = now ? now : 1;
-
-    u3x_start_prepare(base, s);
-
-    // the party leader locks the party: entry 8 of the backend's function table (coordinator's decision)
-    if (uint8_t *const backend = fld<uint8_t *>(party, 8)) {
-        if (fld<uint64_t>(party, 0x18) == 0 || fld<uint32_t>(party, 0x12e4) == fld<uint32_t>(party, 0x12e8)) {
-            using SetAttribute = uint64_t (*)(void *backend, void *session, int value);
-            uint8_t *const table = fld<uint8_t *>(backend, 0);
-            if (const SetAttribute lock = fld<SetAttribute>(table, 8 * 8)) {
-                lock(backend, party, 1);
-                ++cd()[3];
-            }
-        }
-    }
-
-    // v7.276: PS3 1.19 (0x2986c0 / 0x354f2c) tells the party with message 0x114 (no data) as its countdown begins; a
-    // PS3 member shows the Custom Game page and its own "Starting in [A]..." from it (0x2846e8). PS4 lost both sides,
-    // so only PS3 members get it (over the game link); PC members follow by the member data as before.
-    const uint8_t no_data = 0;   // on the stack: no constant outside the helper sections
-    u3x_pmsg_ps3(base, 0x114, &no_data, 0);
-
-    fld<uint8_t>(menu, 0x269a) = 0;
-    const uint32_t again = at<uint32_t>(base + GAME_CLOCK);
-    last_start = again ? again : 1;
-
-    if (u3x_popup_timed(base, s, TEXT_COUNTDOWN, 5, ACT_COUNTDOWN_DONE, ACT_COUNTDOWN_CANCEL)) {
-        ++cd()[4];
-    } else {
-        ++cd()[5];
-        start();
-    }
+    count_down(base, s, clock, words);
 }
+// ===== r2 end menu-bits/part.cpp (6 of 13: Start button) =====
 
 // ---------------------------------------------------------------------------------------------- part B
-
-// 5.1: puts the game into its late-join flow
-extern "C" U3X_FN void u3x_jip_enter(uintptr_t base) {
-    using namespace g35;
-    uint8_t *const manager = img(base, NG_MANAGER);
-    uint8_t *const net = img(base, NET_OBJECT);
-
-    fld<int16_t>(manager, 0x661c) = at<int16_t>(base + LOBBY_NETGAME);
-    game_call<void>(base + FN_JIP_SETUP);
-    at<uint8_t>(base + MATCH_SESSION + 0x1338) = 0;
-    fld<uint32_t>(net, 0x408) = 4;
-    game_call<void, void *, int, int, int, int, int>(base + FN_MATCH_SETUP, manager, 1, 1, 0, 0, 0);
-
-    // v7.305 (owner's choice): the late-join page waits 15 s (4500 ticks) before the player goes in; PS3 waits 30 s.
-    // The page still waits for the level load as well, so a slow load is never cut short.
-    const uint32_t now = at<uint32_t>(base + GAME_CLOCK);
-    fld<int32_t>(net, 0x2c) = static_cast<int32_t>(now + 4500u);
-    game_call<void, void *, uint32_t, int, int>(base + FN_SHOW_PAGE, img(base, MENU), PAGE_LATE_JOIN, 0, 0);
-    at<uint32_t>(base + NET_STATE) = 0x31;
-    at<uint32_t>(base + NET_STATE_SINCE) = now;
-
-    u3h_jip_started();
-    u3h_fj_note(L6, nullptr, nullptr, at<int32_t>(base + JIP_STATUS));
-}
 
 // 5.2: "is late join closed?" for Elimination; every other type is left to the game
 extern "C" U3X_FN int u3x_latejoin_closed(uintptr_t base, void *s, uint64_t *r) {
@@ -34186,44 +34530,124 @@ extern "C" U3X_FN int u3x_elim_round_end_hold(uintptr_t base, uint64_t *r) {
     return 1;
 }
 
-// 5.5: the HUD message of the Elimination wait
-extern "C" U3X_FN void u3x_elim_wait_text(uintptr_t base) {
-    using namespace g35;
-    if (ec()[0] & 4) return;
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (11 of 13: waiting for new players) =====
+// ---- 10. "waiting for new players" in Elimination -----------------------------------------------------------------------
+extern "C" volatile uint8_t *u3h_elim_received(void);
+extern "C" volatile uint8_t *u3h_elim_send(void);
+extern "C" void u3x_elim_wait_set(uintptr_t base);
+extern "C" int u3h_mp_code_is(uintptr_t base, uint32_t offset, const char *first_bytes);
 
-    volatile uint8_t *const received = u3h_elim_received();
-    if (*received) {   // the host announced the wait: a guest sets it and does not announce it again
-        *received = 0;
+namespace {
+namespace elim_wait {
+
+constexpr uint32_t get_text = 0xf32ae0, copy_text = 0x139c740;   // two functions of the game, and how they begin
+U3X_RO const char get_text_code[] = "554889e541565389f34989fe";
+U3X_RO const char copy_text_code[] = "ff25826c3400681a000000e9";
+
+// the message in the middle of the HUD; the game takes it away by itself
+struct Message {
+    char text[0x80];   // empty = no message is up
+    uint32_t since, colour;
+    uint32_t zero_1, zero_2;
+    uint8_t zero_3;
+};
+static_assert(__builtin_offsetof(Message, zero_3) == 0x90);
+
+[[gnu::always_inline]] inline const char *wait_text(uintptr_t base) {
+    const char *text = game_call<const char *>(base + get_text, reinterpret_cast<void *>(base + 0x17026b8), 0x02277bd7u);
+    return text ? text : at<const char *>(base + 0x17026c8);
+}
+
+}  // namespace elim_wait
+}  // namespace
+
+extern "C" U3X_FN void u3x_elim_wait_text(uintptr_t base) {
+    using namespace elim_wait;
+    uint8_t *ext = u3h_ext();
+    const bool switched_off = rd<uint32_t>(ext, 0x4450) & 4;
+    if (switched_off) return;
+
+    // the leader's news: the pause begins here, too; only the leader passes it on
+    if (volatile uint8_t *news = u3h_elim_received(); *news) {
+        *news = 0;
         u3x_elim_wait_set(base);
         *u3h_elim_send() = 0;
     }
-    if (!at<uint8_t>(base + NG_MANAGER + 0x354)) return;
 
-    uint8_t *const block = at<uint8_t *>(base + HUD + 0x238);
-    if (!block) return;
-    uint8_t *const msg = block + 0x25f0;
-    if (msg[0]) return;   // a message is up
-
-    if (!u3h_mp_code_is(base, FN_TEXT, CODE_TEXT)) return;
-    if (!u3h_mp_code_is(base, FN_STRNCPY, CODE_STRNCPY)) return;
-
-    uint8_t *const table = img(base, TEXT_TABLE);
-    const char *text = game_call<const char *, void *, uint32_t>(base + FN_TEXT, table, TEXT_ELIM_WAIT);
-    if (!text) text = fld<const char *>(table, 0x10);
+    const bool waiting = at<uint8_t>(base + 0x17cb3b4) != 0;
+    uint8_t *elements = at<uint8_t *>(base + 0x18061d8);
+    if (!waiting || !elements) return;
+    Message &message = *reinterpret_cast<Message *>(elements + 0x25f0);
+    if (message.text[0]) return;
+    if (!u3h_mp_code_is(base, get_text, get_text_code) || !u3h_mp_code_is(base, copy_text, copy_text_code)) return;
+    const char *text = wait_text(base);
     if (!text) return;
 
-    at<uint8_t *>(base + HUD_IN_USE_A) = img(base, HUD);
-    at<uint8_t *>(base + HUD_IN_USE_B) = img(base, HUD);
-    game_call<void, void *, const char *, uint64_t>(base + FN_STRNCPY, msg, text, 0x80);
-    fld<uint8_t>(msg, 0x7f) = 0;
-    fld<uint32_t>(msg, 0x84) = 0xffffffffu;
-    fld<uint32_t>(msg, 0x80) = at<uint32_t>(base + GAME_CLOCK);
-    fld<uint32_t>(msg, 0x88) = 0;
-    fld<uint32_t>(msg, 0x8c) = 0;
-    fld<uint8_t>(msg, 0x90) = 0;
-    ++ec()[27];
+    const uintptr_t hud = base + 0x1805fa0;
+    at<uintptr_t>(base + 0x1806480) = hud;
+    at<uintptr_t>(base + 0x1b24bd8) = hud;
+    game_call<char *>(base + copy_text, &message.text[0], text, uint64_t{sizeof message.text - 1});
+    message.text[sizeof message.text - 1] = 0;
+    message.since = at<uint32_t>(base + 0x17b4ba4);
+    message.colour = 0xffffffffu;
+    message.zero_1 = 0;
+    message.zero_2 = 0;
+    message.zero_3 = 0;
+    ++*reinterpret_cast<uint32_t *>(ext + 0x44bc);
 }
+// ===== r2 end menu-bits/part.cpp (11 of 13: waiting for new players) =====
 // ===== r2 end G35/part.cpp =====
+// December 2026, written from spec/S14_late_join.md only; copy: reimpl2/S14/part.cpp
+// ===== r2 begin late-join/part.cpp (3 of 4: late join) =====
+// ---------------------------------------------------------------------------------------------------------------------
+// 3. Everything for joining a running match has arrived: the game goes into its own late-join flow.
+
+extern "C" void u3h_jip_started(void);
+extern "C" void u3h_fj_note(const char *a, const uint8_t *id, const char *b, int32_t v);
+
+namespace jip_enter_part {
+
+// functions and objects of the game
+constexpr uintptr_t SHOW_PAGE = 0x651940, SET_UP_MATCH = 0x72b570, SET_UP_CLIENT = 0x74ba60;
+constexpr uintptr_t MENU = 0x17bd080, MATCH_MANAGER = 0x17cb060;
+// fields of the game
+constexpr uintptr_t CLOCK = 0x17b4ba4, COUNTDOWN_END = 0x17d5c84, FLOW_STEP = 0x17d6060, LOAD_NOW = 0x17d7758;
+constexpr uintptr_t NETWORK_STATE = 0x1b68810, NETWORK_STATE_SINCE = 0x1b68814, JOIN_STATUS = 0x1b69530;
+
+constexpr uint32_t LATE_JOIN_PAGE = 0x69e10dad;
+constexpr uint32_t LATE_JOIN_STATE = 0x31;
+constexpr uint32_t LATE_JOIN_STEP = 4;
+constexpr uint32_t COUNTDOWN = 15 * 300;   // 15 seconds in clock ticks
+
+U3X_RO const char started_text[] = "join in progress: late join started (0x31), status ";
+
+[[gnu::always_inline]] inline void enter(uintptr_t base) {
+    const uint32_t now = at<uint32_t>(base + CLOCK);
+
+    // what the match set-up and the page may look at has to be there first: the status, the step, the countdown and
+    // "load now", which must not be left over from an earlier match
+    game_call<void>(base + SET_UP_CLIENT);
+    const int32_t status = at<int32_t>(base + JOIN_STATUS);   // for the log: what this call has made of it
+    at<uint32_t>(base + FLOW_STEP) = LATE_JOIN_STEP;
+    at<uint32_t>(base + COUNTDOWN_END) = now + COUNTDOWN;
+    at<uint8_t>(base + LOAD_NOW) = 0;
+    game_call<void>(base + SET_UP_MATCH, reinterpret_cast<void *>(base + MATCH_MANAGER),
+                    int32_t{1}, int32_t{1}, int32_t{0}, int32_t{0}, int32_t{0});
+    game_call<void>(base + SHOW_PAGE, reinterpret_cast<void *>(base + MENU), LATE_JOIN_PAGE, int32_t{0}, int32_t{0});
+
+    // both calls belong to the old network state, so the new one begins after them
+    at<uint32_t>(base + NETWORK_STATE) = LATE_JOIN_STATE;
+    at<uint32_t>(base + NETWORK_STATE_SINCE) = now;
+
+    u3h_jip_started();
+    u3h_fj_note(started_text, nullptr, nullptr, status);
+}
+
+}  // namespace jip_enter_part
+
+extern "C" U3X_FN void u3x_jip_enter(uintptr_t base) { jip_enter_part::enter(base); }
+// ===== r2 end late-join/part.cpp (3 of 4: late join) =====
 }  // namespace r2_G35
 namespace r2_G36 {
 // ===== r2 begin G36/part_a.cpp =====
@@ -34906,7 +35330,7 @@ constexpr uintptr_t IMG_COOP_BYTE = 0x17d6065;           // u8
 constexpr uintptr_t IMG_SELECT_BY_KEY = 0x7511f0;        // game function: select net game by type, map and name
 
 // diagnostic words
-constexpr int M_BUILDS = 0, M_TYPES = 1, M_MAPS = 2, M_BIG_RECORDS = 5, M_VARIATIONS = 6;
+constexpr int M_BUILDS = 0, M_TYPES = 1, M_BIG_RECORDS = 5, M_VARIATIONS = 6;
 
 template <typename T> [[gnu::always_inline]] inline void wr(uint8_t *p, uintptr_t off, T v) {
     *reinterpret_cast<T *>(p + off) = v;
@@ -34970,51 +35394,73 @@ extern "C" U3X_FN uint8_t *u3x_m04_map(void *s, uint32_t id) {
     return nullptr;
 }
 
-// 4.2: one game type slot: its maps, and for each map its records (variations)
-extern "C" U3X_FN void u3x_m04_info(void *s, uint8_t *info, uint32_t type, const uint8_t *rec, int32_t n, uint8_t *hi) {
-    using namespace g37a;
-    uint32_t maps = 0;
-    wr<uint32_t>(info, 0, type);
-    wr<uint8_t>(info, 4, 0);
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (4 of 13: match menu) =====
+// ---- 3. what the menus for game type, map and variation can offer -----------------------------------------------------
+extern "C" uint8_t *u3x_m04_map(void *s, uint32_t id);
+extern "C" volatile uint32_t *u3h_m04_diag(void);
 
-    for (int32_t i = 0; i < n; i++) {
-        const uint8_t *r = record(rec, i);
-        if (rec_type(r) != type) continue;
-        const uint32_t map_id = rec_map(r);
+namespace {
+namespace match_menu {
 
-        // each map is listed once
-        bool listed = false;
-        for (uint32_t j = 0; j < maps && !listed; j++)
-            listed = rd<uint32_t>(rd<const uint8_t *>(info, 8 + MAP_SLOT_SIZE * j), 0) == map_id;
-        if (listed) continue;
+constexpr uint32_t max_maps = 48;
+constexpr uint32_t max_records = 8;
+constexpr uint32_t record_size = 0xd0;
 
-        uint8_t *entry = u3x_m04_map(s, map_id);
-        if (entry && rd<uint32_t>(entry, 0x94) != 0) continue;   // a hidden map (tested before the "full" test)
-        if (maps == MAX_MAPS) break;
+// one map of the result, with the lower bytes of the numbers of its records
+struct MapLine {
+    const uint8_t *map;
+    uint8_t records_held;
+    uint8_t record_low[max_records];
+    uint8_t unused[7];
+};
+struct TypeInfo {
+    uint32_t type;
+    uint8_t lines_used;
+    uint8_t unused[3];
+    MapLine line[max_maps];
+};
+static_assert(sizeof(MapLine) == 0x18 && sizeof(TypeInfo) == 0x488);
 
-        // the slot is written even for an unknown map; it is counted only for a known one
-        uint8_t *slot = info + 8 + MAP_SLOT_SIZE * maps;
-        wr<uint8_t *>(slot, 0, entry);
-        wr<uint8_t>(slot, 8, 0);
-        if (!entry) continue;
-
-        // collect the records of this type and map over the whole table (16-bit record numbers, at most 8)
-        uint32_t held = 0;
-        for (int32_t x = 0; x < n && x <= 0xffff && held < MAX_RECORDS; x++) {
-            const uint8_t *o = record(rec, x);
-            if (rec_type(o) != type || rec_map(o) != map_id) continue;
-            wr<uint8_t>(slot, 9 + held, static_cast<uint8_t>(x));
-            hi[8 * maps + held] = static_cast<uint8_t>(x >> 8);
-            held++;
-            wr<uint8_t>(slot, 8, static_cast<uint8_t>(held));
-            if (x >= 256) count_up(M_BIG_RECORDS);
-        }
-
-        maps++;
-        wr<uint8_t>(info, 4, static_cast<uint8_t>(maps));
-        count_up(M_MAPS);
-    }
+// The line of a map; a map that comes up for the first time gets a new one. Null when the map is not offered.
+[[gnu::always_inline]] inline MapLine *line_of_map(void *s, TypeInfo &info, uint32_t map_id) {
+    for (uint32_t j = 0; j < info.lines_used; j++)
+        if (rd<uint32_t>(info.line[j].map, 0) == map_id) return &info.line[j];
+    if (info.lines_used == max_maps) return nullptr;
+    const uint8_t *map = u3x_m04_map(s, map_id);
+    const bool offered = map && rd<uint32_t>(map, 0x94) == 0;
+    if (!offered) return nullptr;
+    MapLine &line = info.line[info.lines_used++];
+    line.map = map;
+    line.records_held = 0;
+    return &line;
 }
+
+}  // namespace match_menu
+}  // namespace
+
+extern "C" U3X_FN void u3x_m04_info(void *s, uint8_t *info, uint32_t type, const uint8_t *rec, int32_t n, uint8_t *hi) {
+    using namespace match_menu;
+    TypeInfo &result = *reinterpret_cast<TypeInfo *>(info);
+    result.type = type;
+    result.lines_used = 0;
+
+    uint32_t high_numbers = 0;
+    for (int32_t number = 0; number < n; number++, rec += record_size) {
+        if (rd<uint32_t>(rec, 0x0c) != type) continue;
+        MapLine *line = line_of_map(s, result, rd<uint32_t>(rec, 0x04));
+        if (!line || line->records_held == max_records) continue;
+        const uint32_t place = line->records_held++;
+        line->record_low[place] = static_cast<uint8_t>(number);
+        hi[(line - result.line) * 8 + place] = static_cast<uint8_t>(number >> 8);
+        if (number > 0xff) high_numbers++;
+    }
+
+    volatile uint32_t *words = u3h_m04_diag();
+    words[2] = words[2] + result.lines_used;
+    words[5] = words[5] + high_numbers;
+}
+// ===== r2 end menu-bits/part.cpp (4 of 13: match menu) =====
 
 // 4.3: build the helper's table (whatever the switch says)
 extern "C" U3X_FN void u3x_m04_refresh(uintptr_t base, void *s) {
@@ -38609,9 +39055,7 @@ constexpr uintptr_t G_CAMERA_MODE = 0x17c5a10, G_PLAY_SPEED = 0x16e716c, G_CAMER
                     G_FOLLOW_PARAMS = 0x1b5b4d0, G_FIXED_PARAMS = 0x1b5b6c0, G_RERECORDING = 0x17c5d00,
                     G_RECORD_STREAM = 0x1b68840, G_RERECORD_STREAM = 0x17c3850, G_READ_POSITION = 0x17c3840,
                     G_WRITER_STAMP = 0x17c3c58, G_NET_MANAGER = 0x17cb060, G_NET_MANAGER_PTR = 0x16e2f50,
-                    G_HUD = 0x1805fa0, G_GAME = 0x1b24b98, G_CLASS_REGISTRY = 0x1b3efd8,
-                    G_PAUSE_REQUEST = 0x17c3571, G_PAUSE_COMPANION = 0x17c3572,
-                    G_CLOCK0_SCALE = 0x17b4adc, G_CLOCK1_SCALE = 0x17b4b1c;
+                    G_HUD = 0x1805fa0, G_GAME = 0x1b24b98, G_CLASS_REGISTRY = 0x1b3efd8;
 
 constexpr uintptr_t TRACKERS = 0x390, TRACKER_SIZE = 0x9c0;
 constexpr int TRACKER_COUNT = 10;
@@ -38869,464 +39313,658 @@ U3X_FN void u3x_bookmark_create(uintptr_t base, uint8_t *bm, int32_t t) {
     at<uint8_t *>(base + G_RECORD_STREAM) = nullptr;
 }
 
-// ---- screenshot request (spec 4.12): no photo utility here, so every step takes the failure path.
-U3X_FN int u3x_rp_screenshot_step(uintptr_t base, uint8_t *st, uint8_t *own) {
-    using namespace film_helpers;
-    static_cast<void>(st);
-    put<uint8_t>(own, 0x1bc, 0);
-    at<uint8_t>(base + G_PAUSE_COMPANION) = 1;
-    at<uint8_t>(base + G_PAUSE_REQUEST) = 1;
+// December 2026, written from spec/S18_small_rest.md only; copy: reimpl2/S18/part.cpp
+// ===== r2 begin small-rest/part.cpp (5 of 9: film pictures) =====
+// ---- 5. The film player's request for a picture, which cannot be fulfilled here --------------------------------------
 
-    uint32_t stopped = 0;   // time scale 0.0 for clock 1, then clock 0
-    u3x_ovr_scale(base, reinterpret_cast<uint8_t *>(base + G_CLOCK1_SCALE), &stopped);
-    u3x_ovr_scale(base, reinterpret_cast<uint8_t *>(base + G_CLOCK0_SCALE), &stopped);
+extern "C" void u3x_ovr_scale(uintptr_t base, uint8_t *address, const void *value);
+extern "C" uint32_t *u3x_rp_pad(uintptr_t base);
 
-    const int32_t state = rd<int32_t>(own, 0x1b4);
-    if (state == 0) {
-        put<int32_t>(own, 0x1b4, 1);
-    } else if (state == 1) {
-        put<int32_t>(own, 0x1b4, 10);
-    } else if (state == 10 || state == 12 || state == 14) {
-        put<int32_t>(own, 0x1b4, state + 1);
-        put<uint8_t>(own, 0x1b2, 0);
-    }
-
-    *u3x_rp_pad(base) = 0;
+// Ends the request at once. The film stands still in this frame and stays paused until the player goes on.
+extern "C" U3X_FN int u3x_rp_screenshot_step(uintptr_t base, uint8_t *, uint8_t *own) {
+    const uint32_t stopped = 0;   // the float 0
+    u3x_ovr_scale(base, reinterpret_cast<uint8_t *>(base + 0x17b4adc), &stopped);
+    u3x_ovr_scale(base, reinterpret_cast<uint8_t *>(base + 0x17b4b1c), &stopped);
+    at<uint8_t>(base + 0x17c3571) = 1;
+    at<uint8_t>(base + 0x17c3572) = 1;
+    *u3x_rp_pad(base) = 0;   // a press does nothing else
+    own[0x1bc] = 0;          // no help lines
+    own[0x1b2] = 0;          // the request is over
     return 1;
 }
+// ===== r2 end small-rest/part.cpp (5 of 9: film pictures) =====
 // ===== r2 end film_helpers/part.cpp =====
 }  // namespace r2_film_helpers
-namespace r2_G03 {
-// ===== r2 begin G03/part.cpp =====
-// G03: film playback frame. The per-frame update of the game's RePlaying state (u3x_rp_update) and the step to the
-// next followed player (u3x_rp_cycle_player). Written from spec/G03_film_playback.md; the phase numbers in the
-// comments are the ones of its section 4.2.
+// December 2026, written from spec/G03_film_playback.md only; copy: reimpl2/G03/redone.cpp
+// ===== r2 begin film-play/part.cpp =====
+// film-play: a saved film plays in the Cinema, up and down go to the next player of the film, all PCs of a match go by
+// the host's time, and the other players' characters move the way they really do. Four chapters that stand alone.
 
-// ---- functions that exist already (other groups, the helper's C part); declared again, not rewritten ----
+// ==== 1. One frame of a film in the Cinema ====
+
 extern "C" {
-uint8_t *u3x_rp_h(const uint8_t *h);
-uint8_t *u3x_rp_self(uint8_t *own);
-uint8_t *u3x_rp_cammgr(uintptr_t base);
 uint8_t *u3x_rp_trk(uintptr_t base, uint32_t i);
-int u3x_rp_trk_live(uint8_t *t);
+uint8_t *u3x_rp_self(uint8_t *own);
 uint32_t *u3x_rp_pad(uintptr_t base);
 int u3x_rp_enter_cross(uintptr_t base);
 int u3x_rp_menu_up(uintptr_t base);
+uint8_t *u3x_rp_cammgr(uintptr_t base);
+void u3x_rp_cycle_player(uintptr_t base, uint8_t *own, int32_t dir, const uint8_t *cur);
 void u3x_rp_send(uintptr_t base, uint32_t msg, uint8_t *target);
 void u3x_ovr_scale(uintptr_t base, uint8_t *addr, const void *val);
 void u3x_render_defaults(uintptr_t base);
 void u3x_clock_reset(uint8_t *clock, uint32_t game_time, int32_t t);
-uint32_t u3x_stream_read(uintptr_t base, uint8_t *bs, uint32_t n);
-void u3x_stream_write(uintptr_t base, uint8_t *bs, uint32_t value, uint32_t n);
-void u3x_bookmark_move(uint8_t *d, const uint8_t *s);
-void u3x_bookmark_create(uintptr_t base, uint8_t *bm, int32_t t);
+uint32_t u3x_stream_read(uintptr_t base, uint8_t *stream, uint32_t n);
+void u3x_stream_write(uintptr_t base, uint8_t *stream, uint32_t value, uint32_t n);
+void u3x_bookmark_create(uintptr_t base, uint8_t *bookmark, int32_t t);
+void u3x_bookmark_move(uint8_t *to, const uint8_t *from);
+int u3x_rp_screenshot_step(uintptr_t base, uint8_t *st, uint8_t *own);
 void u3h_rp_cam_mode12(uintptr_t base, uint8_t *st, uint8_t *own);
 void u3h_rp_render_vars(uintptr_t base, uint8_t *own);
 void u3h_rp_cam_target(uintptr_t base, uint8_t *own);
-int u3x_rp_update(uintptr_t base, uint8_t *st);
-void u3x_rp_cycle_player(uintptr_t base, uint8_t *own, int32_t dir, const uint8_t *cur);
-int u3x_rp_screenshot_step(uintptr_t base, uint8_t *st, uint8_t *own);
 }
 
 namespace {
+namespace film_frame {
 
-// game functions (image offsets)
-constexpr uintptr_t G03_FN_NET_STEP = 0x7230f0, G03_FN_STREAM_STEP = 0x6a28c0, G03_FN_CAMMGR_STEP = 0x1019550,
-                    G03_FN_PAUSE_CHANGED = 0x560280, G03_FN_FILM_ELAPSED = 0x6a2700, G03_FN_MEM_ENTER = 0xda1590,
-                    G03_FN_MEM_LEAVE = 0xda18b0, G03_FN_READER_CLOSE = 0x6a3130, G03_FN_EVENT_OF_TYPE = 0x6c2b50,
-                    G03_FN_SET_CAMERA = 0x101b530, G03_FN_STATE_UPDATE = 0x125c770;
+// Places in the game image.
+constexpr uintptr_t kSpeed = 0x16e716c;
+constexpr uintptr_t kLeaveWanted = 0x16e7170;
+constexpr uintptr_t kClocksPaused = 0x17b4a5d;
+constexpr uintptr_t kClocksHeld = 0x17b4a68;
+constexpr uintptr_t kClockScale = 0x17b4adc;        // of the first world clock, the second is kClockSize further on
+constexpr uintptr_t kClockPauses = 0x17b4af4;       // the same
+constexpr uintptr_t kClockSize = 0x40;
+constexpr uintptr_t kToldPause = 0x17c3570;
+constexpr uintptr_t kPause = 0x17c3571;
+constexpr uintptr_t kNextPause = 0x17c3572;
+constexpr uintptr_t kFilmClock = 0x17c3580;
+constexpr uintptr_t kFilmEvents = 0x17c3838;
+constexpr uintptr_t kCopyEvents = 0x17c3850;
+constexpr uintptr_t kFilmFile = 0x17c3ba8;
+constexpr uintptr_t kCameraMode = 0x17c5a10;
+constexpr uintptr_t kFollowedPlayer = 0x17c5a34;
+constexpr uintptr_t kExport = 0x17c5b70;
+constexpr uintptr_t kCopyFile = 0x17c5cf8;
+constexpr uintptr_t kNetGame = 0x17cb060;
+constexpr uintptr_t kNoCamera = 0x17d1d10;
+constexpr uintptr_t kNoFreeCamera = 0x17d1d11;
+constexpr uintptr_t kHudParts = 0x1805fa8;
+constexpr uintptr_t kNoneCameraType = 0x1ae95e0;
+constexpr uintptr_t kGameClocks = 0x1b24b98;
+constexpr uintptr_t kSpeedListener = 0x1b377d8;
+constexpr uintptr_t kFilmHeapName = 0x13ac250;
 
-// function table offsets of the virtual calls
-constexpr uintptr_t G03_V_CAMERA_AWAY = 0x160, G03_V_OWN_LEAVE = 0x1d8, G03_V_OWN_TIMEOUT = 0x1c0,
-                    G03_V_OWN_TIMED = 0x1c8, G03_V_EVENT_READ = 0x10, G03_V_EVENT_APPLY = 0x20,
-                    G03_V_EVENT_WRITE = 0x18, G03_V_EVENT_RELEASE = 0x08;
+// Functions of the game.
+constexpr uintptr_t kTellPause = 0x560280;
+constexpr uintptr_t kSecondsRun = 0x6a2700;
+constexpr uintptr_t kFileWork = 0x6a28c0;
+constexpr uintptr_t kCloseCopy = 0x6a3130;
+constexpr uintptr_t kEventObject = 0x6c2b50;
+constexpr uintptr_t kNetGameWork = 0x7230f0;
+constexpr uintptr_t kHeapBegin = 0xda1590;
+constexpr uintptr_t kHeapEnd = 0xda18b0;
+constexpr uintptr_t kMoveCameras = 0x1019550;
+constexpr uintptr_t kSetCamera = 0x101b530;
+constexpr uintptr_t kRecordWork = 0x125c770;
 
-// game data (image offsets)
-constexpr uintptr_t G03_MODE = 0x17c5a10, G03_PAUSE_NOW = 0x17c3570, G03_PAUSE_WANT = 0x17c3571,
-                    G03_PAUSE_AUX = 0x17c3572, G03_SPEED = 0x16e716c, G03_LEAVE = 0x16e7170, G03_CLOCK = 0x17c3580,
-                    G03_EXPORT = 0x17c5b70, G03_B2C = 0x17d1d10, G03_B2D = 0x17d1d11, G03_GAME = 0x1b24b98,
-                    G03_HUD = 0x1805fa8, G03_HOLD = 0x17b4a68, G03_CLOCKSYS_PAUSE = 0x17b4a5d,
-                    G03_WORLD1_PAUSES = 0x17b4b34, G03_WORLD0_PAUSES = 0x17b4af4, G03_WORLD1_SCALE = 0x17b4b1c,
-                    G03_WORLD0_SCALE = 0x17b4adc, G03_SPEED_OBJECT = 0x1b377d8, G03_WRITER_FOLLOWED = 0x17c5a34,
-                    G03_NET_MANAGER = 0x17cb060, G03_WRITER = 0x17c3ba8, G03_READER = 0x17c5cf8,
-                    G03_STREAM = 0x17c3838, G03_RERECORD = 0x17c3850, G03_NO_CAMERA_TYPE = 0x1ae95e0,
-                    G03_SOURCE_NAME = 0x13ac250;
+// The film player's record.
+constexpr uintptr_t kOwnCameraChange1 = 0x198;
+constexpr uintptr_t kOwnCameraChange2 = 0x19c;
+constexpr uintptr_t kOwnShowsPlayer = 0x1b0;
+constexpr uintptr_t kOwnOnePicture = 0x1b1;
+constexpr uintptr_t kOwnScreenshot = 0x1b2;
+constexpr uintptr_t kOwnPlayer = 0x1b8;
+constexpr uintptr_t kOwnHelp = 0x1bc;
+constexpr uintptr_t kOwnHud = 0x1bd;
+constexpr uintptr_t kOwnPauseWanted = 0x1be;
+constexpr uintptr_t kOwnTookPicture = 0x1bf;
+constexpr uintptr_t kOwnWaitStart = 0x1c4;
+constexpr uintptr_t kOwnWaits = 0x1c8;
+constexpr uintptr_t kOwnBookmarks = 0x1f8;
+constexpr uintptr_t kOwnBookmarkCount = 0x6a8;
+constexpr uintptr_t kOwnLastBookmarkTime = 0x6ac;
+constexpr uintptr_t kOwnLastBookmarkPlace = 0x6b0;
+constexpr uintptr_t kOwnJumpDue = 0x6b4;
 
-// owner fields
-constexpr uintptr_t G03_OWN_BLEND_A = 0x198, G03_OWN_BLEND_B = 0x19c, G03_OWN_CAMERA = 0x1a0, G03_OWN_FOLLOWS = 0x1b0,
-                    G03_OWN_RESUME = 0x1b1, G03_OWN_SCREENSHOT = 0x1b2, G03_OWN_INDEX = 0x1b8, G03_OWN_HELP = 0x1bc,
-                    G03_OWN_HUD = 0x1bd, G03_OWN_PAUSE = 0x1be, G03_OWN_DEFAULTS = 0x1bf, G03_OWN_TIMEOUT_AT = 0x1c4,
-                    G03_OWN_TIMEOUT_ON = 0x1c8, G03_OWN_BOOKMARKS = 0x1f8, G03_OWN_BM_COUNT = 0x6a8,
-                    G03_OWN_BM_TIME = 0x6ac, G03_OWN_BM_SLOT = 0x6b0, G03_OWN_TIMED_AT = 0x6b4;
+// Functions that an object brings along: byte offsets in its table.
+constexpr uintptr_t kOwnWaitOver = 0x1c0;
+constexpr uintptr_t kOwnJump = 0x1c8;
+constexpr uintptr_t kOwnLeave = 0x1d8;
+constexpr uintptr_t kEventRelease = 0x08;
+constexpr uintptr_t kEventRead = 0x10;
+constexpr uintptr_t kEventWrite = 0x18;
+constexpr uintptr_t kEventCarryOut = 0x20;
 
-constexpr uint32_t G03_PAD_UP = 0x10, G03_PAD_DOWN = 0x40, G03_PAD_R2 = 0x200, G03_PAD_TRIANGLE = 0x1000,
-                   G03_PAD_CIRCLE = 0x2000, G03_PAD_CROSS = 0x4000, G03_PAD_SQUARE = 0x8000;
+// Other fields.
+constexpr uintptr_t kStreamPosition = 0x08;
+constexpr uintptr_t kEventType = 0x08;
+constexpr uintptr_t kEventUsers = 0x0a;
+constexpr uintptr_t kFileLength = 0x158;            // seconds
+constexpr uintptr_t kFileStart = 0x1dbc;
+constexpr uintptr_t kFileBookmarkCount = 0x1fc4;
+constexpr uintptr_t kFileRecording = 0x08;
 
-constexpr uint32_t G03_MSG_PLAY = 0x953b8f2au, G03_MSG_PAUSE = 0x43348860u, G03_MSG_MODE_FROM_0 = 0x887c7d6eu,
-                   G03_MSG_MODE_FROM_2 = 0x806c9824u, G03_MSG_MODE_OTHER = 0xff502160u;
+constexpr uint32_t kKeyUp = 0x10, kKeyDown = 0x40, kKeyR2 = 0x200, kKeyTriangle = 0x1000, kKeyCircle = 0x2000,
+                   kKeyCross = 0x4000, kKeySquare = 0x8000;
 
-constexpr uint32_t G03_HUD_FILM = 0x72800u, G03_HUD_HELP = 0x80000u;
+constexpr uint32_t kMsgGoOn = 0x953b8f2a, kMsgPause = 0x43348860, kMsgCameraAround = 0x887c7d6e,
+                   kMsgCameraFree = 0x806c9824, kMsgCameraOnPlayer = 0xff502160;
 
-constexpr uint32_t G03_F_TWENTY = 0x41a00000u, G03_F_THREE = 0x40400000u, G03_F_TICKS_PER_SECOND = 0x43960000u;
+constexpr int32_t kModeOnPlayer = 0, kModeFree = 1, kModeAround = 2;
 
-constexpr int32_t G03_TRACKERS = 10, G03_BOOKMARK_TICKS = 3000, G03_TIMEOUT_TICKS = 750, G03_LAST_SLOT = 24;
-constexpr uint32_t G03_RERECORD_LIMIT = 0x1fc00u;   // bytes
-constexpr int G03_COUNT_FRAMES = 40, G03_COUNT_OVERFLOWS = 41, G03_COUNT_BOOKMARKS = 42;
+constexpr uint32_t kHudFilm = 0x72800, kHudHelp = 0x80000;
+constexpr uint32_t kThree = 0x40400000;             // 3.0
+constexpr int32_t kTicksPerSecond = 300;
+constexpr uint32_t kCopyRoomBits = 0x1fc00 * 8;
+constexpr int32_t kBookmarkPlaces = 25, kBookmarksKept = 12, kBookmarkEvery = 3000;
+constexpr uintptr_t kBookmarkSize = 0x30;
+constexpr int32_t kWaitingTime = 750;
 
-// a field of a game object, to read and to write
-template <typename T> [[gnu::always_inline]] inline T &g03_field(uint8_t *object, uintptr_t offset) {
-    return *reinterpret_cast<T *>(object + offset);
+// What stays the same during one frame.
+struct Frame {
+    uintptr_t base;
+    uint8_t *own;
+    uint32_t keys;       // pressed in this frame
+    bool keys_work;      // the player has the keys: no menu over the film, no video being saved
+    bool stopped;        // a menu lies over the film or the game holds its clocks
+};
+
+template <typename T> [[gnu::always_inline]] inline T &field(uint8_t *record, uintptr_t offset) {
+    return *reinterpret_cast<T *>(record + offset);
+}
+[[gnu::always_inline]] inline uint8_t *record_at(uintptr_t address) { return reinterpret_cast<uint8_t *>(address); }
+
+// Calls a function that the object itself brings along.
+template <typename... A> [[gnu::always_inline]] inline void call_own(uint8_t *object, uintptr_t slot, A... args) {
+    const uintptr_t table = rd<uintptr_t>(object, 0);
+    game_call<void>(at<uintptr_t>(table + slot), object, args...);
 }
 
-// the function at byte offset `slot` of an object's function table
-[[gnu::always_inline]] inline uintptr_t g03_virtual(const uint8_t *object, uintptr_t slot) {
-    return rd<uintptr_t>(rd<const uint8_t *>(object, 0), slot);
+[[gnu::always_inline]] inline int32_t film_time(uintptr_t base) {
+    return rd<int32_t>(at<uint8_t *>(base + kFilmClock), 0xc);
+}
+[[gnu::always_inline]] inline void send(const Frame &f, uint32_t message) {
+    u3x_rp_send(f.base, message, u3x_rp_self(f.own));
+}
+[[gnu::always_inline]] inline void pause_film(uintptr_t base) {
+    at<uint8_t>(base + kPause) = 1;
+    at<uint8_t>(base + kNextPause) = 1;
+}
+[[gnu::always_inline]] inline uint8_t *bookmark(uint8_t *own, int32_t number) {
+    return own + kOwnBookmarks + static_cast<uintptr_t>(number) * kBookmarkSize;
 }
 
-[[gnu::always_inline]] inline uint8_t *g03_image(uintptr_t base, uintptr_t offset) {
-    return reinterpret_cast<uint8_t *>(base + offset);
+// The triangle key goes round: on a player, around a player, free (where the free camera is allowed).
+[[gnu::always_inline]] inline uint32_t next_camera(uintptr_t base) {
+    const int32_t mode = at<int32_t>(base + kCameraMode);
+    if (mode == kModeOnPlayer) return kMsgCameraAround;
+    if (mode == kModeAround && !at<uint8_t>(base + kNoFreeCamera)) return kMsgCameraFree;
+    return kMsgCameraOnPlayer;
 }
 
-// the current playback time (ticks)
-[[gnu::always_inline]] inline int32_t g03_playback_time(uintptr_t base) {
-    return rd<int32_t>(at<const uint8_t *>(base + G03_CLOCK), 0xc);
-}
-
-// pad controls work: no menu over the film and no video export
-[[gnu::always_inline]] inline bool g03_controls(uintptr_t base, bool menu) {
-    return !menu && !at<uint8_t>(base + G03_EXPORT);
-}
-
-[[gnu::always_inline]] inline void g03_want_pause(uintptr_t base) {
-    at<uint8_t>(base + G03_PAUSE_WANT) = 1;
-    at<uint8_t>(base + G03_PAUSE_AUX) = 1;
-}
-
-[[gnu::always_inline]] inline void g03_want_play(uintptr_t base) {
-    at<uint8_t>(base + G03_PAUSE_WANT) = 0;
-    at<uint8_t>(base + G03_PAUSE_AUX) = 1;
-}
-
-[[gnu::always_inline]] inline void g03_send(uintptr_t base, uint8_t *own, uint32_t message) {
-    u3x_rp_send(base, message, u3x_rp_self(own));
-}
-
-[[gnu::always_inline]] inline uint8_t *g03_bookmark(uint8_t *own, int32_t slot) {
-    return own + G03_OWN_BOOKMARKS + static_cast<intptr_t>(slot) * 0x30;
-}
-
-// Of cross and circle one is the system's enter button, the other the back button. True when the pad has the
-// enter button (enter = true) or the back button (enter = false). The system is asked which one is enter exactly
-// once per call, whatever the pad holds: the moment and the number of these queries are part of the frame.
-U3X_FN bool g03_pressed(uintptr_t base, uint32_t pad, bool enter) {
-    const bool cross_is_enter = u3x_rp_enter_cross(base) != 0;
-    return (pad & (cross_is_enter == enter ? G03_PAD_CROSS : G03_PAD_CIRCLE)) != 0;
-}
-
-// phases 5 to 7: the HUD toggles and flags, the play / pause key, the camera mode key
-U3X_FN void g03_hud_and_keys(uintptr_t base, uint8_t *own, bool menu, uint32_t pad) {
-    const bool controls = g03_controls(base, menu);
-    if (controls) {
-        // first enter-button query of the frame: before either toggle changes
-        if (g03_pressed(base, pad, false)) own[G03_OWN_HUD] ^= 1;
-        if (pad & G03_PAD_SQUARE) own[G03_OWN_HELP] ^= 1;
-    } else if (!own[G03_OWN_DEFAULTS]) {
-        u3x_render_defaults(base);
-        own[G03_OWN_DEFAULTS] = 1;
-    }
-
-    // the film HUD bits contain the "always on" bits 0x70000, so the toggle decides about all of them
-    const bool help = own[G03_OWN_HELP] && !at<uint8_t>(base + G03_EXPORT);
-    uint32_t hud = at<uint32_t>(base + G03_HUD);
-    hud = own[G03_OWN_HUD] ? hud | G03_HUD_FILM : hud & ~G03_HUD_FILM;
-    hud = help ? hud | G03_HUD_HELP : hud & ~G03_HUD_HELP;
-    at<uint32_t>(base + G03_HUD) = hud;
-
-    if (!help && controls) {
-        // second query: after the HUD word is final, before PAUSE_WANT is read and the owner's object is asked for
-        if (g03_pressed(base, pad, true))
-            g03_send(base, own, at<uint8_t>(base + G03_PAUSE_WANT) ? G03_MSG_PLAY : G03_MSG_PAUSE);
-        if (pad & G03_PAD_TRIANGLE) {
-            const int32_t mode = at<int32_t>(base + G03_MODE);
-            g03_send(base, own, mode == 0 ? G03_MSG_MODE_FROM_0
-                              : mode == 2 && !at<uint8_t>(base + G03_B2D) ? G03_MSG_MODE_FROM_2
-                              : G03_MSG_MODE_OTHER);
+// The player switches the HUD and the help on and off, pauses the film and changes the camera.
+U3X_FN void use_keys(const Frame &f) {
+    uint8_t &help = field<uint8_t>(f.own, kOwnHelp);
+    if (f.keys_work) {
+        const bool cross_enters = u3x_rp_enter_cross(f.base) != 0;
+        const uint32_t enter = cross_enters ? kKeyCross : kKeyCircle;
+        const uint32_t back = cross_enters ? kKeyCircle : kKeyCross;
+        if (f.keys & back) field<uint8_t>(f.own, kOwnHud) ^= 1;
+        if (f.keys & kKeySquare) help ^= 1;
+        if (!help) {
+            if (f.keys & enter) send(f, at<uint8_t>(f.base + kPause) ? kMsgGoOn : kMsgPause);
+            if (f.keys & kKeyTriangle) send(f, next_camera(f.base));
         }
+    } else if (!field<uint8_t>(f.own, kOwnTookPicture)) {
+        // the film's picture settings start as those of the game
+        u3x_render_defaults(f.base);
+        field<uint8_t>(f.own, kOwnTookPicture) = 1;
     }
-
-    // camera mode 1 is not allowed under B2D, with or without controls
-    if (at<int32_t>(base + G03_MODE) == 1 && at<uint8_t>(base + G03_B2D)) g03_send(base, own, G03_MSG_MODE_OTHER);
+    // where the free camera is not allowed, it goes back to the player
+    if (at<int32_t>(f.base + kCameraMode) == kModeFree && at<uint8_t>(f.base + kNoFreeCamera)) send(f, kMsgCameraOnPlayer);
 }
 
-// phase 8: keep the followed player on a usable tracker; up / down step to another one
-U3X_FN void g03_followed_player(uintptr_t base, uint8_t *own, bool menu, uint32_t pad) {
-    if (!own[G03_OWN_FOLLOWS] || at<uint8_t>(base + G03_B2C)) return;
+// The film's HUD and the help with the keys are on the screen when the player has them switched on.
+[[gnu::always_inline]] inline void show_hud(const Frame &f) {
+    uint32_t parts = at<uint32_t>(f.base + kHudParts) & ~(kHudFilm | kHudHelp);
+    if (field<uint8_t>(f.own, kOwnHud)) parts |= kHudFilm;
+    if (field<uint8_t>(f.own, kOwnHelp) && !at<uint8_t>(f.base + kExport)) parts |= kHudHelp;
+    at<uint32_t>(f.base + kHudParts) = parts;
+}
+
+// Up and down go to another player; a player who is gone or must not be shown is left by itself.
+U3X_FN void choose_player(const Frame &f) {
+    if (!field<uint8_t>(f.own, kOwnShowsPlayer) || at<uint8_t>(f.base + kNoCamera)) return;
+    const uint8_t *player = u3x_rp_trk(f.base, field<uint32_t>(f.own, kOwnPlayer));
+    const bool good = player && rd<uint8_t>(player, 0xe1) && !rd<uint8_t>(player, 0x5e4);
     int32_t direction = 0;
-    if (g03_controls(base, menu)) direction = pad & G03_PAD_DOWN ? -1 : pad & G03_PAD_UP ? 1 : 0;
-    const uint8_t *current = u3x_rp_trk(base, g03_field<uint32_t>(own, G03_OWN_INDEX));
-    const bool usable = current && current[0xe1] && !current[0x5e4];
-    if (!usable) u3x_rp_cycle_player(base, own, 1, current);
-    else if (direction) u3x_rp_cycle_player(base, own, direction, current);
+    if (!good) direction = 1;
+    else if (f.keys_work && (f.keys & kKeyDown)) direction = -1;
+    else if (f.keys_work && (f.keys & kKeyUp)) direction = 1;
+    if (direction) u3x_rp_cycle_player(f.base, f.own, direction, player);
 }
 
-// phase 11: the play speed goes to the two world clocks, capped by the net manager's restrictions
-U3X_FN void g03_speed(uintptr_t base) {
-    const uint32_t speed = at<uint32_t>(base + G03_SPEED);
-    const float s = x87_float(speed);
+// The whole part of speed x 20, from the exact product (a product rounded to a float can reach the next number).
+[[gnu::always_inline]] inline int32_t speed_in_twentieths(uint32_t speed) {
+    const uint64_t product = static_cast<uint64_t>((speed & 0x7fffff) | 0x800000) * 20;
+    const uint32_t below_one = 150 - ((speed >> 23) & 0xff);      // so many bits of the product stand behind the point
+    return below_one < 64 ? static_cast<int32_t>(product >> below_one) : 0;
+}
 
-    // the product stays on the x87 (no 32-bit float store) and is cut toward zero
-    const int32_t twentyfold = static_cast<int32_t>(static_cast<long double>(s) * x87_const(G03_F_TWENTY));
-    g03_field<uint32_t>(at<uint8_t *>(base + G03_SPEED_OBJECT), 0x90) = static_cast<uint32_t>(twentyfold) + 20u;
-
-    uint32_t scale = speed;   // the pattern of the capped speed
-    if (at<uint8_t>(base + G03_B2C) && !(s <= x87_const(F_ONE))) scale = F_ONE;
-    if (at<uint8_t>(base + G03_B2D) && x87_float(scale) > x87_const(G03_F_THREE)) {
-        at<uint32_t>(base + G03_SPEED) = G03_F_THREE;
-        scale = G03_F_THREE;
+// The match runs as fast as the film: fast or slow, but not faster than the match allows.
+U3X_FN void set_speed(const Frame &f) {
+    uint32_t speed = at<uint32_t>(f.base + kSpeed);
+    field<int32_t>(at<uint8_t *>(f.base + kSpeedListener), 0x90) = speed_in_twentieths(speed) + 20;
+    if (at<uint8_t>(f.base + kNoCamera)) {
+        if (f_less(F_ONE, speed)) speed = F_ONE;
+    } else if (at<uint8_t>(f.base + kNoFreeCamera) && f_less(kThree, speed)) {
+        speed = kThree;
+        at<uint32_t>(f.base + kSpeed) = speed;
     }
-    u3x_ovr_scale(base, g03_image(base, G03_WORLD1_SCALE), &scale);
-    u3x_ovr_scale(base, g03_image(base, G03_WORLD0_SCALE), &scale);
+    for (uintptr_t clock = 0; clock < 2; ++clock) {
+        u3x_ovr_scale(f.base, record_at(f.base + kClockScale + clock * kClockSize), &speed);
+    }
 }
 
-// one world clock's pause counter follows a pause change
-U3X_FN void g03_count_pause(uint16_t *counter, uint8_t paused) {
-    if (paused) ++*counter;
-    else if (*counter) --*counter;
-}
-
-// phases 12 and 13: the pause wish, and the change of the pause state when the wish differs from it
-U3X_FN void g03_pause(uintptr_t base, uint8_t *own, bool menu, uint32_t pad) {
-    if (at<uint64_t>(base + G03_HOLD) == 0 && !menu) {
-        rp_rumble_off(base, 2);
-        rp_rumble_off(base, 0);
-        if (at<uint8_t>(base + G03_PAUSE_WANT)) {
-            if (own[G03_OWN_RESUME]) {
-                g03_want_play(base);
-                own[G03_OWN_RESUME] = 0;
-            } else if (pad & G03_PAD_R2) {
-                g03_want_play(base);
-            }
-        }
+// Pause and go on. R2 (or a request) shows one more picture of a paused film; under a menu the film stands still.
+U3X_FN void set_pause(const Frame &f) {
+    uint8_t &pause = at<uint8_t>(f.base + kPause);
+    uint8_t &one_picture = field<uint8_t>(f.own, kOwnOnePicture);
+    if (f.stopped) {
+        pause_film(f.base);
     } else {
-        g03_want_pause(base);
+        if (pause) {
+            if (one_picture || (f.keys & kKeyR2)) {
+                pause = 0;
+                at<uint8_t>(f.base + kNextPause) = 1;
+            }
+            one_picture = 0;
+        }
+        // the pad does not shake with the shots of the film
+        rp_rumble_off(f.base, 2);
+        rp_rumble_off(f.base, 0);
     }
 
-    const uint8_t want = at<uint8_t>(base + G03_PAUSE_WANT);
-    if (at<uint8_t>(base + G03_PAUSE_NOW) == want) return;
-    at<uint8_t>(base + G03_CLOCKSYS_PAUSE) = want;
-    g03_count_pause(&at<uint16_t>(base + G03_WORLD1_PAUSES), want);
-    g03_count_pause(&at<uint16_t>(base + G03_WORLD0_PAUSES), want);
-    game_call<void>(base + G03_FN_PAUSE_CHANGED, static_cast<uint64_t>(0), static_cast<int>(want));
-    at<uint8_t>(base + G03_PAUSE_NOW) = want;
+    // the game hears of a change once, and its two world clocks stop or go on
+    const uint8_t now = pause;
+    if (now == at<uint8_t>(f.base + kToldPause)) return;
+    game_call<void>(f.base + kTellPause, uint64_t{0}, int{now});
+    at<uint8_t>(f.base + kToldPause) = now;
+    at<uint8_t>(f.base + kClocksPaused) = now;
+    for (uintptr_t clock = 0; clock < 2; ++clock) {
+        uint16_t &pauses = at<uint16_t>(f.base + kClockPauses + clock * kClockSize);
+        if (now) ++pauses;
+        else if (pauses) --pauses;
+    }
 }
 
-// phase 14: past the film's duration the playback clock is set to the film's end
-U3X_FN void g03_film_end(uintptr_t base) {
-    uint8_t *writer = g03_image(base, G03_WRITER);
-    const int32_t elapsed = game_call<int32_t>(base + G03_FN_FILM_ELAPSED, writer);
-    const int32_t duration = rd<int32_t>(writer, 0x158);
-    if (!(duration < elapsed)) return;
-    // seconds to ticks on the x87: no 32-bit float in between, cut toward zero
-    const int32_t ticks = static_cast<int32_t>(static_cast<long double>(duration) * x87_const(G03_F_TICKS_PER_SECOND));
-    const uint32_t end = rd<uint32_t>(writer, 0x1dbc) + static_cast<uint32_t>(ticks);
-    u3x_clock_reset(at<uint8_t *>(base + G03_CLOCK), rd<uint32_t>(at<const uint8_t *>(base + G03_GAME), 0x20),
-                    static_cast<int32_t>(end));
+// The film does not run past its last moment.
+U3X_FN void stop_at_end(const Frame &f) {
+    uint8_t *file = record_at(f.base + kFilmFile);
+    const int32_t length = field<int32_t>(file, kFileLength);
+    if (game_call<int32_t>(f.base + kSecondsRun, file) <= length) return;
+    const uint32_t last = field<uint32_t>(file, kFileStart) + static_cast<uint32_t>(length) * kTicksPerSecond;
+    u3x_clock_reset(at<uint8_t *>(f.base + kFilmClock), field<uint32_t>(at<uint8_t *>(f.base + kGameClocks), 0x20),
+                    static_cast<int32_t>(last));
 }
 
-// phase 16: the film's events up to `now` go into the game, and into the re-recording when one is open.
-// False when the re-record stream is full: the memory context is left and the frame ends there.
-U3X_FN bool g03_events(uintptr_t base, uint8_t *own, int32_t now) {
-    uint8_t *stream = g03_image(base, G03_STREAM);
-    uint8_t *rerecord = g03_image(base, G03_RERECORD);
-    uint8_t *reader = g03_image(base, G03_READER);
+// Puts an event into the film that the player records from this one. False: that film is full.
+[[gnu::always_inline]] inline bool copy_event(const Frame &f, uint8_t *event, uint32_t time) {
+    uint8_t *copy = record_at(f.base + kCopyEvents);
+    if (field<uint32_t>(copy, kStreamPosition) > kCopyRoomBits) return false;
+    u3x_stream_write(f.base, copy, time, 32);
+    u3x_stream_write(f.base, copy, field<uint8_t>(event, kEventType), 8);
+    call_own(event, kEventWrite, copy);
+    return true;
+}
+
+enum class Events { go_on, film_over, copy_full };
+
+// The match goes on: everything that has happened up to `now` is carried out in the order of the film.
+U3X_FN Events play_events(const Frame &f, int32_t now) {
+    uint8_t *film = record_at(f.base + kFilmEvents);
     for (;;) {
-        const uint32_t position = rd<uint32_t>(stream, 8);
-        const uint32_t time_word = u3x_stream_read(base, stream, 32);
-        const int32_t time = static_cast<int32_t>(time_word);
-        if (time == 0) {   // end of the stream
-            if (at<uint8_t>(base + G03_EXPORT)) {
-                game_call<void>(g03_virtual(own, G03_V_OWN_LEAVE), own);
-            } else {
-                g03_field<uint32_t>(stream, 8) = position;
-                g03_want_pause(base);
-                game_call<void>(base + G03_FN_READER_CLOSE, reader);
-            }
-            return true;
+        const uint32_t start = field<uint32_t>(film, kStreamPosition);
+        const uint32_t time = u3x_stream_read(f.base, film, 32);
+        if (time == 0 || static_cast<int32_t>(time) > now) {
+            field<uint32_t>(film, kStreamPosition) = start;       // the next frame looks at this time again
+            return time ? Events::go_on : Events::film_over;
         }
-        if (time > now) {   // not due yet
-            g03_field<uint32_t>(stream, 8) = position;
-            return true;
-        }
-
-        const uint32_t type = u3x_stream_read(base, stream, 8);
-        uint8_t *event = game_call<uint8_t *>(base + G03_FN_EVENT_OF_TYPE, type);
-        game_call<void>(g03_virtual(event, G03_V_EVENT_READ), event, stream);
-        game_call<void>(g03_virtual(event, G03_V_EVENT_APPLY), event, 0);
-
-        if (rd<uint32_t>(reader, 8)) {   // a re-recording is open
-            const uint32_t bytes_used = (rd<uint32_t>(rerecord, 8) + 7u) / 8u;
-            if (bytes_used > G03_RERECORD_LIMIT) {
-                game_call<void>(base + G03_FN_MEM_LEAVE);
-                ++ext_eb()[G03_COUNT_OVERFLOWS];
-                return false;
-            }
-            u3x_stream_write(base, rerecord, time_word, 32);
-            u3x_stream_write(base, rerecord, event[8], 8);
-            game_call<void>(g03_virtual(event, G03_V_EVENT_WRITE), event, rerecord);
-        }
-
-        const uint8_t uses = static_cast<uint8_t>(event[0xa] - 1);
-        event[0xa] = uses;
-        if (!uses) game_call<void>(g03_virtual(event, G03_V_EVENT_RELEASE), event);
+        uint8_t *event = game_call<uint8_t *>(f.base + kEventObject, u3x_stream_read(f.base, film, 8));
+        call_own(event, kEventRead, film);
+        call_own(event, kEventCarryOut, 0);
+        if (at<uint32_t>(f.base + kCopyFile + kFileRecording) && !copy_event(f, event, time)) return Events::copy_full;
+        if (--field<uint8_t>(event, kEventUsers) == 0) call_own(event, kEventRelease);
     }
 }
 
-// phase 17: a bookmark every 10 seconds; a full list is thinned to 12 first
-U3X_FN void g03_bookmarks(uintptr_t base, uint8_t *own, int32_t now) {
-    if (at<uint8_t>(base + G03_B2C)) return;
-    const uint32_t since = static_cast<uint32_t>(now) - g03_field<uint32_t>(own, G03_OWN_BM_TIME);
-    if (!(static_cast<int32_t>(since) > G03_BOOKMARK_TICKS)) return;
-
-    if (g03_field<int32_t>(own, G03_OWN_BM_COUNT) > G03_LAST_SLOT) {
-        g03_field<int32_t>(own, G03_OWN_BM_COUNT) = 12;
-        // slots 1..5 take every other one, slots 6..11 take 13..18 (kept as it is), slot 0 stays
-        for (int32_t slot = 1; slot <= 5; ++slot) u3x_bookmark_move(g03_bookmark(own, slot), g03_bookmark(own, 2 * slot));
-        for (int32_t slot = 6; slot <= 11; ++slot) u3x_bookmark_move(g03_bookmark(own, slot), g03_bookmark(own, slot + 7));
-        for (int32_t slot = 12; slot <= G03_LAST_SLOT; ++slot) {
-            uint8_t *free_slot = g03_bookmark(own, slot);
-            g03_field<uint32_t>(free_slot, 0x08) = 0;
-            g03_field<uint32_t>(free_slot, 0x10) = 0;
-            g03_field<uint32_t>(free_slot, 0x18) = 0;
-            g03_field<uint32_t>(free_slot, 0x1c) = 0;
-            g03_field<uint64_t>(free_slot, 0x28) = 0;
-        }
+// All places are used: from the first half of the film every second bookmark stays, then six in a row; the rest goes.
+[[gnu::always_inline]] inline void thin_out_bookmarks(uint8_t *own) {
+    // a bookmark never moves up, so going upwards nothing is written over before it has moved
+    for (int32_t to = 1; to < kBookmarksKept; ++to) {
+        const int32_t from = to < 6 ? to * 2 : to + 7;
+        u3x_bookmark_move(bookmark(own, to), bookmark(own, from));
     }
-
-    const int32_t slot = g03_field<int32_t>(own, G03_OWN_BM_COUNT);
-    g03_field<int32_t>(own, G03_OWN_BM_SLOT) = slot;
-    u3x_bookmark_create(base, g03_bookmark(own, slot), g03_playback_time(base));
-    const uint32_t count = g03_field<uint32_t>(own, G03_OWN_BM_COUNT) + 1u;
-    g03_field<uint32_t>(own, G03_OWN_BM_COUNT) = count;
-    g03_field<uint32_t>(g03_image(base, G03_WRITER), 0x1fc4) = count;
-    g03_field<int32_t>(own, G03_OWN_BM_TIME) = now;
-    ++ext_eb()[G03_COUNT_BOOKMARKS];
+    for (int32_t number = kBookmarksKept; number < kBookmarkPlaces; ++number) {
+        uint8_t *empty = bookmark(own, number);
+        field<uint32_t>(empty, 0x08) = 0;
+        field<uint32_t>(empty, 0x10) = 0;
+        field<uint32_t>(empty, 0x18) = 0;
+        field<uint32_t>(empty, 0x1c) = 0;
+        field<uint64_t>(empty, 0x28) = 0;
+    }
 }
 
-// phase 18: the camera follows the player, or there is none under B2C
-U3X_FN void g03_camera(uintptr_t base, uint8_t *own) {
-    at<int32_t>(base + G03_WRITER_FOLLOWED) = -1;
-    if (!at<uint8_t>(base + G03_B2C)) {
-        u3h_rp_cam_target(base, own);
+// Every ten seconds of film there is a new place to jump back to.
+U3X_FN void keep_bookmark(const Frame &f, int32_t now) {
+    if (at<uint8_t>(f.base + kNoCamera)) return;
+    const uint32_t since_last = static_cast<uint32_t>(now) - field<uint32_t>(f.own, kOwnLastBookmarkTime);
+    if (static_cast<int32_t>(since_last) <= kBookmarkEvery) return;
+    int32_t number = field<int32_t>(f.own, kOwnBookmarkCount);
+    if (number >= kBookmarkPlaces) {
+        thin_out_bookmarks(f.own);
+        number = kBookmarksKept;
+    }
+    u3x_bookmark_create(f.base, bookmark(f.own, number), film_time(f.base));
+    field<int32_t>(f.own, kOwnBookmarkCount) = number + 1;
+    at<int32_t>(f.base + kFilmFile + kFileBookmarkCount) = number + 1;
+    field<int32_t>(f.own, kOwnLastBookmarkTime) = now;
+    field<int32_t>(f.own, kOwnLastBookmarkPlace) = number;
+    ++ext_eb()[42];
+}
+
+// The camera goes to the player who is shown, or away where the match allows no camera.
+U3X_FN void point_camera(const Frame &f) {
+    int32_t &followed = at<int32_t>(f.base + kFollowedPlayer);
+    followed = -1;
+    if (!at<uint8_t>(f.base + kNoCamera)) {
+        u3h_rp_cam_target(f.base, f.own);
         return;
     }
-    uint64_t camera_type = base + G03_NO_CAMERA_TYPE;
-    uint64_t zero = 0;
-    game_call<uint8_t *>(base + G03_FN_SET_CAMERA, u3x_rp_cammgr(base), &camera_type, &zero, static_cast<void *>(nullptr));
-    g03_field<uint32_t>(own, G03_OWN_BLEND_A) = F_ONE;
+    uint64_t type = f.base + kNoneCameraType, zero = 0;
+    game_call<uint8_t *>(f.base + kSetCamera, u3x_rp_cammgr(f.base), &type, &zero, static_cast<void *>(nullptr));
+    followed = -1;
+    field<uint32_t>(f.own, kOwnCameraChange1) = F_ONE;
 }
 
-// phases 19 and 20: the owner's pause request, then leaving, the timeout or the timed action
-U3X_FN void g03_owner_requests(uintptr_t base, uint8_t *own) {
-    if (own[G03_OWN_PAUSE]) {
-        g03_want_pause(base);
-        own[G03_OWN_PAUSE] = 0;
+// What the player chose in a menu: pause, leave the film, or jump to a bookmark. Also ends the waiting time.
+U3X_FN void carry_out_requests(const Frame &f) {
+    uint8_t *own = f.own;
+    if (field<uint8_t>(own, kOwnPauseWanted)) {
+        pause_film(f.base);
+        field<uint8_t>(own, kOwnPauseWanted) = 0;
     }
+    const uint32_t waited = static_cast<uint32_t>(film_time(f.base)) - field<uint32_t>(own, kOwnWaitStart);
+    const int32_t jump_due = field<int32_t>(own, kOwnJumpDue);
+    if (at<uint8_t>(f.base + kLeaveWanted)) {
+        call_own(own, kOwnLeave);
+    } else if (field<uint8_t>(own, kOwnWaits) && static_cast<int32_t>(waited) > kWaitingTime) {
+        field<uint32_t>(own, kOwnCameraChange1) = F_ONE;
+        field<uint32_t>(own, kOwnCameraChange2) = F_ONE;
+        call_own(own, kOwnWaitOver);
+    } else if (jump_due > 0 && jump_due <= field<int32_t>(at<uint8_t *>(f.base + kGameClocks), 0x114)) {
+        call_own(own, kOwnJump);
+    }
+}
 
-    if (at<uint8_t>(base + G03_LEAVE)) {
-        game_call<void>(g03_virtual(own, G03_V_OWN_LEAVE), own);
+// The part of the frame whose objects lie in the film's heap: the events and everything that goes by them.
+U3X_FN void play_match(const Frame &f, uint8_t *st) {
+    stop_at_end(f);
+    const int32_t now = film_time(f.base);
+    const Events result = play_events(f, now);
+    if (result == Events::copy_full) {
+        ++ext_eb()[41];
         return;
     }
-    if (own[G03_OWN_TIMEOUT_ON]) {
-        const uint32_t armed_for = static_cast<uint32_t>(g03_playback_time(base)) - g03_field<uint32_t>(own, G03_OWN_TIMEOUT_AT);
-        if (static_cast<int32_t>(armed_for) > G03_TIMEOUT_TICKS) {
-            g03_field<uint32_t>(own, G03_OWN_BLEND_B) = F_ONE;
-            g03_field<uint32_t>(own, G03_OWN_BLEND_A) = F_ONE;
-            game_call<void>(g03_virtual(own, G03_V_OWN_TIMEOUT), own);
-            return;
-        }
+    const bool video_done = result == Events::film_over && at<uint8_t>(f.base + kExport);
+    if (result == Events::film_over && !video_done) {
+        pause_film(f.base);
+        game_call<void>(f.base + kCloseCopy, record_at(f.base + kCopyFile));
     }
-    const int32_t due = g03_field<int32_t>(own, G03_OWN_TIMED_AT);
-    if (due > 0 && due <= rd<int32_t>(at<const uint8_t *>(base + G03_GAME), 0x114))
-        game_call<void>(g03_virtual(own, G03_V_OWN_TIMED), own);
+    keep_bookmark(f, now);
+    point_camera(f);
+    if (video_done) call_own(f.own, kOwnLeave);      // before the requests: the first call in a frame counts
+    carry_out_requests(f);
+    game_call<void>(f.base + kRecordWork, st);
 }
 
+}  // namespace film_frame
 }  // namespace
 
-extern "C" {
-
-// Moves the followed-player index in steps of `dir` to the next live tracker, at most 10 tries. A new tracker
-// (not `cur`) sends the film camera away.
-U3X_FN void u3x_rp_cycle_player(uintptr_t base, uint8_t *own, int32_t dir, const uint8_t *cur) {
-    for (int32_t tries = 0; tries < G03_TRACKERS; ++tries) {
-        int32_t index = static_cast<int32_t>(g03_field<uint32_t>(own, G03_OWN_INDEX) + static_cast<uint32_t>(dir));
-        if (index < 0) index += G03_TRACKERS;
-        g03_field<int32_t>(own, G03_OWN_INDEX) = index;
-
-        const uint32_t number = static_cast<uint32_t>(index) % static_cast<uint32_t>(G03_TRACKERS);
-        uint8_t *tracker = u3x_rp_trk(base, number);
-        if (!u3x_rp_trk_live(tracker)) continue;
-
-        if (tracker != cur) {
-            if (uint8_t *camera = u3x_rp_h(own + G03_OWN_CAMERA)) {
-                uint32_t zero = 0;
-                game_call<void>(g03_virtual(camera, G03_V_CAMERA_AWAY), camera, &zero, 2);
-            }
-            g03_field<uint64_t>(own, G03_OWN_CAMERA) = 0;
-            g03_field<uint32_t>(own, G03_OWN_CAMERA + 8) = 0;
-        }
-        g03_field<uint32_t>(own, G03_OWN_INDEX) = number;
-        return;
-    }
-}
-
-// One frame of film playback. Always 1 (the hooked game function's own body is not run), except that a running
-// screenshot request returns its step's result.
-U3X_FN int u3x_rp_update(uintptr_t base, uint8_t *st) {
+extern "C" U3X_FN int u3x_rp_update(uintptr_t base, uint8_t *st) {
+    using namespace film_frame;
     uint8_t *own = rd<uint8_t *>(st, 8);
+    ++ext_eb()[40];
 
-    ++ext_eb()[G03_COUNT_FRAMES];                                                       // 1
-
-    const int32_t mode = at<int32_t>(base + G03_MODE);                                  // 2
-    if (mode == 1 || mode == 2) u3h_rp_cam_mode12(base, st, own);
+    // camera and picture as the last frame left them
+    const int32_t mode = at<int32_t>(base + kCameraMode);
+    if (mode == kModeFree || mode == kModeAround) u3h_rp_cam_mode12(base, st, own);
     u3h_rp_render_vars(base, own);
+    if (field<uint8_t>(own, kOwnScreenshot)) return u3x_rp_screenshot_step(base, st, own);
 
-    if (own[G03_OWN_SCREENSHOT]) return u3x_rp_screenshot_step(base, st, own);              // 3
-
-    game_call<void>(base + G03_FN_NET_STEP, g03_image(base, G03_NET_MANAGER), own, 0);  // 4
+    // the net game first: players, limits, pad and menu are up to date after it
+    game_call<void>(base + kNetGameWork, record_at(base + kNetGame), own, 0);
     const bool menu = u3x_rp_menu_up(base) != 0;
-    const uint32_t pad = *u3x_rp_pad(base);
+    Frame f;
+    f.base = base;
+    f.own = own;
+    f.keys = *u3x_rp_pad(base);
+    f.keys_work = !menu && !at<uint8_t>(base + kExport);
+    const bool clocks_held = at<uint64_t>(base + kClocksHeld) != 0;
+    f.stopped = menu || clocks_held;
 
-    g03_hud_and_keys(base, own, menu, pad);                                             // 5, 6, 7
-    g03_followed_player(base, own, menu, pad);                                          // 8
+    // what the player wants counts in this frame already
+    use_keys(f);
+    show_hud(f);
+    choose_player(f);
+    set_speed(f);
+    set_pause(f);
+    if (!clocks_held) game_call<void>(base + kMoveCameras, u3x_rp_cammgr(base));
+    game_call<void>(base + kFileWork, record_at(base + kFilmFile));
+    game_call<void>(base + kFileWork, record_at(base + kCopyFile));
 
-    game_call<void>(base + G03_FN_STREAM_STEP, g03_image(base, G03_WRITER));            // 9
-    game_call<void>(base + G03_FN_STREAM_STEP, g03_image(base, G03_READER));
-
-    if (at<uint64_t>(base + G03_HOLD) == 0)                                             // 10
-        game_call<void>(base + G03_FN_CAMMGR_STEP, u3x_rp_cammgr(base));
-
-    g03_speed(base);                                                                    // 11
-    g03_pause(base, own, menu, pad);                                                    // 12, 13
-    g03_film_end(base);                                                                 // 14
-
-    const int32_t now = g03_playback_time(base);                                        // 15
-    uint32_t heap = 0x14;
-    game_call<void>(base + G03_FN_MEM_ENTER, &heap, g03_image(base, G03_SOURCE_NAME), static_cast<uint64_t>(0),
-                    g03_image(base, G03_SOURCE_NAME));
-
-    if (!g03_events(base, own, now)) return 1;                                          // 16
-    g03_bookmarks(base, own, now);                                                      // 17
-    g03_camera(base, own);                                                              // 18
-    g03_owner_requests(base, own);                                                      // 19, 20
-
-    game_call<void>(base + G03_FN_STATE_UPDATE, st);                                    // 21
-    game_call<void>(base + G03_FN_MEM_LEAVE);
+    const uint32_t film_heap = 0x14;
+    uint8_t *heap_name = record_at(base + kFilmHeapName);
+    game_call<void>(base + kHeapBegin, &film_heap, heap_name, uint64_t{0}, heap_name);
+    play_match(f, st);
+    game_call<void>(base + kHeapEnd);
     return 1;
 }
 
-}  // extern "C"
-// ===== r2 end G03/part.cpp =====
-}  // namespace r2_G03
+// ==== 2. The film goes on to another player ====
+
+extern "C" {
+uint8_t *u3x_rp_trk(uintptr_t base, uint32_t i);
+int u3x_rp_trk_live(uint8_t *t);
+uint8_t *u3x_rp_h(const uint8_t *handle);
+}
+
+extern "C" U3X_FN void u3x_rp_cycle_player(uintptr_t base, uint8_t *own, int32_t dir, const uint8_t *cur) {
+    constexpr int32_t kPlayers = 10;
+    int32_t &shown = *reinterpret_cast<int32_t *>(own + 0x1b8);
+
+    // once around the ring of players, the one who is shown now last
+    int32_t number = shown;
+    uint8_t *player = nullptr;
+    for (int32_t step = 0; step < kPlayers && !player; ++step) {
+        number = (number + dir + kPlayers) % kPlayers;
+        uint8_t *next = u3x_rp_trk(base, static_cast<uint32_t>(number));
+        if (next && u3x_rp_trk_live(next)) player = next;
+    }
+    if (!player) return;
+    shown = number;
+    if (player == cur) return;
+
+    // another player gets a new camera: the one of the player before goes away
+    if (uint8_t *camera = u3x_rp_h(own + 0x1a0)) {
+        const uint32_t zero = 0;
+        game_call<void>(at<uintptr_t>(rd<uintptr_t>(camera, 0) + 0x160), camera, &zero, int32_t{2});
+    }
+    *reinterpret_cast<uint64_t *>(own + 0x1a0) = 0;
+    *reinterpret_cast<uint32_t *>(own + 0x1a8) = 0;
+}
+
+// ==== 3. All PCs of a match go by the host's time ====
+
+extern "C" {
+int32_t u3x_net_clock(uintptr_t base);
+uint32_t *u3h_time_sync(int which);
+}
+
+namespace {
+namespace match_time {
+
+constexpr int32_t kAnswersNeeded = 8, kAnswersUsed = 4;
+
+// One answer of the host. The faster it came, the closer its offset is to the truth.
+struct Answer {
+    int32_t half;       // half the way there and back
+    int32_t offset;     // how far this PC is behind the host
+};
+
+// Keeps the fastest answers, the best one first; of two that are as fast the earlier one stays in front. `kept` answers
+// have come before this one.
+[[gnu::always_inline]] inline void keep_answer(Answer *best, int32_t kept, int32_t half, int32_t offset) {
+    const int32_t filled = kept < kAnswersUsed ? kept : kAnswersUsed;
+    int32_t spot = filled;
+    while (spot > 0 && half < best[spot - 1].half) --spot;
+    if (spot == kAnswersUsed) return;                                           // four faster ones are there
+    for (int32_t i = filled < kAnswersUsed ? filled : kAnswersUsed - 1; i > spot; --i) best[i] = best[i - 1];
+    best[spot].half = half;
+    best[spot].offset = offset;
+}
+
+}  // namespace match_time
+}  // namespace
+
+extern "C" U3X_FN void u3x_time_sample(uintptr_t base, int32_t t0, int32_t th) {
+    using namespace match_time;
+    int32_t &kept = *reinterpret_cast<int32_t *>(u3h_time_sync(0));
+    if (kept >= kAnswersNeeded) return;
+
+    // unsigned sums, because the clocks may wrap around
+    const uint32_t now = static_cast<uint32_t>(u3x_net_clock(base));
+    const int32_t trip = static_cast<int32_t>(now - static_cast<uint32_t>(t0));
+    if (trip < 2) return;
+    const int32_t half = trip / 2;
+    const uint32_t offset = static_cast<uint32_t>(th) - now + static_cast<uint32_t>(half);
+
+    Answer *best = reinterpret_cast<Answer *>(u3h_time_sync(1));
+    keep_answer(best, kept, half, static_cast<int32_t>(offset));
+    ++kept;
+    ++ext_eb()[108];
+    if (kept < kAnswersNeeded) return;
+
+    // enough answers: the clock of this PC goes to the host's time
+    uint32_t sum = 0;
+    for (int32_t i = 0; i < kAnswersUsed; ++i) sum += static_cast<uint32_t>(best[i].offset);
+    const uint32_t correction = static_cast<uint32_t>(static_cast<int32_t>(sum) / kAnswersUsed);
+    at<uint32_t>(base + 0x17c3578) = now + correction;
+    ext_eb()[110] = correction;
+    ++ext_eb()[109];
+
+    // the times at which players get their next state messages belong to the old clock: send as soon as possible
+    for (uintptr_t player = base + 0x17cb3f0, i = 0; i < 10; ++i, player += 0x9c0) {
+        if (!at<uint8_t>(player + 0xe1)) continue;
+        at<uint32_t>(player + 0x5f0) = 0;
+        at<uint32_t>(player + 0x5f4) = 0;
+    }
+}
+
+// ==== 4. The other players move the way they really do ====
+
+extern "C" {
+void u3h_decode(void *visitor, uint8_t *snapshot, uint8_t *generator, int32_t instance, int32_t depth);
+void u3h_v_ice(void *visitor, uint16_t type, uint32_t instance, uint64_t p1, uint64_t p2, uint64_t p3);
+void u3h_v_pose(void *visitor, uint32_t frame, uint8_t *animation, uint32_t instance);
+void u3h_v_bind(void *visitor, uint32_t instance);
+void u3h_v_error(void *visitor, int code);
+int u3x_float_equal(uint32_t a, uint32_t b);
+uint8_t *u3h_net_art_group(uintptr_t base, uint32_t row, uint32_t column);
+uint8_t *u3h_anim_by_sid(uint8_t *group, uint32_t id);
+int32_t u3h_skeleton(uint8_t *generator);
+uint64_t u3h_call_f32(uintptr_t fn, uint32_t f, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
+}
+
+namespace r2_G51 {
+namespace g51 {
+namespace remote_pose {
+
+constexpr uint16_t kPlayPose = 0xc, kStorePose = 0xe;
+constexpr uintptr_t kPoseMark = 0x18, kPoseTime = 0x1c;
+constexpr int kNoStoredPoseFree = 9;
+
+[[gnu::always_inline]] inline bool is_for(const uint8_t *stored, uint32_t time) {
+    return u3x_float_equal(rd<uint32_t>(stored, kPoseTime), time) != 0;
+}
+
+// Adds the command that plays a stored pose or stores the pose `instance` in it.
+[[gnu::always_inline]] inline void add_stored_pose(uint8_t *visitor, uint16_t type, uint32_t instance,
+                                                    const uint8_t *stored) {
+    u3h_v_ice(visitor, type, instance, rd<uint64_t>(stored, 0x08), rd<uint64_t>(stored, 0x10), rd<uint64_t>(stored, 0x00));
+}
+
+}  // namespace remote_pose
+
+// Shows a received pose. It is worked out once and stored; until the other snapshot needs the place, it is played from there.
+U3X_FN void snapshot_step(uint8_t *visitor, uint8_t *generator, uint8_t *snap, uint8_t *other, uint32_t instance,
+                          int32_t depth, uint32_t group) {
+    using namespace remote_pose;
+    uint8_t *const a = generator + 0x08, *const b = generator + 0x28;
+    const uint32_t time = rd<uint32_t>(snap, 0x04), other_time = rd<uint32_t>(other, 0x04);
+
+    uint8_t *stored = is_for(a, time) ? a : is_for(b, time) ? b : nullptr;
+    const bool known = stored != nullptr;
+    if (known && !rd<uint8_t>(stored, kPoseMark)) {
+        add_stored_pose(visitor, kPlayPose, instance, stored);
+        return;
+    }
+    // a new pose must not take the place of the one that the character is blended with
+    if (!known) stored = !is_for(a, other_time) ? a : !is_for(b, other_time) ? b : nullptr;
+
+    u3h_decode(visitor, snap, generator, static_cast<int32_t>(instance), depth);
+    if (rd<int32_t>(visitor, 0x154)) return;
+    if (!stored) {
+        u3h_v_error(visitor, kNoStoredPoseFree);
+        return;
+    }
+    add_stored_pose(visitor, kStorePose, instance, stored);
+    if (!known) {
+        *reinterpret_cast<uint32_t *>(stored + kPoseTime) = time;
+        stored[kPoseMark] = 1;
+    } else if (group == 1) {
+        stored[kPoseMark] = 0;       // both groups have stored it now: from the next picture on it is played
+    }
+}
+
+// A character without snapshots stands in its standard animation, or in the resting pose when there is none for it.
+U3X_FN void pose_commands(uintptr_t base, uint8_t *visitor, uint8_t *generator, uint32_t first) {
+    uint8_t *animations = u3h_net_art_group(base, rd<uint32_t>(generator, 0x60), rd<uint32_t>(generator, 0x2178));
+    uint8_t *animation = animations ? u3h_anim_by_sid(animations, rd<uint32_t>(generator, 0x217c)) : nullptr;
+    if (animation) {
+        const int32_t skeleton = u3h_skeleton(generator);
+        if (rd<int32_t>(animation, 0x40) == skeleton) {
+            u3h_v_pose(visitor, 0, animation, first);
+            return;
+        }
+        // made for another skeleton: the game converts it to this one
+        uint64_t joints = 0, valid = 0;
+        const uint64_t converted =
+            u3h_call_f32(base + 0xdc4240, 0, reinterpret_cast<uintptr_t>(animation), static_cast<uint32_t>(skeleton),
+                         reinterpret_cast<uintptr_t>(&joints), reinterpret_cast<uintptr_t>(&valid));
+        if (converted & 0xff) {
+            ++ec()[103];
+            u3h_v_ice(visitor, remote_pose::kPlayPose, first, joints, 0, valid);
+            return;
+        }
+    }
+    u3h_v_bind(visitor, first);
+}
+
+}  // namespace g51
+}  // namespace r2_G51
+// ===== r2 end film-play/part.cpp =====
 namespace r2_G04 {
 // ===== r2 begin G04/part_ac.cpp =====
 // G04, parts A and C: film actions, the 2D drawing primitives and the small helpers of the Cinema's film bar.
@@ -39338,7 +39976,6 @@ extern "C" {
 uint8_t *u3x_live_object(uint8_t *const *handle, uint32_t id);   // the object behind a game handle, or null
 uint32_t u3h_sincos(uint32_t x, uint32_t cosine);                // sine (0) or cosine (1) of x, float bits
 }
-
 
 // ---- what this file delivers
 extern "C" {
@@ -39384,7 +40021,6 @@ constexpr uintptr_t UI_IMAGES = 0x1b24b80;            // +0x48: pointer to the U
 constexpr uintptr_t TEXT_TABLE = 0x17026b8;           // the text table object; +0x10: the fallback text
 constexpr uintptr_t FORMAT_H_M_S = 0x1496f61;         // time format with hours
 constexpr uintptr_t FORMAT_M_S = 0x1496f6e;           // time format without hours
-constexpr uintptr_t GAME_CLOCK = 0x17b4a90;           // +0x114: ticks of 1/300 s
 
 constexpr uint32_t PROLOGUE = 0xe5894855u;   // the first four bytes of an ordinary game function
 
@@ -39392,15 +40028,6 @@ constexpr uint32_t PROLOGUE = 0xe5894855u;   // the first four bytes of an ordin
 constexpr uint32_t F_ZERO = 0;
 constexpr uint32_t F_MINUS_ONE = 0xbf800000u;
 constexpr uint32_t F_255 = 0x437f0000u;
-constexpr uint32_t F_72 = 0x42900000u;               // step from tab to tab
-constexpr uint32_t F_3 = 0x40400000u;
-constexpr uint32_t F_35 = 0x420c0000u;
-constexpr uint32_t F_70 = 0x428c0000u;               // the glow's size
-constexpr uint32_t F_HALF = 0x3f000000u;
-constexpr uint32_t F_0_4 = 0x3ecccccdu;
-constexpr uint32_t F_0_7 = 0x3f333333u;
-constexpr uint32_t F_0_8 = 0x3f4ccccdu;
-constexpr uint32_t F_RADIANS_PER_TICK = 0x3c5a740eu;   // 4/300
 
 constexpr uint32_t NOT_FOUND = 0xffffffffu;
 
@@ -39420,9 +40047,6 @@ U3X_FN uint32_t not_negative(uint32_t x) { return u3x_k26_fsel(x, x, F_ZERO); }
 
 // 1.0 when x is 1 or more, else x
 U3X_FN uint32_t at_most_one(uint32_t x) { return u3x_k26_fsel(f_sub(x, F_ONE), F_ONE, x); }
-
-// from a (t = 0) to b (t = 1)
-U3X_FN uint32_t blend(uint32_t a, uint32_t b, uint32_t t) { return f_madd(f_sub(F_ONE, t), a, f_mul(t, b)); }
 
 // does the game function at this image offset start with the expected four bytes?
 // True when the function starts as expected, or with a jmp rel32 into the image: another helper fix hooked it there
@@ -39673,438 +40297,493 @@ extern "C" U3X_FN void u3x_k26_time(uintptr_t base, char *buffer, int32_t second
     u3x_k26_call(&call);
 }
 
-// The glow under the selected tab; its opacity swings with the game clock between 0.4 and 0.7 of the bar's.
-extern "C" U3X_FN void u3x_k26_cursor(uintptr_t base, const uint8_t *element, const FilmBarLayout *layout, uint32_t opacity) {
-    using namespace film_ac;
-    const uint32_t cursor = rd<uint32_t>(element, 4);   // smoothed position, in tabs
-    const uint32_t x = f_sub(f_madd(cursor, F_72, layout->left), F_3);
-    const uint32_t y = f_sub(layout->baseline, F_35);
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (8 of 13: glow behind a film button) =====
+// ---- 7. the pulsing glow behind the chosen film button ----------------------------------------------------------------
+#ifndef R2_HAVE_FILMBARLAYOUT
+#define R2_HAVE_FILMBARLAYOUT 1
+struct FilmBarLayout { uint32_t width, left, baseline, top; };   // four floats as bit patterns
+#endif
+extern "C" void u3x_k26_sprite(uintptr_t base, uint64_t image, uint32_t index, const uint32_t colour[4], uint32_t x,
+                               uint32_t y, uint32_t w, uint32_t h, uint32_t centred, uint32_t hud_flag);
+extern "C" uint32_t u3h_sincos(uint32_t angle, uint32_t cosine);
 
-    const uint32_t angle = f_mul(f_from_int(at<int32_t>(base + GAME_CLOCK + 0x114)), F_RADIANS_PER_TICK);
-    const uint32_t wave = f_add(u3h_sincos(angle, 1), F_ONE);   // cosine + 1: 0 to 2
-    const uint32_t pulse = at_most_one(not_negative(f_mul(wave, F_HALF)));   // 0 to 1; a second clamp would change nothing
+namespace {
+namespace film_glow {
 
-    alignas(16) uint32_t colour[4];
-    u3x_k26_c4(colour, F_ONE, F_ONE, F_0_8, f_mul(opacity, blend(F_0_4, F_0_7, pulse)));
+using menu_bits::bits;
 
-    uint64_t image;   // not at a multiple of 8
-    __builtin_memcpy(&image, element + 0x1dc, 8);
-    u3x_k26_sprite(base, image, rd<uint32_t>(element, 0x1e4), colour, x, y, F_70, F_70, 0, 1);
+// One swing takes 150 pi clock steps. With pi = 355 / 113 that is 53250 / 113 steps, so the place in the swing can be
+// worked out in whole numbers, and it stays exact and smooth however long the game runs.
+constexpr uint64_t swings = 113, swings_steps = 53250;
+
+// how strong the glow is at a clock value: 0.7 to 0.4 and back
+[[gnu::always_inline]] inline uint32_t strength(uint32_t clock) {
+    const int32_t phase = static_cast<int32_t>(clock * swings % swings_steps);   // 0 .. one full swing
+    const uint32_t angle = f_mul(f_from_int(phase), bits(6.2831853f / 53250.0f));
+    return f_madd(u3h_sincos(angle, 1), bits(0.15f), bits(0.55f));
 }
-// ===== r2 end G04/part_ac.cpp =====
-// ===== r2 begin G04/part_b.cpp =====
-// G04 part B: the film bar draw (u3x_k26_draw). Written from spec/G04_film_hud.md (Common and Part B) only.
-// Floats are 32-bit patterns; every f_* operation rounds to single (spec G.1). The operands of the spec's formulas
-// are kept in the order the spec writes them (the order decides which NaN comes out).
 
+}  // namespace film_glow
+}  // namespace
+
+extern "C" U3X_FN void u3x_k26_cursor(uintptr_t base, const uint8_t *element, const FilmBarLayout *layout, uint32_t opacity) {
+    using namespace film_glow;
+    const uint32_t button_x = f_madd(rd<uint32_t>(element, 0x004), bits(72.0f), layout->left);
+    const uint32_t alpha = f_mul(opacity, strength(at<uint32_t>(base + 0x17b4ba4)));
+    alignas(16) const uint32_t colour[4] = {F_ONE, F_ONE, bits(0.8f), alpha};
+    u3x_k26_sprite(base, menu_bits::read_u64(element + 0x1dc), rd<uint32_t>(element, 0x1e4), colour,
+                   f_sub(button_x, bits(3.0f)), f_sub(layout->baseline, bits(35.0f)), bits(70.0f), bits(70.0f), 0, 1);
+}
+// ===== r2 end menu-bits/part.cpp (8 of 13: glow behind a film button) =====
+// ===== r2 end G04/part_ac.cpp =====
+// December 2026, written from spec/G04_film_bar.md only; copy: reimpl2/G04/redone_bar.cpp
+// ===== r2 begin film-bar/part.cpp =====
+// film-bar: the bar under a running film (picture buttons, time line, times, speed, name of the film).
+// Section numbers: spec/G04_film_bar.md. One entry point, u3x_k26_draw, draws the whole bar once per HUD draw.
+
+#ifndef R2_HAVE_FILMBARLAYOUT
+#define R2_HAVE_FILMBARLAYOUT 1
+struct FilmBarLayout { uint32_t width, left, baseline, top; };   // four float patterns
+#endif
 
 extern "C" {
-// Part A: drawing primitives
 int u3x_k26_callees(uintptr_t base);
-void u3x_k26_tp(uint32_t *params);
-uint64_t u3x_k26_tex(uintptr_t base, uint32_t id);
-void u3x_k26_quad(uintptr_t base, uint64_t context, uint64_t texture, uint32_t x0, uint32_t y0, uint32_t x1,
-                  uint32_t y1, const uint32_t colour[4]);
-void u3x_k26_sprite(uintptr_t base, uint64_t image, uint32_t index, const uint32_t colour[4], uint32_t x,
-                    uint32_t y, uint32_t w, uint32_t h, uint32_t centred, uint32_t hud_flag);
-// Part C: small helpers
-uint64_t u3x_k26_f2d(uint32_t x);
-uint32_t u3x_k26_fsel(uint32_t a, uint32_t b, uint32_t c);
-void u3x_k26_c4(uint32_t *out, uint32_t r, uint32_t g, uint32_t b, uint32_t a);
 uint32_t u3x_k26_col(const uint32_t colour[4]);
-void u3x_k26_text(uintptr_t base, uint32_t *params, const char *string);
+void u3x_k26_cursor(uintptr_t base, const uint8_t *fields, const FilmBarLayout *layout, uint32_t opacity);
+uint64_t u3x_k26_f2d(uint32_t value);
+void u3x_k26_quad(uintptr_t base, uint64_t context, uint64_t texture, uint32_t left, uint32_t top, uint32_t right,
+                  uint32_t bottom, const uint32_t colour[4]);
+void u3x_k26_sprite(uintptr_t base, uint64_t image, uint32_t index, const uint32_t colour[4], uint32_t x, uint32_t y,
+                    uint32_t w, uint32_t h, uint32_t centred, uint32_t hud_flag);
 const char *u3x_k26_str(uintptr_t base, uint32_t id);
+uint64_t u3x_k26_tex(uintptr_t base, uint32_t id);
+void u3x_k26_text(uintptr_t base, uint32_t *block, const char *text);
 void u3x_k26_time(uintptr_t base, char *buffer, int32_t seconds);
-void u3x_k26_cursor(uintptr_t base, const uint8_t *element, const FilmBarLayout *layout, uint32_t opacity);
-// other groups and the C part
-int u3x_k29_eok(const void *p);
+void u3x_k26_tp(uint32_t *block);
+int u3x_k29_eok(const void *record);
 volatile uint32_t *u3h_i03_d(void);
 }
 
 namespace {
-namespace film_bar {
+namespace film_strip {
 
-// float constants (bit patterns)
-constexpr uint32_t F_0_001 = 0x3a83126fu, F_0_2 = 0x3e4ccccdu, F_0_3 = 0x3e99999au, F_HALF = 0x3f000000u,
-                   F_0_7 = 0x3f333333u, F_0_8 = 0x3f4ccccdu, F_0_9 = 0x3f666666u, F_2_5 = 0x40200000u,
-                   F_4 = 0x40800000u, F_5 = 0x40a00000u, F_6 = 0x40c00000u, F_10 = 0x41200000u,
-                   F_12 = 0x41400000u, F_16 = 0x41800000u, F_20 = 0x41a00000u, F_21 = 0x41a80000u,
-                   F_24 = 0x41c00000u, F_32 = 0x42000000u, F_38 = 0x42180000u, F_42 = 0x42280000u,
-                   F_51 = 0x424c0000u, F_64 = 0x42800000u, F_72 = 0x42900000u, F_80 = 0x42a00000u,
-                   F_84 = 0x42a80000u, F_100 = 0x42c80000u, F_150 = 0x43160000u, F_160 = 0x43200000u,
-                   F_400 = 0x43c80000u, F_468 = 0x43ea0000u, F_550 = 0x44098000u, F_650 = 0x44228000u,
-                   F_1000 = 0x447a0000u, F_MINUS_HALF = 0xbf000000u, F_MINUS_8 = 0xc1000000u;
-constexpr uint32_t F_PER_TICK = 0x3b5a740eu;      // 1/300: seconds per tick
-constexpr uint32_t F_PANEL_ALPHA = 0x3f008081u;   // 128 * (1/255 as single)
+#define FILM_STRIP_INLINE [[gnu::always_inline]] inline
 
-constexpr uint32_t HEAD_IMAGE = 0xeae7862au;      // play head and markers
-constexpr uintptr_t FILM_STATE = 0x17c3ba8;
+// ---- numbers: a float kept as its bit pattern, so that no float register is needed
 
-// words of a text parameter block
-enum : uint32_t {
-    TP_X = 0, TP_Y = 1, TP_SCALE_X = 8, TP_SCALE_Y = 9, TP_COLOUR = 10, TP_ONE = 11, TP_FONT = 12, TP_FLAGS = 13,
-    TP_WIDTH = 37, TP_WORDS = 48
+struct Num { uint32_t bits; };
+
+consteval Num num(double value) { return {__builtin_bit_cast(uint32_t, static_cast<float>(value))}; }
+FILM_STRIP_INLINE Num whole(int32_t value) { return {f_from_int(value)}; }
+
+FILM_STRIP_INLINE Num operator+(Num a, Num b) { return {f_add(a.bits, b.bits)}; }
+FILM_STRIP_INLINE Num operator-(Num a, Num b) { return {f_sub(a.bits, b.bits)}; }
+FILM_STRIP_INLINE Num operator*(Num a, Num b) { return {f_mul(a.bits, b.bits)}; }
+FILM_STRIP_INLINE Num operator/(Num a, Num b) { return {f_div(a.bits, b.bits)}; }
+FILM_STRIP_INLINE bool operator<(Num a, Num b) { return f_less(a.bits, b.bits); }
+FILM_STRIP_INLINE Num larger(Num a, Num b) { return a < b ? b : a; }
+FILM_STRIP_INLINE Num smaller(Num a, Num b) { return b < a ? b : a; }
+
+struct alignas(16) Tint { uint32_t rgba[4]; };
+
+// Word by word: a list of constants would become a table in a data section of its own.
+FILM_STRIP_INLINE Tint tint(Num red, Num green, Num blue, Num opacity) {
+    Tint made;
+    made.rgba[0] = red.bits;
+    made.rgba[1] = green.bits;
+    made.rgba[2] = blue.bits;
+    made.rgba[3] = opacity.bits;
+    return made;
+}
+FILM_STRIP_INLINE Tint cream(Num opacity) { return tint(num(1), num(1), num(0.8), opacity); }
+
+// ---- the game: where its things are, and one way to call its functions
+
+namespace image {   // offsets in the game image
+constexpr uintptr_t print = 0x139cab0, film_second = 0x6a2700, panel_prepare = 0x640ac0, panel_show = 0x63d6f0;
+constexpr uintptr_t panel_owner = 0x17bd090, film = 0x17c3ba8;
+constexpr uintptr_t chosen_speed = 0x16e716c, clock_speed = 0x17b4b1c, pause = 0x17c3571, screenshot = 0x1acab73;
+}  // namespace image
+
+FILM_STRIP_INLINE uint64_t slot(uint64_t value) { return value; }
+FILM_STRIP_INLINE uint64_t slot(const void *address) { return reinterpret_cast<uintptr_t>(address); }
+
+// A call of a game function: the integer arguments in their order, then what else it needs; the rest stays 0.
+class Ask {
+public:
+    template <typename... Values> FILM_STRIP_INLINE explicit Ask(uintptr_t function, Values... values) {
+        uint64_t *word = reinterpret_cast<uint64_t *>(&call_);
+        for (unsigned k = 0; k < sizeof call_ / sizeof *word; ++k) word[k] = 0;
+        call_.fn = function;
+        unsigned next = 0;
+        ((call_.i[next++] = slot(values)), ...);
+    }
+    FILM_STRIP_INLINE Ask &real(uint64_t bits, uint64_t registers) {
+        call_.x[0] = bits;
+        call_.al = registers;
+        return *this;
+    }
+    FILM_STRIP_INLINE Ask &stack(uint64_t first, uint64_t second) {
+        call_.s[0] = first;
+        call_.s[1] = second;
+        return *this;
+    }
+    FILM_STRIP_INLINE uint64_t send() { return u3x_k26_call(&call_); }
+
+private:
+    GameCall call_;
 };
 
-U3X_RO const char speed_format[8] = {'x', '%', '2', '.', '1', 'f', 0, 0};
+// ---- places
 
-// what the pieces of one draw share
-struct Bar {
+// The row of buttons as it is in this draw: the measures of the canvas, and what the choice does to each button.
+class Row {
+public:
+    static constexpr int32_t most = 14, step = 72, button = 64;
+
+    FILM_STRIP_INLINE Row(const uint8_t *fields, int32_t count)
+        : fields_(fields), choice_{rd<uint32_t>(fields, 0x004)}, count(count), width(step * count - (step - button)),
+          left(640 - width / 2), right(640 + width / 2),   // the width is always even
+          visible{rd<uint32_t>(fields, 0x1d4)}, middle(num(650) - num(100) * visible) {}
+
+    FILM_STRIP_INLINE Num x(int32_t from_left) const { return whole(left + from_left); }
+    FILM_STRIP_INLINE Num y(Num from_middle) const { return middle + from_middle; }
+
+    // The record of button i, or null when it cannot be used.
+    FILM_STRIP_INLINE const uint8_t *record(int32_t i) const {
+        const uint8_t *found = rd<const uint8_t *>(fields_, 0x160 + 8 * static_cast<uintptr_t>(i));
+        return u3x_k29_eok(found) ? found : nullptr;
+    }
+    // How much button i is chosen: 1 with the choice on it, 0 from one button away.
+    FILM_STRIP_INLINE Num chosen(int32_t i) const {
+        const Num distance = {(choice_ - whole(i)).bits & 0x7fffffffu};
+        return larger(num(0), num(1) - distance);
+    }
+
+private:
+    const uint8_t *fields_;
+    Num choice_;
+
+public:
+    int32_t count, width, left, right;   // N, W, L, R
+    Num visible, middle;                 // A, B
+};
+
+// The time line starts 80 right of the row's left end and ends 80 left of its right end.
+struct TimeLine {
+    Num begin;
+    int32_t extent, total;
+
+    FILM_STRIP_INLINE Num place(Num second) const {
+        if (total <= 0) return begin + num(1);
+        return begin + larger(num(1), whole(extent) * second / whole(total));
+    }
+};
+
+// ---- rectangles
+
+// Where they go, and the line their upper and lower edges are counted from.
+struct Sheet {
     uintptr_t base;
-    uint8_t *element;
-    uint32_t *eb;
-    uint64_t context;     // the HUD's draw context, 0 in deferred mode
-    bool deferred;
-    FilmBarLayout lay;
-    uint32_t screen;      // display width
-    uint32_t opacity;
-    uint32_t length;      // film length in seconds
-    uint32_t current;     // current second
-    uint32_t head_x, head_y;
+    uint64_t context;
+    Num middle;
+
+    U3X_FN void fill(uint64_t picture, Num from, Num to, Num upper, Num lower, const Tint &with) const {
+        u3x_k26_quad(base, context, picture, from.bits, (middle + upper).bits, to.bits, (middle + lower).bits, with.rgba);
+    }
+    // The picture of a mark, centred on a place of the time line.
+    FILM_STRIP_INLINE void mark(uint64_t picture, Num place, Num reach, const Tint &with) const {
+        fill(picture, place - reach, place + reach, num(-53), num(-29), with);
+    }
 };
 
-U3X_FN uint32_t nonneg(uint32_t x) { return u3x_k26_fsel(x, x, 0); }
-U3X_FN uint32_t cap1(uint32_t x) { return u3x_k26_fsel(f_sub(x, F_ONE), F_ONE, x); }
-U3X_FN uint32_t floor1(uint32_t x) { return u3x_k26_fsel(f_sub(F_ONE, x), F_ONE, x); }
-U3X_FN uint32_t mix(uint32_t a, uint32_t b, uint32_t t) { return f_madd(f_sub(F_ONE, t), a, f_mul(t, b)); }
-U3X_FN bool is_zero(uint32_t x) { return (x & 0x7fffffffu) == 0; }
-
-U3X_FN void zero(void *block, uintptr_t bytes) {
-    uint8_t *p = static_cast<uint8_t *>(block);
-    for (uintptr_t k = 0; k < bytes; k++) p[k] = 0;
+// How a text sits in its box, and what else the game may do with it; the values add up.
+namespace text_flag {
+constexpr uint32_t middle = 1, right_end = 2, measure = 4, film_name = 8;
 }
 
-// a call block that is all zero except the function address
-U3X_FN void new_call(GameCall *call, uintptr_t function) {
-    zero(call, sizeof *call);
-    call->fn = function;
+// The one pen that writes all texts of a draw. It keeps a single block of words for the game: the defaults go in once,
+// size and ink stay until they are changed, but the place is used up by every text (the game changes it).
+class Pen {
+public:
+    FILM_STRIP_INLINE explicit Pen(uintptr_t game) : base(game) { u3x_k26_tp(words()); }
+
+    FILM_STRIP_INLINE Pen &size(Num scale) {
+        block_.across = block_.down = scale.bits;
+        return *this;
+    }
+    FILM_STRIP_INLINE Pen &ink(Num opacity) {
+        const Tint colour = cream(opacity);
+        block_.colour = u3x_k26_col(colour.rgba);
+        return *this;
+    }
+    FILM_STRIP_INLINE Pen &at(Num x, Num y, Num width) {
+        block_.x = x.bits;
+        block_.y = y.bits;
+        block_.width = width.bits;
+        return *this;
+    }
+    FILM_STRIP_INLINE void write(const char *text, uint32_t flags) {
+        block_.flags = flags;
+        u3x_k26_text(base, words(), text);
+    }
+    // How wide a text gets in the size that is set. Nothing appears.
+    FILM_STRIP_INLINE Num measure(const char *text) {
+        at(num(0), num(0), num(1000)).write(text, text_flag::middle | text_flag::measure);
+        return {rd<uint32_t>(words(), __builtin_offsetof(Block, width))};
+    }
+
+    const uintptr_t base;
+
+private:
+    struct alignas(16) Block {   // 48 words; the unnamed ones are the game's defaults
+        uint32_t x, y, rest_08[6], across, down, colour, rest_2c[2], flags, rest_38[23], width, rest_98[10];
+    };
+    static_assert(sizeof(Block) == 48 * 4 && __builtin_offsetof(Block, across) == 0x20 &&
+                  __builtin_offsetof(Block, colour) == 0x28 && __builtin_offsetof(Block, flags) == 0x34 &&
+                  __builtin_offsetof(Block, width) == 0x94);
+
+    FILM_STRIP_INLINE uint32_t *words() { return reinterpret_cast<uint32_t *>(&block_); }
+
+    Block block_;
+};
+
+// ---- the backdrop
+
+// The maintainers' switches in eb[1] that matter here.
+namespace maintainer_switch {
+constexpr uint32_t frame_context = 1u << 18, always_rectangle = 1u << 5;
 }
 
-U3X_FN uint64_t as_int(const void *p) { return reinterpret_cast<uintptr_t>(p); }
+// The game's own panel in place of the rectangle. Everything the game wants an address of lies in one zeroed stack
+// area, so only what is not 0 has to be named. `heard` receives three words of the game's answer.
+U3X_FN void game_panel(const Sheet &sheet, Num left, Num top, Num width, Num height, uint32_t *heard) {
+    struct Papers {
+        alignas(16) uint32_t request[12];
+        alignas(16) uint32_t extent[2];
+        alignas(16) uint32_t zeros[4];
+        alignas(16) uint32_t answer[0x200 / 4];
+        alignas(16) uint32_t look[10];
+        alignas(16) uint32_t area[4];
+    } papers;
+    uint64_t *const all = reinterpret_cast<uint64_t *>(&papers);
+    for (unsigned k = 0; k != sizeof papers / sizeof *all; ++k) all[k] = 0;
 
-// B.4.3: the dark panel behind the bar
-U3X_FN void draw_panel(const Bar *bar) {
-    const FilmBarLayout &lay = bar->lay;
-    uint32_t *eb = bar->eb;
-    const uint32_t x = f_sub(lay.left, F_10);
-    const uint32_t y = f_sub(lay.top, F_10);
-    const uint32_t w = f_add(lay.width, F_20);
-    const uint32_t h = f_add(f_sub(f_add(lay.baseline, F_21), lay.top), F_20);
+    constexpr uint32_t unset = 0xffffffffu;
+    papers.request[0] = 24;
+    papers.request[7] = unset;
+    papers.request[9] = unset;
+    papers.request[10] = F_ONE;
+    papers.extent[0] = width.bits;
+    papers.extent[1] = height.bits;
+    Ask(sheet.base + image::panel_prepare, papers.answer, papers.request, 0, papers.extent, papers.zeros, unset)
+        .real(F_ONE, 0)
+        .send();
 
-    alignas(16) uint8_t made[0x200];
-    alignas(16) uint32_t description[12];
-    alignas(16) uint32_t size[2];
-    alignas(16) uint32_t zeros[4];
-    zero(made, sizeof made);
-    zero(description, sizeof description);
-    zero(zeros, sizeof zeros);
-    description[0] = 24;
-    description[7] = 0xffffffffu;
-    description[9] = 0xffffffffu;
-    description[10] = F_ONE;
-    size[0] = w;
-    size[1] = h;
+    // Now, because the block belongs to the game again in the second call.
+    heard[0] = papers.answer[0x00 / 4];
+    heard[1] = papers.answer[0x3c / 4];
+    heard[2] = papers.answer[0x40 / 4];
 
-    GameCall call;
-    new_call(&call, bar->base + 0x640ac0);   // make a panel
-    call.i[0] = as_int(made);
-    call.i[1] = as_int(description);
-    call.i[3] = as_int(size);
-    call.i[4] = as_int(zeros);
-    call.i[5] = 0xffffffffu;
-    call.x[0] = F_ONE;
-    u3x_k26_call(&call);
-    eb[243] += 1;
-    eb[244] = rd<uint32_t>(made, 0);
-    eb[245] = rd<uint32_t>(made, 0x3c);
-    eb[246] = rd<uint32_t>(made, 0x40);
+    papers.look[0] = F_ONE;
+    papers.look[4] = num(128.0 / 255.0).bits;
+    papers.look[7] = F_ONE;
+    papers.area[0] = left.bits;
+    papers.area[1] = top.bits;
+    papers.area[2] = width.bits;
+    papers.area[3] = height.bits;
+    Ask(sheet.base + image::panel_show, sheet.base + image::panel_owner, sheet.context, papers.look, papers.answer,
+        papers.area, 1)
+        .stack(1, unset)
+        .send();
+}
 
-    if ((eb[1] & 0x20u) || bar->deferred) {
-        eb[46] += 1;
-        alignas(16) uint32_t black[4];
-        u3x_k26_c4(black, 0, 0, 0, F_PANEL_ALPHA);
-        u3x_k26_quad(bar->base, bar->context, 0, x, y, f_add(x, w), f_add(y, h), black);
+// What lies behind the whole bar, 10 wider than the row on both sides: one choice, and the words that tell of it.
+U3X_FN void lay_backdrop(const Sheet &sheet, const Row &row, uint32_t *words) {
+    constexpr int32_t margin = 10, above = 61, below = 31;
+    const Num left = row.x(-margin), upper = num(-above);
+    words[47] = left.bits;
+    words[63] = row.y(upper).bits;
+
+    const uint32_t switches = words[1];
+    const bool rectangle = !(switches & maintainer_switch::frame_context) || (switches & maintainer_switch::always_rectangle);
+    if (rectangle) {
+        sheet.fill(0, left, row.x(row.width + margin), upper, num(below), tint(num(0), num(0), num(0), num(128.0 / 255.0)));
+        words[46] += 1;
     } else {
-        alignas(16) uint32_t style[10];
-        alignas(16) uint32_t rectangle[4];
-        zero(style, sizeof style);
-        style[0] = F_ONE;
-        style[4] = F_PANEL_ALPHA;
-        style[7] = F_ONE;
-        u3x_k26_c4(rectangle, x, y, w, h);
-        new_call(&call, bar->base + 0x63d6f0);   // draw a panel
-        call.i[0] = bar->base + 0x17bd090;
-        call.i[1] = bar->context;
-        call.i[2] = as_int(style);
-        call.i[3] = as_int(made);
-        call.i[4] = as_int(rectangle);
-        call.i[5] = 1;
-        call.s[0] = 1;
-        call.s[1] = 0xffffffffu;
-        u3x_k26_call(&call);
+        game_panel(sheet, left, row.y(upper), whole(row.width + 2 * margin), num(above + below), words + 244);
+        words[243] += 1;
     }
-    eb[47] = x;
-    eb[63] = y;
 }
 
-// B.4.5 steps 3 to 7: the label under a tab near the cursor
-U3X_FN void draw_label(const Bar *bar, const uint8_t *entry, uint32_t tab_x, uint32_t tab_y, uint32_t nearness) {
-    const FilmBarLayout &lay = bar->lay;
-    alignas(16) uint32_t colour[4];
-    u3x_k26_c4(colour, F_ONE, F_ONE, F_0_8, f_mul(bar->opacity, nearness));
-    const uint32_t packed = u3x_k26_col(colour);
+// ---- the steps; those that can show several things return how many they showed
 
-    alignas(16) uint32_t tp[TP_WORDS];
-    u3x_k26_tp(tp);
-    const uint32_t y = f_add(tab_y, F_42);
-
-    // measure
-    tp[TP_X] = f_sub(tab_x, F_468);
-    tp[TP_Y] = y;
-    tp[TP_SCALE_X] = F_0_7;
-    tp[TP_SCALE_Y] = F_0_7;
-    tp[TP_COLOUR] = packed;
-    tp[TP_FLAGS] = 5;
-    tp[TP_WIDTH] = F_1000;
-    const char *text = u3x_k26_str(bar->base, rd<uint32_t>(entry, 0x14));
-    u3x_k26_text(bar->base, tp, text);
-
-    // centred under the icon, but inside the bar; the right end wins
-    const uint32_t width = f_add(tp[TP_WIDTH], F_ONE);
-    const uint32_t middle = f_add(tab_x, F_32);
-    const uint32_t limit = f_sub(f_add(lay.left, lay.width), width);
-    const uint32_t wanted = f_madd(width, F_MINUS_HALF, middle);
-    const uint32_t held = u3x_k26_fsel(f_sub(wanted, lay.left), wanted, lay.left);
-    const uint32_t x = u3x_k26_fsel(f_sub(held, limit), limit, held);
-
-    // draw: fields the measuring call may have changed are set again
-    tp[TP_FLAGS] = 1;
-    tp[TP_FONT] = 0xffffffffu;
-    tp[TP_COLOUR] = packed;
-    tp[TP_Y] = y;
-    tp[TP_SCALE_X] = F_0_7;
-    tp[TP_SCALE_Y] = F_0_7;
-    tp[TP_ONE] = F_ONE;
-    tp[TP_WIDTH] = width;
-    tp[TP_X] = x;
-    u3x_k26_text(bar->base, tp, text);
-    bar->eb[225] += 1;
+U3X_FN void light_choice(uintptr_t base, const uint8_t *fields, const Row &row) {
+    alignas(16) FilmBarLayout layout;
+    layout.width = whole(row.width).bits;
+    layout.left = row.x(0).bits;
+    layout.baseline = row.middle.bits;
+    layout.top = row.y(num(-51)).bits;
+    u3x_k26_cursor(base, fields, &layout, row.visible.bits);
 }
 
-// B.4.5: the tab icons
-U3X_FN void draw_tabs(const Bar *bar) {
-    const uint8_t *element = bar->element;
-    for (int32_t i = 0; i < 14 && i < rd<int32_t>(element, 0x1d0); i++) {
-        const uint8_t *entry = rd<const uint8_t *>(element, 0x160 + 8 * static_cast<uintptr_t>(i));
-        if (!u3x_k29_eok(entry)) {
-            bar->eb[221] += 1;
-            continue;
+// The marks of the clip that is shown, each over the ones before it. `odd` rises for a clip that cannot be right.
+U3X_FN uint32_t stamp_clip(const Sheet &sheet, const TimeLine &line, const uint8_t *film, uint64_t picture,
+                           uint32_t &odd) {
+    const int32_t shown = rd<int32_t>(film, 0x1e8c);
+    if (shown > 9) odd += 1;
+    if (shown < 0 || shown > 9) return 0;
+
+    const uint8_t *clip = film + 0x3c8 + 0x2a8 * static_cast<uintptr_t>(shown);
+    uint32_t marks = clip[0];
+    if (marks > 64) {
+        marks = 64;
+        odd += 1;
+    }
+    const uint32_t start = rd<uint32_t>(film, 0x1dbc);
+    for (uint32_t j = 0; j < marks; ++j) {
+        const uint8_t *mark = clip + 4 + 8 * j;
+        const int32_t stamps = static_cast<int32_t>(rd<uint32_t>(mark, 4) - start);   // right across an overflow
+        Tint with = tint(num(1), num(1), num(1), num(1));
+        const int32_t code = rd<int16_t>(mark, 0);
+        if (code == -1) with = tint(num(1), num(0), num(0), num(1));
+        if (code == -2) with = tint(num(0.3), num(0.3), num(0.3), num(1));
+        sheet.mark(picture, line.place(whole(stamps) / num(300)), num(2.5), with);   // 300 stamps are a second
+    }
+    return marks;
+}
+
+// Returns the number of buttons that stay empty because their record is not usable.
+U3X_FN uint32_t show_pictures(uintptr_t base, const Row &row) {
+    uint32_t empty = 0;
+    const Num top = row.y(num(-16));
+    for (int32_t i = 0; i < row.count; ++i) {
+        if (const uint8_t *record = row.record(i)) {
+            const uint64_t low = rd<uint32_t>(record, 0x08), high = rd<uint32_t>(record, 0x0c);   // may lie at 4 mod 8
+            const Tint with = cream(row.visible * (num(0.3) + num(0.5) * row.chosen(i)));
+            u3x_k26_sprite(base, high << 32 | low, rd<uint32_t>(record, 0x10), with.rgba, row.x(Row::step * i).bits,
+                           top.bits, num(Row::button).bits, num(32).bits, 0, 0);
+        } else {
+            ++empty;
         }
-        const uint32_t index = f_from_int(i);
-        const uint32_t x = f_madd(index, F_72, bar->lay.left);
-        const uint32_t y = f_sub(bar->lay.baseline, F_16);
-        const uint32_t cursor = rd<uint32_t>(element, 4);
-        const uint32_t nearness = f_sub(F_ONE, f_sub(cursor, index) & 0x7fffffffu);
-        const uint32_t glow = cap1(nonneg(nearness));
+    }
+    return empty;
+}
 
-        alignas(16) uint32_t colour[4];
-        u3x_k26_c4(colour, F_ONE, F_ONE, F_0_8, f_mul(bar->opacity, mix(F_0_3, F_0_8, glow)));
-        u3x_k26_sprite(bar->base, rd<uint64_t>(entry, 0x08), rd<uint32_t>(entry, 0x10), colour, x, y, F_64, F_32, 0,
-                       0);
-        if (f_less(nearness, F_0_001)) continue;   // too far for a label (a NaN is not)
-        draw_label(bar, entry, x, y, nearness);
+// The captions of the buttons, each over the ones before it. Returns how many there are.
+U3X_FN uint32_t name_choice(Pen &pen, const Row &row) {
+    const Num row_start = row.x(0), row_end = row.x(row.width), y = row.y(num(26));
+    uint32_t captions = 0;
+    pen.size(num(0.7));
+    for (int32_t i = 0; i < row.count; ++i) {
+        const Num strength = row.chosen(i);
+        if (strength < num(0.001)) continue;   // nobody could see it
+        const uint8_t *record = row.record(i);
+        if (!record) continue;
+        const char *caption = u3x_k26_str(pen.base, rd<uint32_t>(record, 0x14));
+        const Num width = pen.measure(caption) + num(1);
+        const Num centred = row.x(Row::step * i + Row::button / 2) - width / num(2);
+        // Inside the row; when there is no room for that, its right end is the one that stays inside.
+        const Num x = smaller(larger(centred, row_start), row_end - width);
+        pen.ink(row.visible * strength).at(x, y, width).write(caption, text_flag::middle);
+        ++captions;
+    }
+    return captions;
+}
+
+// The numbers of the time line: now at its left end, the length of the film at its right end, and over the place the
+// film is at its speed, when it is not the normal one. Later ones cover earlier ones. Returns whether the speed is there.
+U3X_FN bool write_numbers(Pen &pen, const Row &row, int32_t now, int32_t total, Num here) {
+    U3X_RO static const char speed_format[] = {'x', '%', '.', '1', 'f', '\0'};
+    alignas(16) char number[64];
+    const Num y = row.y(num(-51));
+    pen.size(num(0.5)).ink(num(0.9));
+
+    u3x_k26_time(pen.base, number, now);
+    pen.at(row.x(4), y, num(80)).write(number, 0);
+    u3x_k26_time(pen.base, number, total);
+    pen.at(row.x(row.width - 84), y, num(80)).write(number, text_flag::right_end);
+
+    if (at<uint32_t>(pen.base + image::chosen_speed) == F_ONE) return false;
+    if (at<uint8_t>(pen.base + image::pause) == 0) return false;
+    Ask(pen.base + image::print, number, sizeof number, speed_format)
+        .real(u3x_k26_f2d(at<uint32_t>(pen.base + image::clock_speed)), 1)
+        .send();
+    pen.at(here - num(50), row.y(num(-73)), num(100)).write(number, text_flag::middle);
+    return true;
+}
+
+U3X_FN void write_film_name(Pen &pen, const uint8_t *film) {
+    pen.size(num(1)).ink(num(0.9)).at(num(440), num(150), num(400));
+    pen.write(reinterpret_cast<const char *>(film + 0x1e6c), text_flag::middle | text_flag::film_name);
+}
+
+// ---- one draw
+
+enum class Situation { drawn, odd_count, refused, screenshot };
+
+FILM_STRIP_INLINE Situation situation(uintptr_t base, int32_t count, const uint8_t *hud_frame) {
+    if (at<uint8_t>(base + image::screenshot) != 0) return Situation::screenshot;
+    if (!u3x_k26_callees(base) || !ptr_ok(hud_frame)) return Situation::refused;
+    return count < 0 || count > Row::most ? Situation::odd_count : Situation::drawn;
+}
+
+// The diagnostic words that depend on the situation alone.
+FILM_STRIP_INLINE void note(Situation found, int32_t count, uint32_t *words) {
+    words[220] += 1;
+    if (found == Situation::screenshot) words[229] += 1;
+    if (found == Situation::refused || found == Situation::odd_count) words[221] += 1;
+    if (found == Situation::drawn || found == Situation::odd_count) {
+        words[222] = static_cast<uint32_t>(count);
+        volatile uint32_t *more = u3h_i03_d();
+        if (!(words[1] & maintainer_switch::frame_context)) more[0] = more[0] + 1;
     }
 }
 
-// B.4.6: track, played part, play head and the markers of the current clip
-U3X_FN void draw_timeline(Bar *bar) {
-    const uintptr_t base = bar->base;
-    const uint8_t *film = reinterpret_cast<const uint8_t *>(base + FILM_STATE);
-    const FilmBarLayout &lay = bar->lay;
-    uint32_t *eb = bar->eb;
-    alignas(16) uint32_t colour[4];
+// Everything, from the lowest layer to the highest.
+U3X_FN void show(uintptr_t base, const uint8_t *fields, const uint8_t *hud_frame, int32_t count, uint32_t *words) {
+    const uint8_t *film = reinterpret_cast<const uint8_t *>(base + image::film);
+    const Row row(fields, count);
+    const int32_t total = rd<int32_t>(film, 0x158);
+    const int32_t now = static_cast<int32_t>(Ask(base + image::film_second, film).send());
+    const TimeLine line = {row.x(80), row.width - 160, total};
+    const Num here = line.place(whole(now));
+    words[223] = static_cast<uint32_t>(now);
+    words[224] = static_cast<uint32_t>(total);
 
-    const int32_t length = rd<int32_t>(film, 0x158);
-    bar->length = f_from_int(length);
-    GameCall call;
-    new_call(&call, base + 0x6a2700);   // the film's current second
-    call.i[0] = as_int(film);
-    const int32_t second = static_cast<int32_t>(static_cast<uint32_t>(u3x_k26_call(&call)));
-    eb[223] = static_cast<uint32_t>(second);
-    eb[224] = rd<uint32_t>(film, 0x158);   // the length word as it is after the call; the draw keeps the first read
-    bar->current = f_from_int(second);
-    const bool no_length = is_zero(bar->length);
-    const uint32_t played = no_length ? 0 : f_div(bar->current, bar->length);
+    const bool direct = (words[1] & maintainer_switch::frame_context) != 0;
+    const Sheet sheet = {base, direct ? rd<uint64_t>(hud_frame - 0x11f8, 0) : 0, row.middle};
+    lay_backdrop(sheet, row, words);
+    light_choice(base, fields, row);
 
-    u3x_k26_c4(colour, F_ONE, F_ONE, F_0_8, F_0_2);
-    u3x_k26_quad(base, bar->context, 0, lay.left, lay.top, f_add(lay.left, lay.width), f_add(lay.top, F_20), colour);
+    const uint64_t picture = u3x_k26_tex(base, 0xeae7862au);
+    sheet.fill(0, row.x(0), row.x(row.width), num(-51), num(-31), cream(num(0.2)));   // the rail
+    sheet.fill(0, line.begin, here, num(-47), num(-35), cream(num(0.5)));             // the progress
+    sheet.mark(picture, here, num(12), cream(num(1)));
+    words[226] += stamp_clip(sheet, line, film, picture, words[227]);
 
-    const uint32_t strip_w = f_sub(lay.width, F_160);
-    const uint32_t strip_y = f_add(lay.top, F_4);
-    const uint32_t strip_x = f_add(lay.left, F_80);
-    const uint32_t played_w = floor1(f_mul(strip_w, played));
-    u3x_k26_c4(colour, F_ONE, F_ONE, F_0_8, F_HALF);
-    u3x_k26_quad(base, bar->context, 0, strip_x, strip_y, f_add(strip_x, played_w), f_add(strip_y, F_12), colour);
-
-    bar->head_x = f_sub(f_add(played_w, strip_x), F_12);
-    bar->head_y = f_sub(strip_y, F_6);
-    uint64_t texture = u3x_k26_tex(base, HEAD_IMAGE);
-    u3x_k26_c4(colour, F_ONE, F_ONE, F_0_8, F_ONE);
-    u3x_k26_quad(base, bar->context, texture, bar->head_x, bar->head_y, f_add(bar->head_x, F_24),
-                 f_add(bar->head_y, F_24), colour);
-
-    const int32_t clip_index = rd<int32_t>(film, 0x1e8c);
-    if (clip_index <= -1) return;
-    if (clip_index >= 10) {
-        eb[227] += 1;
-        return;
-    }
-    const uint8_t *clip = film + 0x3c8 + static_cast<uintptr_t>(clip_index) * 0x2a8;
-    for (uint32_t n = 0; n < rd<uint8_t>(clip, 0); n++) {
-        if (n == 64) {
-            eb[227] += 1;
-            break;
-        }
-        const uint8_t *marker = clip + 4 + 8 * n;
-        const int32_t kind = rd<int16_t>(marker, 0);
-        const uint32_t ticks = rd<uint32_t>(marker, 4) - rd<uint32_t>(film, 0x1dbc);   // since the film's start
-        uint32_t where = 0;
-        if (!no_length) {
-            const uint32_t seconds = f_mul(f_from_int(static_cast<int32_t>(ticks)), F_PER_TICK);
-            where = f_mul(f_div(F_ONE, bar->length), seconds);
-        }
-        if (kind == -1) u3x_k26_c4(colour, F_ONE, 0, 0, F_ONE);                   // a cut
-        else if (kind == -2) u3x_k26_c4(colour, F_0_3, F_0_3, F_0_3, F_ONE);
-        else u3x_k26_c4(colour, F_ONE, F_ONE, F_ONE, F_ONE);
-        const uint32_t x = f_sub(f_add(floor1(f_mul(strip_w, where)), strip_x), F_2_5);
-        const uint32_t y = f_sub(strip_y, F_6);
-        texture = u3x_k26_tex(base, HEAD_IMAGE);
-        u3x_k26_quad(base, bar->context, texture, x, y, f_add(x, F_5), f_add(y, F_24), colour);
-        eb[226] += 1;
-    }
+    words[221] += show_pictures(base, row);
+    Pen pen(base);
+    words[225] += name_choice(pen, row);
+    words[228] += write_numbers(pen, row, now, total, here);
+    write_film_name(pen, film);
 }
 
-// B.4.7: current and total time, film name, play speed
-U3X_FN void draw_texts(const Bar *bar) {
-    const uintptr_t base = bar->base;
-    const uint8_t *image = reinterpret_cast<const uint8_t *>(base);
-    const FilmBarLayout &lay = bar->lay;
-    alignas(16) uint32_t tp[TP_WORDS];
-    alignas(16) char buffer[64];
-    alignas(16) uint32_t colour[4];
-    u3x_k26_tp(tp);
-    u3x_k26_c4(colour, F_ONE, F_ONE, F_0_8, F_0_9);
-    const uint32_t packed = u3x_k26_col(colour);
+#undef FILM_STRIP_INLINE
 
-    // current time, at the left end of the strip
-    tp[TP_SCALE_X] = F_HALF;
-    tp[TP_SCALE_Y] = F_HALF;
-    tp[TP_COLOUR] = packed;
-    tp[TP_WIDTH] = F_80;
-    tp[TP_X] = f_add(lay.left, F_4);
-    tp[TP_Y] = lay.top;
-    u3x_k26_time(base, buffer, f_to_int(f_add(bar->current, F_HALF)));
-    u3x_k26_text(base, tp, buffer);
-
-    // total time, right aligned at the right end
-    tp[TP_Y] = lay.top;
-    tp[TP_FLAGS] = 2;
-    tp[TP_WIDTH] = F_80;
-    tp[TP_X] = f_sub(f_add(lay.width, lay.left), F_84);
-    u3x_k26_time(base, buffer, f_to_int(f_add(bar->length, F_HALF)));
-    u3x_k26_text(base, tp, buffer);
-
-    // film name
-    tp[TP_WIDTH] = F_400;
-    tp[TP_SCALE_X] = F_ONE;
-    tp[TP_SCALE_Y] = F_ONE;
-    tp[TP_Y] = F_150;
-    tp[TP_FLAGS] = 9;
-    tp[TP_X] = f_mul(f_sub(bar->screen, F_400), F_HALF);
-    u3x_k26_text(base, tp, reinterpret_cast<const char *>(image + FILM_STATE + 0x1e6c));
-
-    // play speed, only while the film does not run at normal speed (a test of the bit pattern)
-    if (rd<uint32_t>(image, 0x16e716c) == F_ONE) return;
-    if (rd<uint8_t>(image, 0x17c3571) == 0) return;
-    const uint32_t speed = rd<uint32_t>(image, 0x17b4a90 + 0x8c);   // the time scale
-    tp[TP_WIDTH] = F_100;
-    tp[TP_FLAGS] = 1;
-    tp[TP_SCALE_X] = F_HALF;
-    tp[TP_SCALE_Y] = F_HALF;
-    tp[TP_X] = f_sub(bar->head_x, F_38);
-    tp[TP_Y] = f_sub(bar->head_y, F_20);
-    alignas(16) char format[8];
-    for (int k = 0; k < 8; k++) format[k] = speed_format[k];
-    GameCall call;
-    new_call(&call, base + 0x139cab0);   // snprintf
-    call.i[0] = as_int(buffer);
-    call.i[1] = 64;
-    call.i[2] = as_int(format);
-    call.x[0] = u3x_k26_f2d(speed);
-    call.al = 1;
-    u3x_k26_call(&call);
-    u3x_k26_text(base, tp, buffer);
-    bar->eb[228] += 1;
-}
-
-}  // namespace film_bar
+}  // namespace film_strip
 }  // namespace
 
-// The film bar of the Cinema's HUD, once per HUD draw. Always 0.
-extern "C" U3X_FN int u3x_k26_draw(uintptr_t base, uint8_t *element, uint8_t *frame) {
-    using namespace film_bar;
-    const uint8_t *image = reinterpret_cast<const uint8_t *>(base);
-    Bar bar;
-    bar.base = base;
-    bar.element = element;
-    bar.eb = ext_eb();
-    uint32_t *eb = bar.eb;
-
-    // B.4.1 guards
-    eb[220] += 1;
-    if (rd<uint8_t>(image, 0x1acab60 + 0x13) != 0) {   // a screenshot is taken
-        eb[229] += 1;
-        return 0;
-    }
-    const int callees = u3x_k26_callees(base);
-    if (!callees || !ptr_ok(frame)) {
-        eb[221] += 1;
-        return 0;
-    }
-    bar.context = *reinterpret_cast<const volatile uint64_t *>(frame - 0x11f8);   // read in every case
-    bar.deferred = (eb[1] & 0x40000u) == 0;
-    if (bar.deferred) {
-        bar.context = 0;
-        volatile uint32_t *frames = u3h_i03_d();
-        frames[0] = frames[0] + 1;
-    }
-    const int32_t count = rd<int32_t>(element, 0x1d0);
-    eb[222] = static_cast<uint32_t>(count);
-    if (count < 0 || count > 14) {
-        eb[221] += 1;
-        return 0;
-    }
-
-    // B.4.2 layout: centred, sliding from 550 down to 650 as the bar fades
-    // Centred on the HUD's 1280-wide canvas, which the bar and the followed player's name are drawn in (PS3's display
-    // width was 1280). PS4's display width (image 0x18c6b34 + 8) is the output's, 1920 at 1080p, which put both right
-    // of centre.
-    bar.screen = f_from_int(1280);
-    const uint32_t hide = cap1(nonneg(f_sub(F_ONE, rd<uint32_t>(element, 0x1d4))));
-    bar.lay.width = f_madd(f_from_int(count), F_72, F_MINUS_8);
-    bar.lay.baseline = mix(F_550, F_650, hide);
-    bar.lay.left = f_mul(f_sub(bar.screen, bar.lay.width), F_HALF);
-    bar.lay.top = f_sub(bar.lay.baseline, F_51);
-
-    draw_panel(&bar);
-    bar.opacity = rd<uint32_t>(element, 0x1d4);   // read again after the panel calls
-    u3x_k26_cursor(base, element, &bar.lay, bar.opacity);
-    draw_tabs(&bar);
-    draw_timeline(&bar);
-    draw_texts(&bar);
+extern "C" U3X_FN int u3x_k26_draw(uintptr_t base, uint8_t *fields, uint8_t *hud_frame) {
+    const int32_t count = rd<int32_t>(fields, 0x1d0);
+    const film_strip::Situation found = film_strip::situation(base, count, hud_frame);
+    uint32_t *words = ext_eb();
+    film_strip::note(found, count, words);
+    if (found == film_strip::Situation::drawn) film_strip::show(base, fields, hud_frame, count, words);
     return 0;
 }
-// ===== r2 end G04/part_b.cpp =====
+// ===== r2 end film-bar/part.cpp =====
 }  // namespace r2_G04
 namespace r2_G05 {
 // ===== r2 begin G05/part.cpp =====
@@ -40895,7 +41574,6 @@ constexpr uintptr_t LANGUAGES = 0x1acd198;
 constexpr uintptr_t REGION = 0x17b9cfc;
 constexpr uintptr_t UI_OBJECT = 0x1b24bc8;
 constexpr uintptr_t TEXTURE_MANAGER = 0x1b31128;
-constexpr uintptr_t CLOCKS = 0x1b24b98;
 constexpr uintptr_t CUT_SCENE = 0x17b4a68;
 constexpr uintptr_t FN_NET_GAME_NAME = 0x741260;
 constexpr uintptr_t FN_GAME_TYPE = 0x741070;
@@ -40926,15 +41604,6 @@ constexpr int ROW_TEXT_MAX = 0x1ff;
 constexpr int SCRATCH_SIZE = 0x100;
 constexpr int MEGABYTES_MAX = 0x3f;
 constexpr int DATE_PART_MAX = 15;
-
-// ---- float constants of the auto-repeat (32-bit patterns) ----
-constexpr uint32_t F_SECONDS_PER_TICK = 0x3b5a740e;   // 1/300
-constexpr uint32_t F_REPEAT_DELAY = 0x3e4ccccd;       // 0.2
-constexpr uint32_t F_FIRST_STEP = 0x3dcccccd;         // 0.1
-constexpr uint32_t F_HALF = 0x3f000000;
-constexpr uint32_t F_TWO = 0x40000000;
-constexpr uint32_t F_FOUR = 0x40800000;
-constexpr uint32_t F_MINUS_ONE = 0xbf800000;
 
 U3X_RO const char TXT_EMPTY[] = "";
 U3X_RO const char TXT_DASH[] = " - ";
@@ -41119,16 +41788,6 @@ U3X_FN void row_image(uintptr_t base, int32_t *ev, void *s, const uint8_t *entry
     }
 }
 
-// the time a button has been held, for a clock reading in ticks
-U3X_FN uint32_t held_time(int32_t ticks, uint32_t pressed_at) {
-    return f_sub(f_mul(f_from_int(ticks), F_SECONDS_PER_TICK), pressed_at);
-}
-
-// how many repeats a held time has produced
-U3X_FN int32_t repeat_count(uint32_t held, uint32_t step) {
-    return f_to_int(f_div(f_sub(held, F_REPEAT_DELAY), step));
-}
-
 }  // namespace g06
 }  // namespace
 
@@ -41245,29 +41904,43 @@ U3X_FN int u3x_cinema_rows(uintptr_t base, int32_t *ev, void *s) {
     return 1;
 }
 
-// does a pad button of mask `m` fire this frame: on its press, and then repeating faster the longer it is held
-U3X_FN int u3x_k23_rep(uintptr_t base, uint8_t *pad, uint32_t m) {
-    using namespace g06;
-    if (rd<uint32_t>(pad, 0x94) & m) return 1;
-    if (!(rd<uint32_t>(pad, 0x9c) & m)) return 0;
+// December 2026, written from spec/S18_small_rest.md only; copy: reimpl2/S18/part.cpp
+// ===== r2 begin small-rest/part.cpp (6 of 9: held tab button) =====
+// ---- 6. A held button moves the tab cursor again and again -----------------------------------------------------------
 
-    // press time of the mask's lowest button; only buttons 0..21 have one
-    const uint32_t timed = m & 0x3fffff;
-    const uint32_t pressed_at = timed ? rd<uint32_t>(pad, 0xbc + 4 * static_cast<uintptr_t>(__builtin_ctz(timed)))
-                                      : F_MINUS_ONE;
+namespace held_button {
 
-    const uint8_t *clocks = at<const uint8_t *>(base + CLOCKS);
-    if (!ptr_ok(clocks)) return 0;
-    const uint8_t *clock = clocks + int64_t{rd<int32_t>(pad, 0xa8)} * 64;
-    const uint32_t held_now = held_time(rd<int32_t>(clock, 0x54), pressed_at);
-    if (f_less(held_now, F_REPEAT_DELAY)) return 0;
-    const uint32_t held_before = held_time(rd<int32_t>(clock, 0x70), pressed_at);
-    if (f_less(held_before, F_REPEAT_DELAY)) return 1;
-    uint32_t step = F_FIRST_STEP;
-    if (f_less(F_TWO, held_now)) step = f_mul(step, F_HALF);
-    if (f_less(F_FOUR, held_now)) step = f_mul(step, F_HALF);
-    return repeat_count(held_now, step) != repeat_count(held_before, step);
+// A time in seconds as whole ticks of the game's clocks (300 per second), rounded to the nearest one.
+[[gnu::always_inline]] inline int64_t to_ticks(uint32_t seconds) {
+    constexpr uint64_t kPerSecond = 0x4072c00000000000;   // the double 300
+    int64_t ticks;
+    __asm__("movd %1,%%xmm0\n\tcvtss2sd %%xmm0,%%xmm0\n\tmovq %2,%%xmm1\n\tmulsd %%xmm1,%%xmm0\n\tcvtsd2si %%xmm0,%0"
+            : "=r"(ticks) : "r"(seconds), "r"(kPerSecond) : "xmm0", "xmm1");
+    return ticks;
 }
+
+// How often the cursor has moved by itself when the button has been down for this many ticks: after 0.2 s and then every
+// 0.1 s, from 2 s on every 0.05 s, from 4 s on every 0.025 s (7.5 ticks).
+[[gnu::always_inline]] inline int64_t moves(int64_t ticks) {
+    if (ticks < 60) return 0;
+    if (ticks < 600) return ticks / 30 - 1;
+    if (ticks < 1200) return 19 + (ticks - 600) / 15;
+    return 59 + (ticks - 1200) * 2 / 15;
+}
+
+}  // namespace held_button
+
+extern "C" U3X_FN int u3x_k23_rep(uintptr_t base, uint8_t *pad, uint32_t mask) {
+    if (rd<uint32_t>(pad, 0x94) & mask) return 1;   // pressed just now
+    if (!(rd<uint32_t>(pad, 0x9c) & mask)) return 0;
+    const auto *clocks = at<const uint8_t *>(base + 0x1b24b98);
+    if (!ptr_ok(clocks)) return 0;
+    const uint8_t *clock = clocks + 64 * static_cast<int64_t>(rd<int32_t>(pad, 0xa8));
+    const int64_t pressed = held_button::to_ticks(rd<uint32_t>(pad, 0xbc + 4 * __builtin_ctz(mask)));
+    const int64_t before = rd<int32_t>(clock, 0x70) - pressed, now = rd<int32_t>(clock, 0x54) - pressed;
+    return held_button::moves(now) > held_button::moves(before);
+}
+// ===== r2 end small-rest/part.cpp (6 of 9: held tab button) =====
 
 // once per HUD draw during film playback: update and draw the tab bar
 U3X_FN int u3x_k23_hud(uintptr_t base, uint64_t *r) {
@@ -41542,38 +42215,8 @@ extern "C" U3X_FN void u3x_frame_parent(uintptr_t base, uint8_t *bf) {
 // Functions of other groups (own glue, stays as it is).
 extern "C" int u3x_k23_rep(uintptr_t base, uint8_t *pad, uint32_t m);
 extern "C" void u3x_k23_action(uintptr_t base, uint32_t id);
-extern "C" int u3x_k29_eok(const void *p);
 
 namespace s04b {
-
-// Film action ids used as compare values (interface ids, spec 3 "Tab ids").
-constexpr uint32_t WIDE = 0xc1f65aebu;
-constexpr uint32_t CAM1 = 0xff502160u;
-constexpr uint32_t CAM2 = 0x806c9824u;
-constexpr uint32_t CAM0 = 0x887c7d6eu;
-constexpr uint32_t T682 = 0x682c6868u;
-constexpr uint32_t TE81 = 0xe8184ce8u;
-constexpr uint32_t T3CF = 0x3cf5deedu;
-constexpr uint32_t TA65 = 0xa65c61bau;
-constexpr uint32_t T382 = 0x38231b34u;
-constexpr uint32_t T516 = 0x516bfbb8u;
-constexpr uint32_t TBD8 = 0xbd8d7974u;
-
-// Image offsets.
-constexpr uintptr_t FILM_STATE = 0x17c3ba8;      // +0x1e68 camera mode, +0x31c flags
-constexpr uintptr_t DISPLAY_WIDTH = 0x18c6b58;
-constexpr uintptr_t NGM_BYTE_A = 0x17d1d10;
-constexpr uintptr_t NGM_BYTE_B = 0x17d1d11;
-constexpr uintptr_t FILM_BYTE_A = 0x17c3571;
-constexpr uintptr_t FILM_BYTE_B = 0x17c3572;
-constexpr uintptr_t READER_WORD = 0x17c5d00;
-constexpr uintptr_t GAME_CLOCK = 0x17b4ba4;
-constexpr uintptr_t SCREENSHOT = 0x1acab73;
-constexpr uintptr_t PADS = 0x16e2fa0;
-constexpr uintptr_t MENU_PAGE_UP = 0x17bd088;
-constexpr uintptr_t SYS_OPTIONS = 0x1b24b80;
-constexpr uintptr_t SOUND_START = 0x1007610;
-constexpr uintptr_t SOUND_PLAY = 0x119b250;
 
 constexpr uintptr_t CONFIG_TABLE = 0x1809440;    // entries of 0x30 bytes
 constexpr uintptr_t CONFIG_COUNT = 0x1809620;
@@ -41581,36 +42224,6 @@ constexpr uintptr_t NAME_CINEMA = 0x145e698;     // "multi-player-cinema", 20 by
 constexpr uintptr_t NAME_SINGLE = 0x14be998;     // "single-player", 14 bytes with its NUL
 constexpr uintptr_t SINGLE_MODULES = 0x16fb760;  // PS4's single-player module list
 constexpr uint32_t CONFIG_MAX = 10;
-
-// Sound object for the cursor click: one zeroed block, kept between calls.
-U3X_BSS uint8_t click_sound[0x200];
-
-// Tab rule: is the tab with this id shown? Reads the game state each time.
-U3X_FN bool tab_shown(uintptr_t base, uint32_t id) {
-    const uintptr_t film = base + FILM_STATE;
-    if (id == WIDE && at<int32_t>(base + DISPLAY_WIDTH) != 1280) return false;
-
-    const int32_t camera = at<int32_t>(film + 0x1e68);
-    if (at<uint8_t>(base + NGM_BYTE_B) != 0 || at<uint8_t>(base + NGM_BYTE_A) != 0) {
-        if (id == CAM1 && camera != 2) return false;
-        if (id == CAM2 || id == T682) return false;
-    } else {
-        if (id == CAM1 && camera != 1) return false;
-        if (id == CAM2 && camera != 2) return false;
-    }
-    if (id == CAM0 && camera != 0) return false;
-
-    if (at<uint32_t>(film + 0x31c) & 1) {
-        if (id == TE81 || id == CAM0 || id == TA65 || id == CAM2 || id == T382 || id == T516 || id == CAM1) return false;
-    } else {
-        const bool on = at<uint8_t>(base + FILM_BYTE_A) != 0 ? at<uint8_t>(base + FILM_BYTE_B) != 0 : true;
-        if (id == T3CF && !on) return false;
-        if (id == TE81 && on) return false;
-    }
-
-    if (at<int32_t>(base + READER_WORD) != 0) return id != T682 && id != TBD8 && id != T382;
-    return id != T516;
-}
 
 // n bytes at a and b equal?
 U3X_FN bool same_bytes(const uint8_t *a, const uint8_t *b, uint32_t n) {
@@ -41621,90 +42234,162 @@ U3X_FN bool same_bytes(const uint8_t *a, const uint8_t *b, uint32_t n) {
 
 }  // namespace s04b
 
-extern "C" U3X_FN void u3x_k23_update(uintptr_t base, uint8_t *el) {
-    using namespace s04b;
-    uint32_t *eb = ext_eb();
+// December 2026, written from spec/S19_menu_bits.md only; copy: reimpl2/S19/part.cpp
+// ===== r2 begin menu-bits/part.cpp (7 of 13: film buttons) =====
+// ---- 6. the buttons under a running film ------------------------------------------------------------------------------
+extern "C" int u3x_k23_rep(uintptr_t base, uint8_t *pad, uint32_t button);
+extern "C" void u3x_k23_action(uintptr_t base, uint32_t id);
 
-    // 1. clock first, then the visible count is cleared
-    const uint32_t now = at<uint32_t>(base + GAME_CLOCK);
-    *reinterpret_cast<uint32_t *>(el + 0x1d0) = 0;
+namespace {
+namespace film_buttons {
 
-    // 2. no update while a screenshot is taken
-    if (at<uint8_t>(base + SCREENSHOT) != 0) { eb[202] += 1; return; }
+using menu_bits::bits;
 
-    // 3. visible tab list
-    int32_t count = rd<int32_t>(el, 0x15c);
-    if (count > 14) count = 14;
-    uint32_t v = 0;
-    for (int32_t i = 0; i < count; ++i) {
-        uint8_t *tab = el + 0xc + 24 * i;
-        if (tab_shown(base, rd<uint32_t>(tab, 0))) {
-            *reinterpret_cast<uint8_t **>(el + 0x160 + 8 * v) = tab;
-            v += 1;
-        }
+constexpr int32_t max_buttons = 14;
+enum PadButton : uint32_t { pad_right = 0x20, pad_left = 0x80, pad_circle = 0x2000, pad_cross = 0x4000 };
+
+struct Button {
+    uint32_t id, later_id;   // later_id is sent in the next picture; 0 = none
+    uint8_t other[0x10];
+};
+struct Row {
+    int32_t chosen;
+    uint32_t place;   // float
+    uint32_t waiting_id;
+    Button button[max_buttons];
+    int32_t button_count;
+    const Button *shown[max_buttons];
+    uint32_t shown_count;
+    uint32_t visibility;   // float
+    uint32_t clock;
+};
+static_assert(sizeof(Button) == 0x18 && __builtin_offsetof(Row, button_count) == 0x15c &&
+              __builtin_offsetof(Row, shown) == 0x160 && __builtin_offsetof(Row, clock) == 0x1d8);
+
+// the game's own data for one sound that is playing
+struct SoundBlock {
+    uint8_t game_data[0x200];
+};
+
+// what the film is doing, as far as the buttons care
+struct Film {
+    bool flag, limited, stopped, editing;
+    int32_t camera, width;
+};
+
+[[gnu::always_inline]] inline Film read_film(uintptr_t base) {
+    Film film;
+    film.flag = at<uint32_t>(base + 0x17c3ec4) & 1;
+    film.limited = at<uint8_t>(base + 0x17d1d10) || at<uint8_t>(base + 0x17d1d11);
+    film.stopped = at<uint8_t>(base + 0x17c3571) && !at<uint8_t>(base + 0x17c3572);
+    film.editing = at<int32_t>(base + 0x17c5d00) != 0;
+    film.camera = at<int32_t>(base + 0x17c5a10);
+    film.width = at<int32_t>(base + 0x18c6b58);
+    return film;
+}
+
+// Does this button make sense at the moment?
+[[gnu::always_inline]] inline bool is_offered(uint32_t id, const Film &film) {
+    switch (id) {
+    case 0xc1f65aebu: return film.width == 1280;
+    case 0xbd8d7974u: return !film.editing;
+    case 0x682c6868u: return !film.editing && !film.limited;
+    case 0x3cf5deedu: return film.flag || !film.stopped;
+    // the others need the film flag to be clear
+    case 0xa65c61bau: return !film.flag;
+    case 0xe8184ce8u: return !film.flag && film.stopped;
+    case 0x38231b34u: return !film.flag && !film.editing;
+    case 0x516bfbb8u: return !film.flag && film.editing;
+    case 0x887c7d6eu: return !film.flag && film.camera == 0;
+    case 0x806c9824u: return !film.flag && film.camera == 2 && !film.limited;
+    case 0xff502160u: return !film.flag && film.camera == (film.limited ? 2 : 1);
+    default: return true;
     }
-    *reinterpret_cast<uint32_t *>(el + 0x1d0) = v;
-    eb[206] = v;
+}
 
-    // 4. pad 0
-    uint8_t *pads = at<uint8_t *>(base + PADS);
+// Works out which buttons are there now; returns how many.
+[[gnu::always_inline]] inline int32_t collect_shown(uintptr_t base, Row &row) {
+    const Film film = read_film(base);
+    const int32_t count = row.button_count < max_buttons ? row.button_count : max_buttons;
+    int32_t shown = 0;
+    for (int32_t i = 0; i < count; i++)
+        if (is_offered(row.button[i].id, film)) row.shown[shown++] = &row.button[i];
+    row.shown_count = static_cast<uint32_t>(shown);
+    return shown;
+}
+
+// The sound for a choice that has moved. The game goes on using the block after the call, so there is one for good.
+[[gnu::always_inline]] inline void play_moved(uintptr_t base) {
+    U3X_BSS static SoundBlock block;
+    void *sound = &block;
+    game_call<void>(base + 0x1007610, sound, 0xf57d53ceu, 0u);
+    game_call<void>(base + 0x119b250, sound, 0u);
+}
+
+// Left and right move the choice, which always stays on a button that is shown (-1 when there is none).
+[[gnu::always_inline]] inline void move_choice(uintptr_t base, uint8_t *pad, Row &row, int32_t shown) {
+    int64_t wanted = row.chosen;
+    if (u3x_k23_rep(base, pad, pad_right)) wanted++;
+    if (u3x_k23_rep(base, pad, pad_left)) wanted--;
+    if (wanted < 0) wanted = 0;
+    if (wanted > shown - 1) wanted = shown - 1;
+
+    const int32_t before = row.chosen;
+    row.chosen = static_cast<int32_t>(wanted);
+    row.place = f_mul(f_add(row.place, f_from_int(row.chosen)), bits(0.5f));
+    if (row.chosen != before) play_moved(base);
+}
+
+[[gnu::always_inline]] inline uint32_t confirm_button(uintptr_t base) {
+    const uint8_t *settings = at<const uint8_t *>(base + 0x1b24b80);
+    return ptr_ok(settings) && settings[0x39b4] == 1 ? pad_cross : pad_circle;
+}
+
+}  // namespace film_buttons
+}  // namespace
+
+extern "C" U3X_FN void u3x_k23_update(uintptr_t base, uint8_t *el) {
+    using namespace film_buttons;
+    Row &row = *reinterpret_cast<Row *>(el);
+    if (at<uint8_t>(base + 0x1acab73)) {   // no buttons on a screenshot
+        row.shown_count = 0;
+        ext_eb()[202]++;
+        return;
+    }
+    const int32_t shown = collect_shown(base, row);
+    ext_eb()[206] = static_cast<uint32_t>(shown);
+
+    uint8_t *pads = at<uint8_t *>(base + 0x16e2fa0);
     if (!ptr_ok(pads)) return;
     uint8_t *pad = pads + 0x7e0;
+    const uint32_t went_down = rd<uint32_t>(pad, 0x94), held = rd<uint32_t>(pad, 0x9c);
 
-    // 5. cursor move, unless cancel is held
-    if (!(rd<uint32_t>(pad, 0x9c) & 0x4000)) {
-        const uint32_t waiting = rd<uint32_t>(el, 8);
-        if (waiting != 0) {
-            u3x_k23_action(base, waiting);
-            *reinterpret_cast<uint32_t *>(el + 8) = 0;
-        }
-        const int32_t old = rd<int32_t>(el, 0);
-        int32_t c = old;
-        if (u3x_k23_rep(base, pad, 0x80)) c -= 1;
-        if (u3x_k23_rep(base, pad, 0x20)) c += 1;
-        if (c < 0) c = 0;                                   // clamp to 0 first ...
-        const int32_t last = static_cast<int32_t>(v) - 1;
-        if (c > last) c = last;                             // ... then to the last tab (-1 when none)
-        *reinterpret_cast<int32_t *>(el + 0) = c;
-
-        const uint32_t half = 0x3f000000u;
-        const uint32_t smooth_old = f_mul(rd<uint32_t>(el, 4), half);
-        const uint32_t cursor = f_from_int(c);
-        const uint32_t smooth_new = f_mul(cursor, half);
-        *reinterpret_cast<uint32_t *>(el + 4) = f_add(smooth_old, smooth_new);
-
-        if (c != old) {
-            game_call<void>(base + SOUND_START, static_cast<void *>(click_sound), 0xf57d53ceu, 0u);
-            game_call<void>(base + SOUND_PLAY, static_cast<void *>(click_sound), 0u);
+    if (!(held & pad_cross)) {
+        move_choice(base, pad, row, shown);
+        if (const uint32_t id = row.waiting_id) {
+            row.waiting_id = 0;
+            u3x_k23_action(base, id);
         }
     }
 
-    // 6. time stamp and alpha fade
-    const bool page_up = at<uint32_t>(base + MENU_PAGE_UP) != 0;
-    *reinterpret_cast<uint32_t *>(el + 0x1d8) = page_up ? now - 3000u : now;
-    const uint32_t target = page_up ? 0u : F_ONE;
-    const uint32_t alpha_old = f_mul(rd<uint32_t>(el, 0x1d4), 0x3f333333u);
-    const uint32_t alpha_add = f_mul(target, 0x3e99999au);
-    const uint32_t alpha = f_add(alpha_old, alpha_add);
-    *reinterpret_cast<uint32_t *>(el + 0x1d4) = alpha;
+    // Only now: the id that was sent can have opened a menu page. Under a page the row fades out.
+    const bool page_open = at<uint32_t>(base + 0x17bd088) != 0;
+    const uint32_t goal = page_open ? 0 : F_ONE;
+    row.visibility = f_madd(f_sub(goal, row.visibility), bits(0.3f), row.visibility);
+    row.clock = at<uint32_t>(base + 0x17b4ba4) - (page_open ? 3000 : 0);
 
-    // 7. bar not shown enough yet
-    if (f_less(alpha, 0x3f666666u)) return;
-
-    // 8. confirm button pressed?
-    const uint8_t *options = at<uint8_t *>(base + SYS_OPTIONS);
-    const uint32_t confirm = (ptr_ok(options) && rd<uint8_t>(options, 0x39b4) == 1) ? 0x4000u : 0x2000u;
-    if (!(rd<uint32_t>(pad, 0x94) & confirm)) return;
-
-    // 9. tab under the cursor
-    const int32_t c = rd<int32_t>(el, 0);
-    const uint8_t *tab = (c >= 0 && c < static_cast<int32_t>(v)) ? rd<uint8_t *>(el, 0x160 + 8 * c) : nullptr;
-    if (!u3x_k29_eok(tab)) { eb[205] += 1; return; }
-
-    // 10. send its page, keep its second page waiting
-    u3x_k23_action(base, rd<uint32_t>(tab, 0));
-    *reinterpret_cast<uint32_t *>(el + 8) = rd<uint32_t>(tab, 4);
+    // a row that can hardly be seen does not react
+    const bool pressed = (went_down & confirm_button(base)) && !f_less(row.visibility, bits(0.9f));
+    if (!pressed) return;
+    if (row.chosen < 0 || row.chosen >= shown) {
+        ext_eb()[205]++;
+        return;
+    }
+    const Button &button = *row.shown[row.chosen];
+    row.waiting_id = button.later_id;
+    u3x_k23_action(base, button.id);
 }
+// ===== r2 end menu-bits/part.cpp (7 of 13: film buttons) =====
 
 extern "C" U3X_FN int u3x_cinema_config_push(uintptr_t base, const uint64_t *r) {
     using namespace s04b;
@@ -41743,7 +42428,7 @@ extern "C" U3X_FN int u3x_cinema_config_push(uintptr_t base, const uint64_t *r) 
 }  // namespace r2_S04
 namespace r2_G07 {
 // ===== r2 begin G07/part.cpp =====
-// G07. LAN backend: socket class, byte stream, connection table, session member slots, join message, backend slot 0.
+// G07. LAN backend: socket class, byte stream, connection table, join message, backend slot 0.
 // Written from spec/G07_lan_sockets.md (section numbers in the comments are that document's).
 
 // ---- neighbours (spec 2.3): the C part and other groups
@@ -41757,7 +42442,6 @@ int32_t u3x_sock_bind(int fd, uint32_t port);
 uint32_t u3x_sock_local_ip(void);
 void u3x_sock_local(void *s, uint32_t port);
 int32_t u3x_sock_send(const void *s, const void *b, uint32_t n, int block);
-int u3x_party_players(const uint8_t *session);
 uint8_t u3x_member_status(int custom_game, int guest_waiting, int host_playing);
 uint8_t u3x_member_start(int at_start, uint64_t followed, uint64_t room);
 uint8_t *u3h_player_profile(uintptr_t base);
@@ -41765,8 +42449,6 @@ uint64_t *u3h_lnb_match_room(void);
 void u3h_lnb_marks(uint8_t *guest_wait, uint8_t *host_playing, uint8_t *at_start, uint64_t *followed);
 void u3h_ng_stamp(uintptr_t base, void *s, uint8_t *md);
 void u3h_gt_entry_reset(uint8_t *entry);
-void u3h_onb_cm_np(uintptr_t base, uint8_t *entry, const char *name);
-void u3h_pl_drop(const char *name);
 
 // ---- this group (spec 2.1, 2.2)
 int32_t u3x_sock_udp(void *s, uint32_t port, int broadcast, int32_t receive_buffer);
@@ -41779,13 +42461,11 @@ void u3x_stream_put(void *w, uint64_t v, int bytes);
 uint64_t u3x_stream_get(void *r, int bytes);
 void u3x_cm_reset_entry(uint8_t *entry);
 void u3x_cm_init_lan(uintptr_t base);
-int32_t u3x_cm_get(uintptr_t base, const char *name);
 int32_t u3x_cm_release(uintptr_t base, int32_t id);
 void u3x_cm_shutdown(uintptr_t base);
 void u3x_lnb_rank_stamp(void *be, uint8_t *md, uint32_t len);
 void u3x_lnb_send_join(void *be, void *bind, uint8_t *ss, int host, int32_t *res);
 int64_t u3x_lnb_s0(void *be);
-int32_t u3x_add_member(uintptr_t base, uint8_t *session, const void *info, int you, int host);
 int32_t u3x_remove_member(uintptr_t base, uint8_t *session, const char *name);
 void u3x_v52_member_left(uintptr_t base, uint8_t *session, const uint8_t *member);   // v7.252 block
 }
@@ -41871,11 +42551,10 @@ struct Stream { uint8_t *buffer; uint32_t position; uint32_t limit; };
 
 // ---- the connection table (3.5)
 constexpr uintptr_t CM_TABLE = 0x17f31b0, OWN_NAME = 0x17d6010, PACKET_RESET = 0x6aa150;
-constexpr uintptr_t CM_NEXT_ID = 0, CM_ENTRIES = 8, CM_ENTRY_SIZE = 0x220, CM_BLOCKED_COUNT = 0x4408, CM_BLOCKED = 0x440c,
-                    CM_LAN_RECORDS = 0x4890, CM_LAN_RECORD_SIZE = 0x28, CM_OWN_NAME = 0x4d90, CM_LAN_MODE = 0x4db4;
+constexpr uintptr_t CM_NEXT_ID = 0, CM_ENTRIES = 8, CM_ENTRY_SIZE = 0x220, CM_BLOCKED_COUNT = 0x4408, 
+                    CM_OWN_NAME = 0x4d90, CM_LAN_MODE = 0x4db4;
 constexpr uint32_t CM_COUNT = 32;
-constexpr uintptr_t CE_ID = 0, CE_USED = 4, CE_NAME = 7, CE_IP = 0x2c, CE_PORT = 0x30, CE_HANDLE = 0x34, CE_REFS = 0x38, CE_PACKET = 0x40;
-constexpr uint16_t GAME_PORT = 3233;
+constexpr uintptr_t CE_NAME = 7, CE_PORT = 0x30, CE_HANDLE = 0x34, CE_REFS = 0x38, CE_PACKET = 0x40;
 
 [[gnu::always_inline]] inline uint8_t *cm_table(uintptr_t base) { return reinterpret_cast<uint8_t *>(base + CM_TABLE); }
 [[gnu::always_inline]] inline uint8_t *cm_entry(uint8_t *table, uint32_t i) { return table + CM_ENTRIES + i * CM_ENTRY_SIZE; }
@@ -41883,22 +42562,11 @@ constexpr uint16_t GAME_PORT = 3233;
 
 U3X_FN void packet_reset(uintptr_t base, uint8_t *entry) { game_call<void, uint8_t *>(base + PACKET_RESET, entry + CE_PACKET); }
 
-// address of a LAN peer from the address records, 0 when there is none
-U3X_FN bool lan_address(const uint8_t *table, const char *name, uint32_t *ip) {
-    for (uint32_t k = 0; k < CM_COUNT; k++) {
-        const uint8_t *record = table + CM_LAN_RECORDS + k * CM_LAN_RECORD_SIZE;
-        if (same_name(name, text(record))) { *ip = get<uint32_t>(record, NAME); return true; }
-    }
-    *ip = 0;
-    return false;
-}
-
 // ---- the session object (3.6), the member description (3.7)
-constexpr uintptr_t S_BACKEND = 8, S_ROOM = 0x18, S_CAPACITY = 0x20c, S_SLOTS = 0x680, S_SLOT_SIZE = 0x120, S_NEXT_INDEX = 0x12e0,
-                    S_OWN_ID = 0x12e4, S_HOST_ID = 0x12e8, S_DATA_LENGTH = 0x12f0, S_DATA = 0x12f4;
+constexpr uintptr_t S_SLOTS = 0x680, S_SLOT_SIZE = 0x120, 
+                    S_DATA_LENGTH = 0x12f0, S_DATA = 0x12f4;
 constexpr uint32_t S_SLOT_COUNT = 10, DATA_MAX = 0x40;
-constexpr uintptr_t M_USED = 0x25, M_INDEX = 0x28, M_ID = 0x2c, M_NAT = 0x30, M_CONNECTION = 0x34, M_DATA_LENGTH = 0x3c, M_DATA = 0x40;
-constexpr uintptr_t SECOND_PLAYER_FLAG = 0x17d7b06, SECOND_PLAYER_MODE = 0x17f2fc0;
+constexpr uintptr_t M_USED = 0x25, M_CONNECTION = 0x34;
 enum : int { SESSION_JOINED = 3, SESSION_LEFT = 4, BACKEND_KICK = 9 };
 
 [[gnu::always_inline]] inline uint8_t *slot_at(uint8_t *session, uint32_t i) { return session + S_SLOTS + i * S_SLOT_SIZE; }
@@ -41913,13 +42581,6 @@ U3X_FN uint8_t *member_named(uint8_t *session, const char *name) {
         if (slot[M_USED] && same_name(name, text(slot))) return slot;
     }
     return nullptr;
-}
-
-// players the session holds now (4.17)
-U3X_FN uint32_t player_count(uintptr_t base, const uint8_t *session) {
-    if (get<uint64_t>(session, S_ROOM)) return static_cast<uint32_t>(u3x_party_players(session));
-    const bool second = at<uint8_t>(base + SECOND_PLAYER_FLAG) || at<int32_t>(base + SECOND_PLAYER_MODE) == 3;
-    return second ? 2 : 1;
 }
 
 // ---- the backend object, the binding, the state object, the join message (3.8, 3.9)
@@ -42105,76 +42766,6 @@ U3X_FN void u3x_cm_init_lan(uintptr_t base) {
     put<int32_t>(table, CM_NEXT_ID, 0x1234);
 }
 
-// 4.11: the connection id for a name (one more reference, or a new entry), -1 = blocked or table full
-U3X_FN int32_t u3x_cm_get(uintptr_t base, const char *name) {
-    using namespace g07;
-    uint8_t *table = cm_table(base);
-
-    uint32_t blocked = get<uint32_t>(table, CM_BLOCKED_COUNT);
-    if (blocked > CM_COUNT) blocked = CM_COUNT;
-    for (uint32_t i = 0; i < blocked; i++)
-        if (same_name(name, text(table + CM_BLOCKED + i * NAME))) return -1;
-
-    uint8_t *unused = nullptr;
-    for (uint32_t i = 0; i < CM_COUNT; i++) {
-        uint8_t *entry = cm_entry(table, i);
-        if (!entry[CE_USED]) {
-            if (!unused) unused = entry;
-        } else if (same_name(name, text(entry + CE_NAME))) {
-            put<int32_t>(entry, CE_REFS, get<int32_t>(entry, CE_REFS) + 1);
-            return get<int32_t>(entry, CE_ID);
-        }
-    }
-    if (!unused) return -1;
-
-    uint8_t *entry = unused;
-    u3x_cm_reset_entry(entry);
-    const int32_t id = get<int32_t>(table, CM_NEXT_ID);
-    put<int32_t>(entry, CE_ID, id);
-    put<int32_t>(table, CM_NEXT_ID, static_cast<int32_t>(static_cast<uint32_t>(id) + 1));
-    entry[CE_USED] = 1;
-    put<int32_t>(entry, CE_REFS, 1);
-    copy_bytes(entry + CE_NAME, reinterpret_cast<const uint8_t *>(name), NAME);
-    put<uint32_t>(entry, CE_HANDLE, 0);
-    put<uint16_t>(entry, CE_PORT, 0);
-    packet_reset(base, entry);
-    ext_eb()[EB_CONNECTIONS]++;
-
-    // the peer's address; this machine's own entry gets none
-    if (same_name(name, text(table + CM_OWN_NAME))) return id;
-    if (!table[CM_LAN_MODE]) {
-        u3h_onb_cm_np(base, entry, name);
-        return id;
-    }
-    uint32_t ip;
-    const bool known = lan_address(table, name, &ip);
-    put<uint32_t>(entry, CE_IP, ip);
-    put<uint16_t>(entry, CE_PORT, known ? GAME_PORT : 0);
-    put<uint32_t>(entry, CE_HANDLE, 1);
-    return id;
-}
-
-// 4.12: one reference less; the last one frees the entry (id, name, address and port stay in it)
-U3X_FN int32_t u3x_cm_release(uintptr_t base, int32_t id) {
-    using namespace g07;
-    uint8_t *table = cm_table(base);
-    for (uint32_t i = 0; i < CM_COUNT; i++) {
-        uint8_t *entry = cm_entry(table, i);
-        if (get<int32_t>(entry, CE_ID) != id) continue;
-        if (!entry[CE_USED]) return -1;   // the search ends at the first entry with this id
-        const int32_t before = get<int32_t>(entry, CE_REFS);
-        put<int32_t>(entry, CE_REFS, static_cast<int32_t>(static_cast<uint32_t>(before) - 1));
-        if (before < 2) {
-            packet_reset(base, entry);
-            entry[CE_USED] = 0;
-            if (table[CM_LAN_MODE]) put<uint32_t>(entry, CE_HANDLE, 0);
-            else u3h_pl_drop(text(entry + CE_NAME));
-        }
-        return 0;
-    }
-    return -1;
-}
-
 // 4.13
 U3X_FN void u3x_cm_shutdown(uintptr_t base) {
     uint8_t *table = g07::cm_table(base);
@@ -42236,52 +42827,6 @@ U3X_FN int64_t u3x_lnb_s0(void *be) {
 }
 
 // ================================================================ D. session member slots
-
-// 4.17: the member's index (the one it already has, or a new slot), -1 = no slot free
-U3X_FN int32_t u3x_add_member(uintptr_t base, uint8_t *session, const void *info, int you, int host) {
-    using namespace g07;
-    const char *name = get<const char *>(info, 0);
-    if (const uint8_t *member = member_named(session, name)) return get<int32_t>(member, M_INDEX);
-
-    uint8_t *slot = nullptr;
-    for (uint32_t i = 0; i < S_SLOT_COUNT && !slot; i++)
-        if (!slot_at(session, i)[M_USED]) slot = slot_at(session, i);
-    if (!slot) return -1;
-
-    ext_eb()[EB_ADDED]++;
-    const int32_t connection = u3x_cm_get(base, name);   // before anything is written to the slot
-
-    const uint32_t id = get<uint32_t>(info, 8) & 0xffff;
-    const int32_t index = get<int32_t>(session, S_NEXT_INDEX);
-    put<int32_t>(session, S_NEXT_INDEX, static_cast<int32_t>(static_cast<uint32_t>(index) + 1));
-    put<int32_t>(slot, M_CONNECTION, connection);
-    put<uint32_t>(slot, M_ID, id);
-    put<uint32_t>(slot, M_NAT, get<uint32_t>(info, 0xc) & 0xff);
-    copy_bytes(slot, reinterpret_cast<const uint8_t *>(name), NAME);
-    put<int32_t>(slot, M_INDEX, index);
-    slot[M_USED] = 1;
-    uint32_t data_length = 0;
-    if (get<uint32_t>(info, 0x20) == 1) {
-        data_length = get<uint32_t>(info, 0x10);
-        if (data_length > DATA_MAX) data_length = DATA_MAX;
-        copy_bytes(slot + M_DATA, get<const uint8_t *>(info, 0x18), data_length);
-    }
-    put<uint32_t>(slot, M_DATA_LENGTH, data_length);
-
-    if (you) put<uint32_t>(session, S_OWN_ID, id);
-    if (host) put<uint32_t>(session, S_HOST_ID, id);
-
-    const uint32_t players = player_count(base, session);
-    const uint32_t capacity = get<uint32_t>(session, S_CAPACITY);
-    if (capacity && capacity < players) {
-        // over capacity: the member stays, the backend is asked to kick it
-        void *backend = get<void *>(session, S_BACKEND);
-        if (backend) game_call<void, void *, uint8_t *, uint32_t, uint32_t>(method(backend, BACKEND_KICK), backend, session, id, 0u);
-    } else if (capacity) {
-        game_call<void, uint8_t *, uint8_t *>(method(session, SESSION_JOINED), session, slot);
-    }
-    return get<int32_t>(slot, M_INDEX);   // as it stands now: the call above may have changed it
-}
 
 // 4.18
 U3X_FN int32_t u3x_remove_member(uintptr_t base, uint8_t *session, const char *name) {
@@ -42362,7 +42907,6 @@ namespace g08 {
 // ---- game data (image offsets)
 constexpr uintptr_t G_LOCAL_CLOCK = 0x17b4ba4;    // s32, ticks of 1/300 s
 constexpr uintptr_t G_NET_GAME = 0x17d167c;       // s16, selected net game
-constexpr uintptr_t G_LAN_FLAG = 0x17d5c60;       // u8
 constexpr uintptr_t G_MP_ACTIVE = 0x17d5c61;      // u8
 constexpr uintptr_t G_NET_ERROR = 0x17d5c80;      // u8
 constexpr uintptr_t G_OWN_NAME = 0x17d6010;       // 0x24 bytes
@@ -42374,7 +42918,6 @@ constexpr uintptr_t G_MANAGER = 0x17dd768;        // pointer
 
 // ---- game functions (one session argument)
 constexpr uintptr_t FN_PARTY_UPDATE = 0x77d270;
-constexpr uintptr_t FN_SESSION_INIT = 0x7a2360;
 constexpr uintptr_t FN_SESSION_LEAVE = 0x7a2470;
 constexpr uintptr_t FN_CLEAR_MEMBERS = 0x7a25f0;
 
@@ -42414,12 +42957,10 @@ constexpr uintptr_t BE_BASE = 0x249c8;
 constexpr uintptr_t BE_STATE = 0x249d0;
 
 // entries of a backend's function table
-constexpr int BE_INIT = 0;
 constexpr int BE_UPDATE = 1;
 constexpr int BE_SHUTDOWN = 2;
 constexpr int BE_ATTACH = 3;
 constexpr int BE_SEARCH = 5;
-constexpr int BE_ENTRY8 = 8;
 
 // ---- room messages
 constexpr uint32_t MSG_ROOM_STATE = 0xc9;
@@ -42439,7 +42980,6 @@ constexpr uint32_t SEARCH_PERIOD = 1500;          // 5 seconds of the local cloc
 constexpr int EB_SWITCHES = 0;                    // bit 1: LAN solo off; bit 2: search refresh off
 constexpr int EB_OBJECT = 64;
 constexpr int EB_SETUPS = 65;
-constexpr int EB_INIT_RESULT = 66;
 constexpr int EB_MESSAGES = 78;
 constexpr int EB_LAST_MESSAGE = 79;
 constexpr int EB_PARTY_UPDATES = 85;
@@ -42473,7 +43013,6 @@ template <typename T> [[gnu::always_inline]] inline T &fld(void *p, uintptr_t of
 
 [[gnu::always_inline]] inline uint8_t *match_session(uintptr_t base) { return reinterpret_cast<uint8_t *>(base + G_MATCH_SESSION); }
 [[gnu::always_inline]] inline uint8_t *party_session(uintptr_t base) { return reinterpret_cast<uint8_t *>(base + G_PARTY_SESSION); }
-[[gnu::always_inline]] inline bool lan_solo_off() { return (ext_eb()[EB_SWITCHES] & 2u) != 0; }
 
 // entry `entry` of a backend's function table, called with the object first
 template <typename... A> [[gnu::always_inline]] inline int64_t backend_call(void *object, int entry, A... args) {
@@ -42681,38 +43220,111 @@ extern "C" U3X_FN void *u3x_lan_setup(uintptr_t base, void *s, void **vtable, vo
     return object;
 }
 
-// The LAN branch of the helper's NetInit.
-extern "C" U3X_FN void u3x_lan_netinit(uintptr_t base, void *s) {
-    using namespace g08;
-    void *backend = u3h_lnb_setup(base, s);
+// December 2026, written from spec/S18_small_rest.md only; copy: reimpl2/S18/part.cpp
+// ===== r2 begin small-rest/part.cpp (1 of 9: start of the network) =====
+// ---- 1. The network part of the multiplayer start: a LAN party or an online party can be made ------------------------
 
-    const int64_t init = backend_call(backend, BE_INIT);
-    ext_eb()[EB_INIT_RESULT] = static_cast<uint32_t>(init);
-    if (init != 0 && lan_solo_off()) return;
+extern "C" int32_t u3h_gt_open(uintptr_t base);
+extern "C" void *u3h_lnb_setup(uintptr_t base, void *s);
+extern "C" void u3h_cm_init_lan(uintptr_t base);
+extern "C" void *u3x_onb_setup(uintptr_t base);
+extern "C" void u3x_cm_reset_entry(uint8_t *entry);
+extern "C" void u3h_pl_open(uintptr_t base);
 
-    uint8_t *match = match_session(base);
-    uint8_t *party = party_session(base);
-    game_call<void>(base + FN_SESSION_INIT, party);
-    fld<uint8_t>(party, 0x1334) = 0;                               // the party state
-    fld<uint32_t>(party, 0x1338) = 0;
-    fld<uint64_t>(party, 0x1340) = 0;
-    fld<uint8_t>(party, 0x1348) = 0;
-    fld<uint32_t>(party, 0x1370) = 0;
-    fld<uint8_t>(party, 0x1374) = 0;
-    fld<uint8_t>(party, 0x1375) = 0;
+namespace netinit {
 
-    backend_call(backend, BE_ATTACH, match);
-    backend_call(backend, BE_ATTACH, party);
+constexpr uintptr_t kMatchSession = 0x17d6420, kPartySession = 0x17dc298;
+enum BackendEntry { kStart = 0, kAttach = 3, kAllowJoins = 8 };
 
-    if (at<uint8_t>(base + G_LAN_FLAG)) {
-        if (fld<uint32_t>(party, 0x1338) == 0) fld<uint32_t>(party, 0x1338) = 1;
-        fld<uint8_t>(party, 0x1374) = 0;
-    }
-    backend_call(backend, BE_ENTRY8, party, static_cast<int32_t>(1));
-
-    if (u3h_gt_open(base) != 0 && lan_solo_off()) return;
-    u3h_cm_init_lan(base);
+// Calls one function of the backend's table; the backend itself is always the first argument.
+template <typename... A> [[gnu::always_inline]] inline int64_t backend_call(void *backend, BackendEntry entry, A... args) {
+    return game_call<int64_t>(rd<const uintptr_t *>(backend, 0)[entry], backend, args...);
 }
+
+// Gives the player a new, empty party and lets the backend serve the match session and then the party.
+U3X_FN static void new_party(uintptr_t base, void *backend, uint32_t state) {
+    const uintptr_t party = base + kPartySession;
+    game_call<void>(base + 0x7a2360, party);   // empties it; this also drops its backend, so it has to come first
+    at<uint8_t>(party + 0x1334) = 0;           // nobody wants to leave
+    at<uint32_t>(party + 0x1338) = state;
+    at<uint64_t>(party + 0x1340) = 0;          // no room waits to be joined
+    at<uint8_t>(party + 0x1348) = 0;           // no party is being made for somebody else
+    at<uint32_t>(party + 0x1370) = 0;
+    at<uint8_t>(party + 0x1374) = 0;
+    at<uint8_t>(party + 0x1375) = 0;
+    backend_call(backend, kAttach, base + kMatchSession);
+    backend_call(backend, kAttach, party);
+}
+
+// Spreads the parties of all players over the numbers the game's scripts allow: each party gets one of them by chance.
+// Without a list the party keeps the number it has.
+[[gnu::always_inline]] inline void choose_pool(uintptr_t base, void *s) {
+    const uintptr_t lookup = rd<uintptr_t>(s, 656);
+    if (!lookup) return;
+    const auto *found = game_call<const void *const *>(lookup, 0x8653fbe2u);
+    const void *list = found ? *found : nullptr;
+    if (!list) return;
+    const uint32_t count = rd<uint32_t>(list, 0);
+    const uint32_t *numbers = rd<const uint32_t *>(list, 8);
+    if (!count || !numbers) return;
+
+    // The chance is the moment of the start: the bits of the game clock are mixed, then scaled to the list's length.
+    constexpr uint64_t kMix = 0x9e3779b97f4a7c15u;
+    uint64_t chance = at<uint32_t>(base + 0x17b4ba4) * kMix;
+    chance = (chance ^ (chance >> 32)) * kMix;
+    at<uint32_t>(base + kPartySession + 0x14) = numbers[((chance >> 32) * count) >> 32];
+}
+
+// An empty connection table for online play that knows the player's own network name.
+[[gnu::always_inline]] inline void clear_connections(uintptr_t base) {
+    const uintptr_t table = base + 0x17f31b0;
+    at<int32_t>(table) = 0x1234;
+    for (uintptr_t i = 0; i < 32; ++i) u3x_cm_reset_entry(reinterpret_cast<uint8_t *>(table + 8 + 0x220 * i));
+    at<uint32_t>(table + 0x4408) = 0;
+    for (uintptr_t i = 0; i < 0x24; i += 4)   // volatile: the compiler must not make a memcpy call of this
+        at<volatile uint32_t>(table + 0x4d90 + i) = at<uint32_t>(base + 0x17d6010 + i);
+    at<uint8_t>(table + 0x4db4) = 0;
+}
+
+}  // namespace netinit
+
+extern "C" U3X_FN void u3x_lan_netinit(uintptr_t base, void *s) {
+    using namespace netinit;
+    void *backend = u3h_lnb_setup(base, s);
+    const int64_t started = backend_call(backend, kStart);
+    ext_eb()[66] = static_cast<uint32_t>(started);
+
+    // Without a working network the player may still play alone, unless that is switched off.
+    const bool solo_play = !(ext_eb()[0] & 2);
+    if (started != 0 && !solo_play) return;
+    new_party(base, backend, at<uint8_t>(base + 0x17d5c60) != 0 ? 1 : 0);
+    const bool open = u3h_gt_open(base) == 0;
+    if (open || solo_play) u3h_cm_init_lan(base);
+}
+
+extern "C" U3X_FN int u3x_online_netinit(uintptr_t base, void *s) {
+    using namespace netinit;
+    uint32_t *const eb = ext_eb();
+    void *backend = u3x_onb_setup(base);
+    const int64_t started = backend_call(backend, kStart);
+    eb[130] = static_cast<uint32_t>(started);
+    if (started != 0) {
+        eb[150] = 4;
+        return -1;
+    }
+    new_party(base, backend, 0);
+    backend_call(backend, kAllowJoins, base + kPartySession, int32_t{1});
+    choose_pool(base, s);
+    if (u3h_gt_open(base) != 0) {
+        eb[150] = 5;
+        return -1;
+    }
+    clear_connections(base);
+    u3h_pl_open(base);
+    eb[150] = 6;
+    return 0;
+}
+// ===== r2 end small-rest/part.cpp (1 of 9: start of the network) =====
 
 // Three fixed groups of per-frame calls into other parts of the helper.
 extern "C" U3X_FN void u3x_lan_frame_parts(uintptr_t base, void *s, int which) {
@@ -43343,7 +43955,6 @@ int u3x_lan_party_size(uintptr_t base);
 namespace g10a {
 
 // ---- layouts (spec 3.2 to 3.5)
-constexpr uintptr_t BE_NAME = 8;              // 0x24 bytes: this player's network name
 constexpr uintptr_t BE_ROOM_COUNT = 0x50;     // s32
 constexpr uintptr_t BE_ROOMS = 0x58;          // 20 entries of 0x38 bytes
 constexpr uintptr_t BE_BINDINGS = 0x4b8;      // 4 bindings of 0x9140 bytes
@@ -43357,10 +43968,6 @@ constexpr uintptr_t BIND_SIZE = 0x9140;
 constexpr uintptr_t BIND_SERVER = 8;          // room server object
 constexpr uintptr_t BIND_CLIENT = 0x8930;     // socket record
 constexpr uintptr_t BIND_RECEIVED = 0x893c;   // u32
-
-constexpr uintptr_t SRV_CAPACITY = 4;         // u32
-constexpr uintptr_t SRV_ROOM_ID = 0x10;       // u64
-constexpr uintptr_t SRV_LISTEN_PORT = 0x20;   // port field of the listening socket record
 
 constexpr int ROOM_LIST_MAX = 20;
 constexpr uintptr_t ROOM_ENTRY = 0x38;
@@ -43405,41 +44012,36 @@ template <typename F> [[gnu::always_inline]] inline F sock_import(int k) {
     for (int i = 0; i < 8; ++i) a.zero[i] = 0;
 }
 
-// a binding is advertised: it has a session, the session is a party session, its room server runs
-U3X_FN bool advertised(uint8_t *bind) {
-    void *session = rd<void *>(bind, 0);
-    if (!session) return false;
-    if (!(u3h_lnb_call(session, 0) & 0xff)) return false;
-    return u3x_lnb_srv_running(bind + BIND_SERVER) != 0;
-}
+// December 2026, written from spec/S17_session_bits.md only; copy: reimpl2/S17/part.cpp
+// ===== r2 begin session-bits/part.cpp (2 of 3: chapter 7) =====
+// ---- 7. a party on this PC shows up in the local network's list of parties
 
-// answers a discovery query with the list of this machine's party rooms
 U3X_FN void answer_query(void *be, uint32_t ip, uint32_t port) {
-    uint8_t out[0x800];
-    Stream w{out, 0, sizeof out};
-
-    // the id byte goes in first, then the bindings are counted, then the count is written
-    u3x_stream_put(&w, MSG_ANSWER, 1);
+    constexpr uint32_t BINDINGS = 0x4b8, BINDING_SIZE = 0x9140, BINDING_COUNT = 4, ANSWER_SOCKET = 0x249bc;
+    constexpr uint32_t ANSWER_HEAD = 5, ANSWER_ROOM = 0x8e;
+    using session_bits::put_high_first;
+    uint8_t *service = static_cast<uint8_t *>(be);
+    uint8_t answer[ANSWER_HEAD + ANSWER_ROOM * BINDING_COUNT];
     uint32_t rooms = 0;
-    for (int i = 0; i < BINDINGS; ++i)
-        if (advertised(binding(be, i))) ++rooms;
-    u3x_stream_put(&w, rooms, 4);
-
-    for (int i = 0; i < BINDINGS; ++i) {
-        uint8_t *bind = binding(be, i);
-        if (!advertised(bind)) continue;
-        const uint8_t *srv = bind + BIND_SERVER;
-        u3x_stream_put(&w, rd<uint32_t>(srv, SRV_LISTEN_PORT) & 0xffff, 2);
-        u3x_stream_put(&w, rd<uint64_t>(srv, SRV_ROOM_ID), 8);
-        u3x_stream_put(&w, u3x_lnb_srv_count(srv), 2);
-        u3x_stream_put(&w, rd<uint32_t>(srv, SRV_CAPACITY) & 0xffff, 2);
-        for (uint32_t j = 0; j < NAME_BLOCK; ++j)
-            u3x_stream_put(&w, j < NAME_LEN ? rd<uint8_t>(be, BE_NAME + j) : 0, 1);
+    for (uint32_t i = 0; i < BINDING_COUNT; i++) {
+        uint8_t *binding = service + BINDINGS + BINDING_SIZE * i;
+        const uint8_t *server = binding + 8;
+        void *session = rd<void *>(binding, 0);
+        if (!session || !(u3h_lnb_call(session, 0) & 0xff) || !u3x_lnb_srv_running(server)) continue;
+        uint8_t *room = answer + ANSWER_HEAD + ANSWER_ROOM * rooms++;
+        session_bits::clear_bytes(room, ANSWER_ROOM);
+        put_high_first(room, rd<uint32_t>(server, 0x20), 2);           // the port to join by
+        put_high_first(room + 0x02, rd<uint64_t>(server, 0x10), 8);    // the room
+        put_high_first(room + 0x0a, u3x_lnb_srv_count(server), 2);     // PCs in it
+        put_high_first(room + 0x0c, rd<uint32_t>(server, 0x04), 2);    // the most people
+        session_bits::put_bytes(room + 0x0e, service + 8, session_bits::NAME_SIZE);
     }
-
-    u3x_sock_sendto(disc_sock(be), out, w.pos < w.limit ? w.pos : w.limit, ip, port);
+    answer[0] = 0xc9;
+    put_high_first(answer + 1, rooms, 4);
+    u3x_sock_sendto(service + ANSWER_SOCKET, answer, ANSWER_HEAD + ANSWER_ROOM * rooms, ip, port);
     ext_eb()[74]++;
 }
+// ===== r2 end session-bits/part.cpp (2 of 3: chapter 7) =====
 
 // takes the room records of a discovery answer into the room list
 U3X_FN void read_answer(void *be, Stream *r, uint32_t ip) {
@@ -44517,7 +45119,6 @@ namespace r2_G11 {
 // G11: game sockets, packet pump, net clock block, time sync.
 // Written from spec/G11_game_sockets_time.md (section numbers in the comments are that document's).
 
-
 extern "C" {
 // the C part and other groups (2.4)
 uint8_t *u3h_ext(void);
@@ -44594,7 +45195,6 @@ namespace {
 // the helper's own records, shared with the C part (3.3, 3.4, 3.5)
 struct Sock { int32_t fd; uint32_t open, sent, received; };
 struct Timer { uint32_t ping, data, keep; int32_t trip; };          // three game times (float patterns), round trip
-struct Sample { uint64_t unused; int32_t half, difference; };
 // a socket address of the platform (3.2)
 struct Address { uint8_t size, family, port_high, port_low; uint32_t ip; uint32_t zero[2]; };
 
@@ -44816,27 +45416,6 @@ U3X_FN void send_all(uintptr_t base, uint32_t now, Log log) {
         const int32_t sent = send_stream(&out, ip, port);
         if (sent > 0) field<uint32_t>(entry, 0xf4) += static_cast<uint32_t>(sent);
         if (u3x_xp_take_out()) u3x_xp_packet_out(base, log, index, entry, packet, u3x_gt_bytes(&out));
-    }
-}
-
-// 4.12 step 5: the eight samples in ascending order of their half round trip, equal ones in their old order
-U3X_FN void sort_samples(Sample *samples) {
-    for (int i = 1; i < 8; i++) {
-        const Sample moved = samples[i];
-        int k = i;
-        for (; k > 0 && samples[k - 1].half > moved.half; k--) samples[k] = samples[k - 1];
-        samples[k] = moved;
-    }
-}
-
-// 4.12 step 5, v7.252 (SPEC-remote-timing 3.3): every completed sync clears the state message's two next-send times of
-// every joined player, as PS3 clears its per-player word on every sync; no time stamp is moved (PS3 moves none)
-U3X_FN void clear_send_timers(uintptr_t base) {
-    for (uint32_t i = 0; i < 10; i++) {
-        uint8_t *player = reinterpret_cast<uint8_t *>(base + NET_MANAGER + 0x390 + i * 0x9c0);
-        if (!rd<uint8_t>(player, 0xe1)) continue;
-        field<uint32_t>(player, 0x5f0) = 0;
-        field<uint32_t>(player, 0x5f4) = 0;
     }
 }
 
@@ -45092,35 +45671,6 @@ U3X_FN void u3x_gt_sync_request(uintptr_t base) {
     g11::send_stream(&out, rd<uint32_t>(entry, 0x2c), rd<uint16_t>(entry, 0x30));
 }
 
-// 4.12: one answer of the host; the eighth sample completes the sync
-U3X_FN void u3x_time_sample(uintptr_t base, int32_t t0, int32_t th) {
-    const int32_t count = g11::sync_word(0);
-    if (count >= 8) return;
-    const uint32_t clock = static_cast<uint32_t>(u3x_net_clock(base));
-    g11::Sample *samples = reinterpret_cast<g11::Sample *>(u3h_time_sync(1));
-    g11::Sample *sample = samples + count;
-
-    const int32_t half = static_cast<int32_t>(clock - static_cast<uint32_t>(t0)) / 2;
-    sample->half = half;   // written before the answer is judged
-    if (half <= 0) return;
-    sample->difference = static_cast<int32_t>(static_cast<uint32_t>(th) - clock + static_cast<uint32_t>(half));
-    uint32_t *eb = ext_eb();
-    eb[108]++;
-
-    if (count == 7) {
-        g11::sort_samples(samples);
-        uint32_t sum = 0;
-        for (int i = 0; i < 4; i++) sum += static_cast<uint32_t>(samples[i].difference);
-        const uint32_t offset = static_cast<uint32_t>(static_cast<int32_t>(sum) / 4);
-        at<uint32_t>(base + g11::NET_TIME) = clock + offset;
-        eb[109]++;
-        eb[110] = offset;
-        g11::sync_byte(3) = 0;   // v7.252: no resync flag any more (x028 and the round-start resync are gone)
-        g11::clear_send_timers(base);
-    }
-    g11::sync_word(0) = count + 1;
-}
-
 // 4.13: after a completed sync: the note, and a pending round start goes back to the host's time
 U3X_FN void u3x_time_synced(uintptr_t base, int32_t offset) {
     u3x_v52_synced(base, offset);   // v7.252: the line with the signed offset and the net state
@@ -45167,36 +45717,23 @@ U3X_FN int u3x_round_start(uintptr_t base, const uint64_t *r) {
 }  // namespace r2_G11
 namespace r2_G12 {
 // ===== r2 begin G12/part.cpp =====
-// ---- G12: session member list and the EstablishConnection Enter, the connection monitor's two checks, the reliable
+// ---- G12: a player's connection when a match starts, the connection monitor's check of the members, the reliable
 // header of game packets. Written from spec/G12_packets_monitor.md (section numbers in the comments are the spec's).
-
 
 extern "C" {
 // helpers of the C part and of other groups
-uint8_t *u3h_ext(void);
-int u3h_mp_code_is(uintptr_t base, uint32_t off, const char *hex12);
 int u3x_key_equal(const uint8_t *a, const uint8_t *b);
 uint8_t *u3x_find_member(uint8_t *session, uint32_t id);
 int u3x_session_host(const uint8_t *s);
 void u3x_session_kick(uint8_t *s, uint32_t id);
 uint8_t *u3x_entry_by_id(uintptr_t base, int32_t id);
-uint32_t u3x_net_player_id(const uint8_t *np);
-int u3h_link_timeout(uintptr_t base, uint8_t *entry);
-void u3h_gt_stamp(uintptr_t base, uint8_t *sub, int off);
 void u3h_gt_free(uintptr_t base, void *p);
-void u3x_gt_header(const uint8_t *sub, void *b, uint32_t flag);
 uint32_t u3x_gt_read(GtStream *s, int count);
 // this group
 uint32_t u3x_session_members(uint8_t *session, uint8_t **out);
 uint8_t *u3x_ec_find_np(uintptr_t base, const uint8_t *member, int32_t idx);
-void u3x_ec_enter(uintptr_t base, uint8_t *st);
-int u3x_v52_not_leader(uintptr_t base);   // v7.252 block
 void u3x_members_check(uintptr_t base, int arg);
-void u3x_players_check(uintptr_t base);
 int u3x_fam_member_kick(uintptr_t base, const uint8_t *member, const uint8_t *entry);    // v7.254 fam block (end)
-int u3x_fam_silent(uintptr_t base, uint8_t *entry, int owner);                           // v7.254 fam
-void u3x_fam_gone(uintptr_t base, uint8_t *np, uint32_t i, const uint8_t *main_player);  // v7.254 fam
-void u3x_gt_base_write(uintptr_t base, uint8_t *sub, void *b);
 int u3x_gt_base_header(uintptr_t base, uint8_t *sub, void *b);
 void u3x_gt_drop_expired(uintptr_t base, uint8_t *sub);
 int u3x_gt_has_data(uintptr_t base, uint8_t *sub);
@@ -45208,22 +45745,10 @@ namespace g12 {
 // image offsets (3.1, 3.2, 3.5)
 constexpr uintptr_t net_manager_at = 0x17cb060;
 constexpr uintptr_t match_session_at = 0x17d6420;
-constexpr uintptr_t party_session_at = 0x17dc298;
-constexpr uintptr_t net_clock_at = 0x17c3580;
-constexpr uintptr_t menu_mode_at = 0x17d603c;
-constexpr uintptr_t net_active_at = 0x17d5c61;
-constexpr uintptr_t net_flags_at = 0x17d5c98;
-constexpr uintptr_t game_object_at = 0x1b24b80;
 constexpr uintptr_t frame_clock_at = 0x1b24b98;
-constexpr uint32_t reset_sends_fn = 0x74b290;   // resets the pending player-state sends
-constexpr uint32_t lobby_data_fn = 0x7a3400;    // (session, member) -> lobby data record
 
 constexpr uint32_t list_max = 10;        // member slots of a session, net player records of the manager
-constexpr uintptr_t member_size = 0x120;
 constexpr uintptr_t player_size = 0x9c0;
-
-// the first 12 bytes both game functions must start with before they are called
-U3X_RO const char frame_prologue[] = "554889e54157415641554154";
 
 // a field to write
 template <typename T> [[gnu::always_inline]] inline T &fld(void *p, uintptr_t off) {
@@ -45241,48 +45766,8 @@ U3X_FN uint8_t *net_player(uintptr_t base, uint32_t index) {
 
 U3X_FN void count_eb(uint32_t index) { ++ext_eb()[index]; }
 
-U3X_FN uint32_t *nd_words() { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x3a80); }
-
-// the backend kick request of 3.3; true when the backend call was made
-U3X_FN bool kick_request(uint8_t *session, uint32_t id, int flag) {
-    uint8_t *backend = rd<uint8_t *>(session, 8);
-    if (!backend || !rd<const uint8_t *>(backend, 0)) return false;
-    slot_call<uint64_t>(backend, 9, backend, session, id, flag);
-    return true;
-}
-
-// the Enter's kick: counted in nd[32] only when the request reached the backend
-U3X_FN void enter_kick(uint8_t *session, uint32_t id, int flag) {
-    if (kick_request(session, id, flag)) ++nd_words()[32];
-}
-
-// 4.5 "stamp": the entry's last-heard time = net time now (0 without clock)
-U3X_FN void stamp_heard(uint8_t *entry, const uint8_t *clock) {
-    fld<int32_t>(entry, 0xe0) = clock ? rd<int32_t>(clock, 0xc) : 0;
-    count_eb(123);
-}
-
 }  // namespace g12
 }  // namespace
-
-// 4.1: the members of a session, the own member first
-extern "C" U3X_FN uint32_t u3x_session_members(uint8_t *session, uint8_t **out) {
-    if (!rd<uint8_t *>(session, 8) || !rd<uint64_t>(session, 0x18)) return 0;
-    const uint32_t own_id = rd<uint32_t>(session, 0x12e4);
-    uint32_t count = 0;
-    for (uint32_t k = 0; k < g12::list_max; ++k) {
-        uint8_t *slot = session + 0x680 + k * g12::member_size;
-        if (!rd<uint8_t>(slot, 0x25)) continue;
-        if (count && rd<uint32_t>(slot, 0x2c) == own_id) {
-            out[count] = out[0];   // the member that was first goes to the end
-            out[0] = slot;
-        } else {
-            out[count] = slot;
-        }
-        ++count;
-    }
-    return count;
-}
 
 // 4.2: the net player with the member's key and the user number idx
 extern "C" U3X_FN uint8_t *u3x_ec_find_np(uintptr_t base, const uint8_t *member, int32_t idx) {
@@ -45291,57 +45776,6 @@ extern "C" U3X_FN uint8_t *u3x_ec_find_np(uintptr_t base, const uint8_t *member,
         if (u3x_key_equal(np + 0x5b8, member) && rd<int32_t>(np, 0x1e8) == idx) return np;
     }
     return nullptr;
-}
-
-// 4.3: Enter of the state EstablishConnection
-extern "C" U3X_FN void u3x_ec_enter(uintptr_t base, uint8_t *st) {
-    uint8_t *const match = reinterpret_cast<uint8_t *>(base + g12::match_session_at);
-    uint8_t *const party = reinterpret_cast<uint8_t *>(base + g12::party_session_at);
-
-    // 1. start time
-    const uint8_t *clock = at<const uint8_t *>(base + g12::net_clock_at);
-    if (clock) g12::fld<int32_t>(st, 0x1c) = rd<int32_t>(clock, 0xc);
-    // 2. drop the pending player-state sends
-    if (u3h_mp_code_is(base, g12::reset_sends_fn, g12::frame_prologue)) game_call<void>(base + g12::reset_sends_fn);
-    // 3. settings not sent yet. v7.252 (SPEC-rules-and-looks 3.1): only the match room's owner sends the settings
-    // event, as on PS3; on any other machine the flag says "sent", so the Update never sends an empty one
-    g12::fld<uint8_t>(st, 0x18) = u3x_v52_not_leader(base) ? 1 : 0;
-
-    // 4. readiness reset for the players of every match member
-    uint8_t *members[g12::list_max];
-    uint32_t count = u3x_session_members(match, members);
-    for (uint32_t m = 0; m < count; ++m) {
-        uint8_t *member = members[m];
-        if (uint8_t *first = u3x_ec_find_np(base, member, 0)) g12::fld<uint8_t>(first, 0x5ee) = 0;
-        if (!u3h_mp_code_is(base, g12::lobby_data_fn, g12::frame_prologue)) continue;
-        const uint8_t *lobby = game_call<const uint8_t *>(base + g12::lobby_data_fn, match, member);
-        if (!lobby || !rd<uint8_t>(lobby, 25)) continue;   // no second player
-        if (uint8_t *second = u3x_ec_find_np(base, member, 1)) g12::fld<uint8_t>(second, 0x5ee) = 0;
-    }
-
-    // 5. party / custom-game flow: the party list replaces the match list; party members without a player go
-    if (at<uint32_t>(base + g12::menu_mode_at) == 2) {
-        count = u3x_session_members(party, members);
-        for (uint32_t m = 0; m < count; ++m)
-            if (!u3x_ec_find_np(base, members[m], 0)) g12::enter_kick(party, rd<uint32_t>(members[m], 0x2c), 0);
-    }
-
-    // 6. players that belong to no member of the current list go (always asked from the match session)
-    if (at<uint8_t>(base + g12::net_active_at)) {
-        for (uint32_t i = 0; i < g12::list_max; ++i) {
-            uint8_t *np = g12::net_player(base, i);
-            if (rd<int32_t>(np, 0x1e8) != 0 || !(rd<uint32_t>(np, 0x1e4) & 0xfff)) continue;
-            bool has_member = false;
-            for (uint32_t m = 0; m < count && !has_member; ++m) has_member = u3x_ec_find_np(base, members[m], 0) == np;
-            if (!has_member) g12::enter_kick(match, rd<uint32_t>(np, 0x5b0), 1);
-        }
-    }
-
-    // 7. diagnostics
-    uint32_t *nd = g12::nd_words();
-    ++nd[33];
-    nd[34] = rd<uint32_t>(st, 0x1c);
-    u3x_hs_ec_enter(base);   // v7.253 hs: HostRank once per start, the 30-s give-up watch
 }
 
 // 4.4: the host asks to kick every match member whose connection is gone or dropped
@@ -45363,83 +45797,6 @@ extern "C" U3X_FN void u3x_members_check(uintptr_t base, int arg) {
         g12::count_eb(121);
         u3x_hs_monitor_note(1, rd<uint32_t>(member, 0x2c));   // v7.253 hs (R9): a helper rule, logged
     }
-}
-
-// 4.5: last-heard stamps, "main player gone" marks and the silence test for every remote net player
-extern "C" U3X_FN void u3x_players_check(uintptr_t base) {
-    uint8_t *const manager = reinterpret_cast<uint8_t *>(base + g12::net_manager_at);
-    uint8_t *const match = reinterpret_cast<uint8_t *>(base + g12::match_session_at);
-    const uint8_t *clock = at<const uint8_t *>(base + g12::net_clock_at);
-
-    for (uint32_t i = 0; i < g12::list_max; ++i) {
-        uint8_t *np = g12::net_player(base, i);
-        if (np == rd<uint8_t *>(manager, 0x370) || np == rd<uint8_t *>(manager, 0x378)) continue;   // local
-        u3x_fam_gone(base, np, i, rd<const uint8_t *>(manager, 0x380));   // v7.254 fam (F1-R2 / R3): gone records
-        if (!rd<uint8_t>(np, 0xe1) || rd<uint8_t>(np, 0x5e4)) continue;                            // not joined / leaving
-        const uint32_t id = u3x_net_player_id(np);
-        if (!id) continue;
-        const int32_t connection = rd<int32_t>(np, 0x5b4);
-        if (connection == -1) continue;
-
-        uint8_t *entry = u3x_entry_by_id(base, connection);
-        if (!entry || rd<uint8_t>(entry, 6)) {
-            // no usable link: the main player is marked gone, another player's lost entry is only stamped
-            const uint8_t *main_player = rd<const uint8_t *>(manager, 0x380);
-            if (main_player && u3x_net_player_id(main_player) == id) {
-                g12::fld<uint8_t>(np, 0x5e4) = 1;
-                g12::fld<uint32_t>(np, 0x1e4) = 0;
-                g12::count_eb(122);
-            } else if (entry) {
-                g12::stamp_heard(entry, clock);
-            }
-            continue;
-        }
-
-        // live link: stamp, then the silence test
-        g12::stamp_heard(entry, clock);
-        const uint8_t *game = at<const uint8_t *>(base + g12::game_object_at);
-        if (at<int32_t>(base + g12::net_flags_at) != 0 && !(game && rd<uint8_t>(game, 0x3a04))) continue;
-        if (!u3x_fam_silent(base, entry, u3x_session_host(match))) continue;   // v7.254 fam (F1-R4): owner every frame
-        if (rd<uint8_t>(np, 0x1ec)) continue;
-        if (u3x_session_host(match)) {
-            u3x_session_kick(match, rd<uint32_t>(np, 0x1e4));   // the whole id word
-            g12::count_eb(124);
-            u3x_hs_monitor_note(2, rd<uint32_t>(np, 0x1e4));     // v7.253 hs (R9)
-        } else {
-            g12::fld<uint8_t>(entry, 6) = 1;
-            g12::count_eb(125);
-            u3x_hs_monitor_note(3, rd<uint32_t>(np, 0x1e4));
-        }
-    }
-}
-
-// 4.6: the header of an outgoing data packet; a reliable one gets a sent record and its payload
-extern "C" U3X_FN void u3x_gt_base_write(uintptr_t base, uint8_t *sub, void *b) {
-    const uint32_t out = rd<uint32_t>(sub, 8);
-    if (out - rd<uint32_t>(sub, 0x18) >= 31) {   // window full: plain header, nothing reliable
-        u3x_gt_header(sub, b, 0);
-        g12::count_eb(118);
-        return;
-    }
-    const uint32_t number = out + 1;
-    g12::fld<uint32_t>(sub, 8) = number;
-    u3x_gt_header(sub, b, 1);
-    g12::fld<uint32_t>(sub, 0x1c + 4 * (number & 31)) = rd<uint32_t>(sub, 0xc);
-    u3h_gt_stamp(base, sub, 0xa4);
-
-    uint8_t *record = g12::slot_call<uint8_t *>(sub, 0, sub);
-    if (!record) return;
-    g12::fld<uint32_t>(record, 4) = number;
-    if (!rd<uint8_t *>(sub, 0x100))
-        g12::fld<uint8_t *>(sub, 0x100) = record;
-    else
-        g12::fld<uint8_t *>(rd<uint8_t *>(sub, 0x108), 8) = record;
-    g12::fld<uint8_t *>(sub, 0x108) = record;
-    g12::fld<uint32_t>(record, 0) = rd<uint32_t>(sub, 0xa0);
-    g12::fld<uint8_t *>(record, 8) = nullptr;
-
-    g12::slot_call<void>(sub, 2, sub, b, record);
-    g12::count_eb(101);
 }
 
 // 4.7: the header of a received data packet; 1 when its payload is new and reliable
@@ -45550,7 +45907,7 @@ extern "C" U3X_FN int u3x_gt_has_data(uintptr_t base, uint8_t *sub) {
 namespace r2_G13 {
 // ===== r2 begin G13/part_1.cpp =====
 // G13 part 1: how online play is entered and initialised. Play Online menu action, LAN chosen, the sign-in wait of
-// the multiplayer startup, the online NetInit, the backend object's setup and the connection table reset.
+// the multiplayer startup and the backend object's setup.
 // Written from the behaviour description spec/G13_online_backend_in.md (sections 4.1 to 4.6).
 
 extern "C" {
@@ -45586,13 +45943,10 @@ void u3x_online_failed(uintptr_t base, void *s);
 void u3h_so_note(const char *a, const char *name, int32_t v, const char *b);
 void u3h_onp_name_apply(uintptr_t base);
 void u3h_k43_step(uintptr_t base, uint32_t v);
-int32_t u3h_gt_open(uintptr_t base);
-void u3h_pl_open(uintptr_t base);
 void *u3h_onb_object(void);
 void **u3h_onb_vt(void);
 void u3x_onb_vtable(void);
 void u3h_onb_addr_reset(void);
-void u3x_cm_reset_entry(uint8_t *entry);
 
 // v7.254 svc hooks block (services 2 R11, sub 38)
 void u3x_svc_signin_popup(uintptr_t base);
@@ -45601,9 +45955,7 @@ int u3x_svc_signin_failed(void);
 void u3x_play_online(uintptr_t base, void *s);
 void u3x_lan_chosen(void);
 int u3x_signin_wait(uintptr_t base, void *s);
-int u3x_online_netinit(uintptr_t base, void *s);
 void *u3x_onb_setup(uintptr_t base);
-void u3x_cm_online_reset(uintptr_t base);
 }
 
 namespace g13_p1 {
@@ -45613,25 +45965,20 @@ constexpr uintptr_t LOCAL_CLOCK = 0x17b4ba4;      // s32, ticks of 1/300 second
 constexpr uintptr_t MENU_UI_STATE = 0x17bd080 + 8;
 constexpr uintptr_t OWN_NAME = 0x17d6010;         // 0x24 bytes
 constexpr uintptr_t SPLIT_COOP = 0x17d6065;
-constexpr uintptr_t MATCH_SESSION = 0x17d6420;
-constexpr uintptr_t PARTY_SESSION = 0x17dc298;
 constexpr uintptr_t LAN_BACKEND = 0x17dd758;
 constexpr uintptr_t ONLINE_BACKEND = 0x17dd760;
 constexpr uintptr_t SESSION_MANAGER = 0x17dd768;
-constexpr uintptr_t CONN_TABLE = 0x17f31b0;
-constexpr uintptr_t SESSION_INIT = 0x7a2360;      // game function (session)
 
 constexpr uint32_t NAME_SIZE = 0x24;
 constexpr uint32_t BACKEND_SIZE = 0x1060;
 constexpr uint32_t PAGE_CHOOSE_PROFILE = 0x4608c1ad;
-constexpr uint32_t SYM_POOL_IDS = 0x8653fbe2;
 
 // state object fields
 constexpr uintptr_t S_PROFILE_COUNT = 128, S_PROFILE_SELECTED = 132, S_PROFILE_NAMES = 136, S_SHOW_PAGE = 648,
-                    S_SYMBOL_LOOKUP = 656, S_STARTUP_PHASE = 680;
+                    S_STARTUP_PHASE = 680;
 
 // eb[] words
-constexpr int EB_OBJECT = 128, EB_SETUPS = 129, EB_INIT_RESULT = 130, EB_STARTUP = 150, EB_WAIT_CALLS = 151;
+constexpr int EB_OBJECT = 128, EB_SETUPS = 129, EB_STARTUP = 150, EB_WAIT_CALLS = 151;
 
 // v7.312: the note names the state the sign-in was in (it said "no sign-in settings" while the launcher's were there)
 U3X_RO static const char NOTE_NOT_SIGNED_IN[] =
@@ -45652,18 +45999,12 @@ U3X_BSS static int32_t wait_start;    // clock when the current wait began
 U3X_BSS static int32_t wait_last;     // clock at the last wait call
 U3X_BSS static int32_t retry_asked;   // clock when the profile retry was last asked
 U3X_BSS static uint8_t retry_step;    // v7.252: 0 none this wait, 1 asked, 2 the new download is running
-U3X_BSS static uint32_t pool_random;  // state of the pool pick's generator
 
 [[gnu::always_inline]] inline bool matchmaking_on() { return (ext_eb()[0] & 0x10u) != 0; }
 
 // ticks from `then` to `now`, as a signed 32-bit difference
 [[gnu::always_inline]] inline int32_t ticks_since(int32_t now, int32_t then) {
     return static_cast<int32_t>(static_cast<uint32_t>(now) - static_cast<uint32_t>(then));
-}
-
-// entry `index` of the backend object's function table
-[[gnu::always_inline]] inline uintptr_t backend_entry(const void *be, int index) {
-    return rd<uintptr_t>(rd<const void *>(be, 0), static_cast<uintptr_t>(index) * 8);
 }
 
 // v7.312: why Play Online cannot sign in, for the log (no values)
@@ -45696,20 +46037,6 @@ U3X_FN static void apply_profile_name(uintptr_t base, const void *s) {
     int n = 0;
     while (n < 16 && profile[n]) { own[n] = profile[n]; ++n; }
     own[n] = 0;
-}
-
-// the party session gets a game pool id picked at random from the script's list
-U3X_FN static void pick_pool(uintptr_t base, const void *s, uint8_t *party) {
-    const uintptr_t lookup = rd<uintptr_t>(s, S_SYMBOL_LOOKUP);
-    if (!lookup) return;
-    const void *const *symbol = game_call<const void *const *>(lookup, SYM_POOL_IDS);
-    if (!symbol || !*symbol) return;
-    const uint32_t count = rd<uint32_t>(*symbol, 0);
-    const uint32_t *ids = rd<const uint32_t *>(*symbol, 8);
-    if (count == 0 || !ids) return;
-    if (pool_random == 0) pool_random = static_cast<uint32_t>(at<int32_t>(base + LOCAL_CLOCK)) | 1u;
-    pool_random = pool_random * 1103515245u + 12345u;
-    *reinterpret_cast<uint32_t *>(party + 0x14) = ids[(pool_random >> 8) % count];
 }
 
 }  // namespace g13_p1
@@ -45876,59 +46203,6 @@ U3X_FN void *u3x_onb_setup(uintptr_t base) {
     at<void *>(base + SESSION_MANAGER) = object;
     copy_bytes(object + 8, &at<uint8_t>(base + OWN_NAME), NAME_SIZE);
     return object;
-}
-
-// 4.6 sets the game's connection table up for online play
-U3X_FN void u3x_cm_online_reset(uintptr_t base) {
-    using namespace g13_p1;
-    uint8_t *table = &at<uint8_t>(base + CONN_TABLE);
-    table[0x4db4] = 0;                                              // mode: online
-    copy_bytes(table + 0x4d90, &at<uint8_t>(base + OWN_NAME), NAME_SIZE);
-    for (uint32_t i = 0; i < 32; ++i) u3x_cm_reset_entry(table + 8 + i * 0x220);
-    *reinterpret_cast<uint32_t *>(table + 0x4408) = 0;              // blocked names
-    *reinterpret_cast<int32_t *>(table) = 0x1234;                   // next id
-}
-
-// 4.4 the online branch of NetInit: 0 = done, -1 = failed
-U3X_FN int u3x_online_netinit(uintptr_t base, void *s) {
-    using namespace g13_p1;
-    void *be = u3x_onb_setup(base);
-    uint32_t *eb = ext_eb();
-
-    const int64_t init = game_call<int64_t>(backend_entry(be, 0), be);
-    eb[EB_INIT_RESULT] = static_cast<uint32_t>(init);
-    if (init != 0) {
-        eb[EB_STARTUP] = 4;
-        return -1;
-    }
-
-    // a fresh party session and party state
-    uint8_t *match = &at<uint8_t>(base + MATCH_SESSION);
-    uint8_t *party = &at<uint8_t>(base + PARTY_SESSION);
-    game_call<void>(base + SESSION_INIT, party);
-    *reinterpret_cast<uint8_t *>(party + 0x1334) = 0;
-    *reinterpret_cast<uint32_t *>(party + 0x1338) = 0;
-    *reinterpret_cast<uint64_t *>(party + 0x1340) = 0;
-    *reinterpret_cast<uint8_t *>(party + 0x1348) = 0;
-    *reinterpret_cast<uint32_t *>(party + 0x1370) = 0;
-    *reinterpret_cast<uint8_t *>(party + 0x1374) = 0;
-    *reinterpret_cast<uint8_t *>(party + 0x1375) = 0;
-
-    // both sessions attached to the backend; the party's room attribute set
-    game_call<int64_t>(backend_entry(be, 3), be, match);
-    game_call<int64_t>(backend_entry(be, 3), be, party);
-    game_call<int64_t>(backend_entry(be, 8), be, party, static_cast<int32_t>(1));
-
-    pick_pool(base, s, party);
-
-    if (u3h_gt_open(base) != 0) {
-        eb[EB_STARTUP] = 5;
-        return -1;
-    }
-    u3x_cm_online_reset(base);
-    u3h_pl_open(base);
-    eb[EB_STARTUP] = 6;
-    return 0;
 }
 
 }  // extern "C"
@@ -47312,27 +47586,17 @@ U3X_FN int64_t u3x_onb_s16(void *, uint8_t *ss) {
 // ===== end of r2 private entries =====
 
 // ===== ring tint (v7.222): the colour of the ring-type particle effects (capture-zone rings, co-op checkpoint rings) =====
-// Written from this description of what has to happen (static analysis of PS3 1.19 and PS4 1.02, 2026-11-20):
-//  * Both versions work out a geometry particle's colour the same way (particle colour x instance tint x fade). PS3 feeds
-//    it to every geometry-particle draw as the vertex colour input (one value for all vertices), so the rings show their
-//    checkpoint / team colour and fade.
-//  * PS4 copies it to the render object (+0xe0 = the drawable's colour block +0x90, block = drawable +0x1f8 during the
-//    drawable's update) and into the per-particle constant buffer (parameter hash 0x32d51dff). Most PS4 particle effects
-//    read that buffer. The ring-type effects (the u3parts/unique materials: territory rings, dust spiral, aurora, soft
-//    light beam) have no such buffer: their vertex shader takes the colour from vertex input 4, which comes from the mesh
-//    (all white). So they draw white.
-//  * The geometry-particle loop handles a drawable like this: its update (hook sub 3 before / sub 4 after; it only fills
-//    constant buffers), then for each submesh (array [drawable +0x168], 0x3a0 bytes each, count drawable +0x164) the
-//    vertex input table at submesh +0x140 (16 descriptors of 16 bytes, one per input) is made ready and the submesh is
-//    drawn (hook sub 6 before / sub 7 after that call; the draw copies the table by value).
-//  * So: at sub 3, a ring-type drawable (no 0x32d51dff parameter: count drawable +0x170, entries at [drawable +0x180],
-//    0x30 bytes each, hash at +0x20, as the game's own check) and its colour block are noted. At sub 6, for a submesh of
-//    that drawable, input 4 (submesh +0x180) is pointed at per-frame memory (the game's allocator 0xd9eae0: size,
-//    pointer to tag 0x46, alignment) that holds the particle colour (block +0x90, rgba) once per vertex, in the input's
-//    own layout (16-bit floats x 4, stride 8, as many records as the input had; any other layout is left alone). At
-//    sub 7 the input gets its previous descriptor back, so nothing outlives the draw.
-//  * Not reproduced: inputs 5 / 6 (user H / user F, texture scrolling); the PS4 port does not feed those either.
-//  * Only pointers inside the game image or the guest heap are read.
+// These rings show the colour of the team or the checkpoint and fade out. On PS4 they were always white: the ring materials
+// (u3parts/unique: territory rings, dust spiral, aurora, soft light beam) take their colour from vertex input 4, and that one
+// came from the mesh, which is white. The helper puts the effect's own colour there for the time of the draw:
+//  * sub 3, before the effect's update: a ring-type drawable is one without the colour parameter 0x32d51dff (count +0x170,
+//    entries at [+0x180], 0x30 bytes each, hash at +0x20). It is noted with its colour block (+0x1f8; colour at +0x90, rgba).
+//  * sub 6, before each of its submeshes ([+0x168], 0x3a0 bytes each, count +0x164): input 4 (submesh +0x180, one of 16
+//    descriptors of 16 bytes from +0x140) is pointed at memory of this frame (0xd9eae0) with that colour once per vertex, in
+//    the input's own form (four 16-bit floats, stride 8). Any other form is left alone.
+//  * sub 7, after the submesh: the old descriptor is put back. Sub 4: the end of the update.
+// Only pointers inside the game image or the guest heap are read. The moving textures of these effects (inputs 5 and 6) are
+// not covered.
 // Switches (builder U3MP_N033): ea[122] bit 3 = the hooks are in this image, bit 4 = apply the colour.
 // Entries: u3x_ring_draw (kind 244 sub 3 / 4 around the drawable update, sub 6 / 7 around each submesh draw),
 // u3x_ring_reg (sub 5, the spawner tint hook: only counted), u3x_ring_tick (per frame: the boot.log line).
@@ -50797,13 +51061,11 @@ XP_FN int anim16(uintptr_t base, uint64_t *r, bool write) {
     return 1;
 }
 
-// v7.287 (spec coop_mon_glass.md): the co-op Monastery church windows. The level script sends the glass event
-// 0x7108e327 to the music script object (id 0x6849efd8) with net-send-event, which queues it for the other machines
-// only (0x6b8890 with flag 0), so the sending machine never plays the glass, and in a solo game nobody does. For exactly
-// that event and target the helper runs the sender as it is (the other machines get their copy as before), then hands
-// the same event to the local object the way the game's host delivery of net-send-event-to-host does: the object found
-// by its id, skipped when missing or when its flag word +0x40 has bit 4; current process = the object for the call of
-// its event handler (virtual +0x80, third argument 0), then the old one back. Every other call runs as it is.
+// v7.287 (spec coop_mon_glass.md): the glass of the windows in the co-op Monastery church, for everybody. The level sends its
+// event 0x7108e327 only to the other machines, so the player whose machine sends it saw nothing, and alone nobody did. For
+// exactly this event and its target (0x6849efd8) the helper sends it as before and then also gives it to the object on this
+// machine (event handler: virtual +0x80, third argument 0, with the object as the current process), unless the object is
+// missing or its flag word +0x40 has bit 4. Every other call runs as it is.
 // r = the saved registers of the entry stub (sub 41): rdi = the script event (its event id at +0), rsi = the target id,
 // rdx = the flag (low byte; 0 = to the other machines).
 XP_FN int glass_local(uintptr_t base, uint64_t *r) {
@@ -59910,32 +60172,17 @@ NG_FN void u3x_netgo_tick(void) { netgo307::roll(); }
 // ===== v7.307 netgo end =====
 
 // ===== v7.308 solo key: a let-go church key keeps counting as held in a one-player Co-op Adventure =====
-// Behaviour (described from the level script and the game's handling, not copied):
-//  * Monastery church keys (state script ss-mon-church-key-1, objects church-temp-key-n-1 / church-temp-key-s-1): a
-//    player hanging from a key pulls it down and the key tells the puzzle controller (ss-mon-church-key-controller,
-//    boolean per key) that it is down; the controller opens the way once both keys are down at the same time. When the
-//    player lets go, the key gets the "released" event and starts a 0.8 s timer. When the timer runs out it asks the
-//    native net-get-player-edge-object for coop-0, coop-1 and coop-2 (the native answers the name of the object whose
-//    edge that hero holds, edge facing up) and goes back up ("off-key", boolean false) unless one answer is the key.
-//    The PS3 1.19 and PS4 scripts are the same; so are the two natives (PS3 0x37a01c, PS4 0x79f320): hero -> player
-//    process -> the edge reference of its climbing controller -> facing-up test -> owner name. Neither looks at whether
-//    the player still hangs.
-//  * PS3 1.19 + the RPCS3 "Solo Co-Op Patch" (owner's report): the lone player lets go of a key and it stays down, so
-//    one player pulls both keys one after the other. None of the patch's 11 writes touches the key, the script or the
-//    native (start / end checks, the booster list, the custom-game list, a debug-print byte and an assert return), so
-//    the key can only stay down when the native still finds the key in the player's last edge reference 0.8 s after
-//    the let-go (the PS3 hang-exit code 0x442a10 / 0x448b88 sends "released" and leaves that reference as it is).
-//  * PC: the edge reference is empty right after the let-go (helper mk03 log 2026-12-03: frame 26084, edge 0, the
-//    frame after the hang state), the native answers nothing and the key goes back up: one player cannot solve it.
+// In the Monastery church two keys must be down at the same time. A key goes up again 0.8 s after a player lets go of it,
+// unless a hero still holds it; the key asks net-get-player-edge-object for each hero, which answers the object whose edge
+// that hero holds. On PC that answer is empty right after the let-go, so one player alone could not solve it. On PS3 with the
+// Solo Co-Op Patch of RPCS3 the key stays down.
 // v7.308, only in a net game with exactly one player in it whose character is a co-op hero (coop-drake / coop-chloe /
 // coop-sullivan); with 2 or 3 players, in other modes and outside a net game nothing changes and nothing is kept:
-//  * every frame (solo co-op switch, from u3x_solo_patch_tick): while the player's edge reference holds an edge, the
-//    answer the native would give for it (owner name if facing up, else 0) is kept; with an empty reference (let go,
-//    standing, falling) the last one stays. So the kept answer is the last edge taken, as the PS3 reference keeps it.
-//  * the native's record (0x1b7efc0, script name net-get-player-edge-object, linked at the script manager init) points
-//    at u3x_solo_key_native: the game's native runs as before; only when it answers nothing, the asked hero is the lone
-//    player's character and an answer is kept, the kept answer is returned. The only script that calls this native is
-//    the church key, so nothing else sees a difference.
+//  * every frame (solo co-op switch, from u3x_solo_patch_tick) the edge the player holds is remembered (the object's name when
+//    the edge faces up, else 0). After the let-go the last one stays.
+//  * the script function (record 0x1b7efc0, game code 0x79f320) goes to u3x_solo_key_native: the game's answer counts; only
+//    when it is empty and the lone player's character is asked for, the remembered one is given. Only the church key asks
+//    this, so nothing else changes.
 //  * boot.log "U3MP v7.308 solo key:" lines (at most 200): "native linked" / "native NOT linked (record sid ..)" once at
 //    the first solo co-op frame, "edge of <hero> now <owner>" when the kept answer changes, "let-go check of <hero>:
 //    kept <owner>" when the native's empty answer was replaced (a dropped key stayed down).
@@ -60311,16 +60558,12 @@ PMT_FN int u3x_met_tab_click(uintptr_t base, void *s, const int32_t *ev, uint8_t
 // ===== players-met end =====
 
 // ===== splitscreen (night 2026-12-10): the guest row's rank badge; per-screen state in the log =====
-// 1. The lobby party list's rank badge for a split-screen guest row. PS3 1.19's party list (0x35350c, request 4, the rank
-//    badge column 0xf5a294f3) answers every row, the guest row included, with a rank word read from the member's lobby
-//    data by 0x37f8cc(data, user), user 1 for the guest row: the level byte at +0xe + user, and the legacy byte +0x10
-//    and the paw byte +0xd, both from their high nibble for user 1. The word is level | legacy level (bits 0..2) << 16 |
-//    paw (bit 0) << 30 | all five co-op stars (legacy bit 3) << 31 (0x2590d4). The lobby data builder (PS3 0x32b1f8,
-//    PS4 0x74c980) fills the guest's fields from profile 1. The helper's list answered nothing for a guest row, so
-//    the second player's row showed no badge: no level, no prestige.
-//    This PC's guest row takes profile 1's rank word from native 21, as this PC's own row takes profile 0's (a PS4
-//    lobby data block's +0xd is no paw). Another member's guest row reads the block as PS3 does; the paw counts only
-//    in a block without the helper's stamp (a PS3's), as for the member's own row (u3x_member_rank).
+// 1. The second player's row in the lobby's party list had no rank badge, because the helper's list answered nothing for a
+//    guest row. The badge is one word: level | legacy level (bits 0..2) << 16 | paw (bit 0) << 30 | all five co-op stars
+//    (legacy bit 3) << 31. In a member's lobby data the guest has the level at +0xf and the upper halves of the bytes +0x10
+//    (legacy) and +0xd (paw). This PC's guest row takes the word of profile 1 from native 21, as its own row takes profile
+//    0's. Another member's guest row is read from his lobby data; the paw counts only for a player on PS3 (data without the
+//    helper's stamp), as in the member's own row (u3x_member_rank).
 // 2. While a split-screen net game runs, about once a second: one boot.log line whenever a screen's state changes
 //    (its local net player record: joined, dead, user number, whether the screen has a character, and whether each
 //    camera list has a camera for the screen), at most 24 lines per run. A test log then shows whether a black game
@@ -60434,20 +60677,18 @@ U3X_FN [[clang::minsize]] void tick(uintptr_t base, Log log) {
 // ===== splitscreen end =====
 
 // ===== custom-team-change: Change Team (R2) and match-start team lines for boot.log =====
-// Report (2026-12-10): in a Custom Game the players could not change team after the game type went from a co-op type
-// (one team) to a team type. Compared with PS3 1.19 the lobby path does the same: the Change Team widget (PS4
-// 0x754d30 = PS3 0x341140) takes the team count of the net game's type from the rules table (0xf985c7b6 +0xc) and acts
-// on R2 only above 1; its choice count (0x7210a0 = PS3 0x313e7c) follows the type as well; the type change (0x7511f0 =
-// PS3 0x355d9c), the game type list (helper m04) and the guest's selection follow keep no co-op state. So the cause is
-// not known yet; these lines record what decides it (no behaviour change):
+// Report (2026-12-10): in a Custom Game the players could not change team after the game type went from a co-op type (one
+// team) to a team type. The cause is not known yet: Change Team (0x754d30) works when the type has more than one team (rules
+// table 0xf985c7b6 +0xc), and nothing in the lobby is known to keep a co-op state. These lines record what decides it; they
+// change nothing:
 //  - lobby: one line whenever the team choice (profile +0x77c) or anything the R2 press depends on changes: game type,
 //    team count of the type, choice count, co-op byte, popup, the two menu-user bytes, menu mode, the team byte of this
 //    PC's party data (+9) and the team of its net player record (+0x21c); also the NetMenuHost slot the widget reads (the
 //    one whose type is the net game's type, else slot 0: slot count, slot used, its type and that type's team count);
 //  - match start (slot 11): each net player record of the match: made now or kept from the last match, team, choice
-//    (+0x364, from the player's info), info received (+0x365), team given (+0x367). PS3 1.19 sets every room member's
-//    record to "no team" and "no info" at this step and asks the member for its info again (0x2bc67c, state 0x11);
-//    PS4 and the helper do that only for records made new, so a kept record would start with the last match's choice.
+//    (+0x364, from the player's info), info received (+0x365), team given (+0x367). PS3 1.19 starts every record without team
+//    and info at this step; PS4 and the helper do that only for new records, so a kept one would start with the last match's
+//    choice.
 // At most 200 lines per run.
 #define CTC_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D
 #define CTC_RO [[gnu::section(".rodata.d")]]
@@ -60552,23 +60793,18 @@ CTC_FN void u3x_ctc_start(uintptr_t base, const uint8_t *rec, int made) {
 // ===== custom-team-change end =====
 
 // ===== ffa-grenade: grenade event diagnostic (events to and from PC players) =====
-// In a three-PC Free-for-All some thrown grenades did not go off. That match's counts show no lost event: every
-// EmitGrenade (8) ended in a GrenadeExplode (9) or a throw-back accept (12), and PS4's handlers of 8 / 9 / 10 / 11 / 12
-// do what PS3 1.19's do. What the counts cannot show is the grenade's state on each machine when its 9 is written or
-// read. How a grenade goes off (PS4 image offsets):
-//  * the owner's grenade at the end of its fuse (0xd65e90): when its explosion definition (name id at grenade +0x434,
-//    found by 0x11f2e30) is missing or the definition's +0x54 is 0, nothing explodes and a 9 without hits is sent;
-//    otherwise the explosion runs there and its process sends the 9 with the hits;
-//  * a 9 that arrives (0x6f6b10): the grenade is found by the event's id (+0x1c) in the process table (0x11a30a0 on
-//    0x1b37610) and told to explode (message 0x313722e2, handled by 0xd65a80 under the same definition check); when it
-//    is not found, a remote grenade is made for the id and told to explode, and the id is kept in the eight slots at
-//    0x17d1abc so that a later 8 for it is skipped. Damage comes from the hit lists (counts +0x90, +0x10c);
-//  * an 8 that arrives (0x6f9a20) makes the remote grenade, unless its id is in those slots (the slot is cleared).
+// In a three-PC Free-for-All some thrown grenades did not go off, although no event was lost: every EmitGrenade (8) ended in a
+// GrenadeExplode (9) or a throw-back accept (12). These lines show the grenade's state on each machine when its 9 is written
+// or read. To read them:
+//  * a grenade without its explosion definition (name id at grenade +0x434, or +0x54 of the definition 0) does not explode;
+//    its 9 has no hits;
+//  * a 9 for a grenade that is not there (id at +0x1c) makes the grenade first, and the id is kept in the eight places at
+//    0x17d1abc, so that a later 8 for it is skipped. The damage comes from the hit lists (counts +0x90, +0x10c).
 // boot.log lines "U3MP ffa-grenade: " (at most 3000 per run of the game, about 150 a match):
 //  "8 out id <id> weapon <n> grenade <0|1> def <name> <0|1> boom <0|1>": once per own grenade id, before its first
 //    Write (weapon = the event's weapon number, +0x44; grenade = found by id; def = its definition found; boom = the
-//    explosion would be shown). The thrower's grenade is checked here because it is gone by the time its 9 is written
-//    (the fuse end marks it dead, 0xd666d0, and the 9 is a queued event), so "9 out" always says "grenade 0";
+//    explosion would be shown). The thrower's grenade is checked here because it is gone by the time its 9 is written,
+//    so "9 out" always says "grenade 0";
 //  "9 out id <id> hits <a> <b> grenade <0|1> [def ...] had 8 <0|1> ticks <t>": once per id, before its first Write
 //    (had 8 = an "8 out" was seen for the id; ticks = 1/300 s since it);
 //  "9 in id ..." the same after a PC player's 9 is read, before the game handles it (its turn can come later: an 8
@@ -60577,7 +60813,7 @@ CTC_FN void u3x_ctc_start(uintptr_t base, const uint8_t *rec, int made) {
 //  "8 in id <id> weapon <n> late list <n> skip <0|1>" for every 8 read from a PC player;
 //  "id <id>: 8 in, no 9 after 15 s, grenade <0|1>" (checked at each grenade event): grenade 0 = the copy is gone
 //    (a throw-back accept kills it, a re-throw gives it a new id), grenade 1 = a live grenade that never got its 9.
-// The process lookup is the one the v7.307 netgo lines already make while a packet is read (0x11a30a0 on 0x1b37610).
+// A grenade is looked up by its id with 0x11a30a0 on 0x1b37610, as the v7.307 netgo lines do while a packet is read.
 // Nothing in the game changes: a Write runs as before (0 returned); a Read is called here (the same function and
 // arguments, its result returned as the function's) so its fields can be read after it. A PS3 player's events keep the
 // u3x_xp_hook path (subs 12..15); a PC player's come here (12 EmitGrenade Write, 13 its Read, 14 / 15 GrenadeExplode).
@@ -60717,16 +60953,10 @@ extern "C" FG_FN int u3x_ffa_grenade(uintptr_t base, uint64_t *r, uint32_t sub) 
 // ===== custom-team-r2: what the Change Team (R2) label shows, for boot.log =====
 // Report (2026-12-10): in a Custom Game lobby, after the host picks a co-op type and then a team type again, the
 // "|R2| Change Team" label under the party box is gone until the players leave Custom Games and come back.
-// What is known (PS4 1.00 menu engine, PS3 1.19 for comparison):
-//  - The label (style 0, PS4 class 0x5d8e20) asks its source for the text (op 1) on every frame, both when the page
-//    lays out (measure 0x5dbd00: no text = size 0) and when it draws (0x5da090: no text = nothing drawn). The page lays
-//    out every frame from the draw path (0x628b90 / 0x629090 -> 0x624500) and draws every control. Neither keeps the
-//    answer, so the label shows again as soon as the source answers a text.
-//  - The source is the Change Team widget (PS4 0x754d30, PS3 0x341140): text 0x6a136d85 only while the menu mode is 2
-//    (0x17d603c) and the team count of the net game's type (rules 0xf985c7b6 +0xc, through the NetMenuHost slot of that
-//    type, else slot 0) is above 1. The helper runs it from r2_team_source and answers "" without running it outside
-//    mode 2. The lines of the custom-team-change block are written only when the widget ran its input (op 9), so they
-//    cannot show the mode-2 gate or the answer the label got.
+// The label asks for its text every frame, so it shows again as soon as there is one. The text (0x6a136d85) comes from the
+// Change Team widget 0x754d30, and only while the menu mode 0x17d603c is 2 and the game type has more than one team. The
+// helper runs the widget from r2_team_source and answers "" by itself outside mode 2. The lines of the custom-team-change
+// block come only when the widget got a press (op 9), so they cannot show which answer the label got.
 // This block writes one line whenever the label's answer changes: text given or not, the widget ran or the helper's
 // gate answered, menu mode, game type and its team count, and the label control on the lobby page (found by its
 // source) with its laid-out rect (+0x90: x, y, width, height), flags (+0xa8) and alpha (+0xac). No behaviour change.
@@ -60798,14 +61028,12 @@ CTR_FN void u3x_ctr_text(uintptr_t base, void *s, const int32_t *event, int ran)
 // ===== custom-team-r2 end =====
 
 // ===== splitscreen display layout (2026-12-12) =====
-// PS3 1.19's frame loop applies the display's requested layout once per frame, just before the net game manager
-// compares the layout it wants with the current one: current = the override when one is set, else the requested
-// layout, and both screens' render settings start again when it changes. The PS4 game still requests the layout there
-// (1 = one view, 2 = split-screen) and re-arms the manager's three-frame black hold for as long as the current layout is
-// not the wanted one, but it has no applying step, so in a split-screen match the hold never ran out and the picture
-// stayed black; with a layout left at 2 the lobby would do the same after the match. This is that step.
-// Only the two layouts the frame loop asks for are applied: the PS4 game also requests other values in places it never
-// applied them, and PS3's rule that a stereoscopic layout becomes one view without a 3D display has nothing to act on.
+// A split-screen match on PS4 stayed black: the game asks for the split layout (1 = one view, 2 = split-screen) and shows
+// black until it is the current one, but nothing makes it current. This step does, once per frame just before the net game
+// manager compares the two: current = the override when one is set, else the requested layout, and both screens' render
+// settings start again when it changes. After the match the same step brings the single view back.
+// Only these two layouts are applied. The game also asks for other values in places where they were never applied, and PS3's
+// rule for 3D displays has nothing to act on.
 namespace split_layout {
 constexpr uintptr_t DISPLAY = 0x18c6280;          // int32: [0] current layout, [1] override, [2] requested
 constexpr uintptr_t FN_RESET_SETTINGS = 0x12211d0;   // both screens' render settings start again, as on PS3
@@ -60934,31 +61162,15 @@ U3X_FN [[clang::minsize]] void u3x_vc_ps3_in(uint32_t index, uint32_t count) {
 #define LU_FN [[gnu::section(".text.d"), gnu::noinline, clang::minsize]]   // region D
 #define LU_RO [[gnu::section(".rodata.d")]]
 namespace lobby_lineup {
-constexpr uintptr_t SCENE = 0x17bba90, SLOT_HANDLES = 0x1570, CLOCK = 0x1b24b98, CLOCK_NOW = 0x114;
-constexpr uintptr_t FN_REQUEST_FINAL_STATE = 0xfcd4d0;   // base state layer: request a transition by its final state
-constexpr uintptr_t FN_SIMPLE_PLAY = 0xfc6590;           // simple layer: play an animation
-constexpr uintptr_t C_CLASS = 0x30, C_ID = 0x7c, C_PLACE = 0xb0, C_ANIM = 0x138, C_TIMER = 0x288c, C_MENU = 0x2d00,
-                    C_IDLE = 0x2d08;
-constexpr uintptr_t AC_COUNT = 0x20, AC_LAYERS = 0x28, L_ID = 0, L_PTR = 8, L_ON = 0x14, L_STRIDE = 0x20;
-constexpr uintptr_t SL_TYPE = 8, SL_NEWEST = 0x48, SL_COUNT = 0x84, SL_LOCK = 0x38, SL_TARGET = 0x24, SL_TIME = 0x2c,
-                    SL_TIME2 = 0x28, SL_FROM = 0x30, SL_NOW = 0x20, SL_MODE = 0x34, A_ID = 0x68;
-constexpr uintptr_t BL_COUNT = 0x5fc, BL_LIST = 0x5e8, I_STATE = 0x88;
-constexpr uint32_t CLASS_NET_CHARACTER = 0xf2c86c22u, MENU_FLAG = 4, LAYER_BASE = 0x7339d08cu,
-                   LAYER_HANDS = 0x2dcf3713u, SIMPLE_LAYER = 1, SLOTS = 4;
-// base state -> hands animation (name ids): front-end-idle2 / front-end-idle3 -> loadout-idle-nw-02--hands,
-// front-end-idle-low2 -> loadout-idle-low-nw-02--hands, front-end-idle-low -> loadout-idle-low-nw--hands
-constexpr uint32_t IDLE2 = 0x1db12626u, IDLE3 = 0x19703b91u, IDLE_LOW = 0xa543fb96u, IDLE_LOW2 = 0x78a1fd9bu,
-                   HANDS_02 = 0x96d39916u, HANDS_LOW_02 = 0x8247a76du, HANDS_LOW = 0x0019a47eu;
-constexpr uint32_t F_TENTH = 0x3dcccccdu, F_0_3 = 0x3e99999au, F_UNSET = 0x7fccccccu;
+constexpr uintptr_t SCENE = 0x17bba90, SLOT_HANDLES = 0x1570;
+constexpr uintptr_t C_CLASS = 0x30, C_ID = 0x7c, C_MENU = 0x2d00;
+constexpr uint32_t CLASS_NET_CHARACTER = 0xf2c86c22u, MENU_FLAG = 4, SLOTS = 4;
 struct State {
     uint32_t id[SLOTS];       // the character the slot held last frame (its process id)
     uint8_t running[SLOTS];   // PS3's "first Update done" flag of that character's front-end state
     uint8_t logged[SLOTS];    // boot.log lines written for that character: 1 = seen, 2 = in its idle
-    uint32_t lines;           // boot.log lines in this run (at most MAX_LINES)
+    uint32_t lines;           // boot.log lines in this run (at most 64)
 };
-constexpr uint32_t MAX_LINES = 64, NOT_QUEUED = 0xffffffu;
-LU_RO const char t_seen[] = "U3MP line-up: slot ", t_enter[] = " character, entrance ", t_idle[] = ", idle ",
-    t_in_idle[] = " character is in its idle ";
 U3X_BSS State st;
 U3X_BSS volatile uint32_t lu_d[4];
 
@@ -60969,98 +61181,142 @@ LU_FN uint8_t *live(const uint8_t *handle) {
     return *slot;
 }
 
-// the animation control's layer `id` (an enabled entry), or null
-LU_FN uint8_t *layer(const uint8_t *anim, uint32_t id) {
-    const uint32_t n = rd<uint32_t>(anim, AC_COUNT);
-    const uint8_t *e = rd<const uint8_t *>(anim, AC_LAYERS);
-    if (!e) return nullptr;
-    for (uint32_t i = 0; i < n; i++, e += L_STRIDE)
-        if (rd<uint8_t>(e, L_ON) && rd<uint32_t>(e, L_ID) == id) return rd<uint8_t *>(e, L_PTR);
+}  // namespace lobby_lineup
+// December 2026, written from spec/S14_late_join.md only; copy: reimpl2/S14/part.cpp
+// ===== r2 begin late-join/part.cpp (4 of 4: lobby line-up) =====
+// ---------------------------------------------------------------------------------------------------------------------
+// 4. A team mate in the lobby line-up goes from the entrance into the idle pose, with the hands that belong to it.
+
+extern "C" void u3h_boot_line(uintptr_t base, const char *line);
+
+namespace lobby_lineup {
+namespace update_part {
+
+constexpr uintptr_t PLAY = 0xfc6590, REQUEST_STATE = 0xfcd4d0, CLOCK = 0x1b24b98;   // image offsets
+constexpr uint32_t BASE_LAYER = 0x7339d08c, HANDS_LAYER = 0x2dcf3713;               // name ids
+constexpr uint32_t NOTHING_QUEUED = 0xffffff;
+constexpr uint32_t TENTH = 0x3dcccccd, THREE_TENTHS = 0x3e99999a, NOT_GIVEN = 0x7fcccccc;   // float bits
+constexpr uint32_t MOST_LINES = 64;
+enum : uint8_t { SEEN = 1, IDLE = 2 };   // bits of st.logged
+
+LU_RO const char slot_text[] = "U3MP line-up: slot ";
+LU_RO const char entrance_text[] = " character, entrance ";
+LU_RO const char idle_text[] = ", idle ";
+LU_RO const char in_idle_text[] = " character is in its idle ";
+
+// the layer with this name id, or null
+[[gnu::always_inline]] inline uint8_t *find_layer(const uint8_t *control, uint32_t name) {
+    const uint8_t *entry = rd<const uint8_t *>(control, 0x28);
+    if (!entry) return nullptr;
+    for (uint32_t left = rd<uint32_t>(control, 0x20); left; --left, entry += 0x20)
+        if (entry[0x14] && rd<uint32_t>(entry, 0) == name) return rd<uint8_t *>(entry, 8);
     return nullptr;
 }
 
-LU_FN uint32_t hands_for(uint32_t state) {
-    if (state == IDLE2 || state == IDLE3) return HANDS_02;
-    if (state == IDLE_LOW2) return HANDS_LOW_02;
-    if (state == IDLE_LOW) return HANDS_LOW;
+// the name id of the state the character is in, 0 = none
+[[gnu::always_inline]] inline uint32_t current_state(const uint8_t *layer) {
+    if (!layer || !rd<uint32_t>(layer, 0x5fc)) return 0;
+    const uint8_t *const *const states = rd<const uint8_t *const *>(layer, 0x5e8);
+    return states && states[0] ? rd<uint32_t>(states[0], 0x88) : 0;
+}
+
+// the name id of the hands animation for an idle pose, 0 = this state has none
+[[gnu::always_inline]] inline uint32_t hands_for(uint32_t state) {
+    if (state == 0xa543fb96) return 0x0019a47e;                          // idle-low
+    if (state == 0x78a1fd9b) return 0x8247a76d;                          // idle-low2
+    if (state == 0x19703b91 || state == 0x1db12626) return 0x96d39916;   // idle3 and idle2 share one
     return 0;
 }
 
-LU_FN void update(uintptr_t base, uint8_t *ch, uint32_t k) {
-    uint8_t *anim = rd<uint8_t *>(ch, C_ANIM);
-    if (!anim) return;
-    uint8_t *base_layer = layer(anim, LAYER_BASE);
-    // 1. the idle: from the second Update after the entrance (Enter sets the timer), while the timer is set and has
-    //    run out
-    const int32_t timer = rd<int32_t>(ch, C_TIMER);
-    if (!st.running[k]) {
-        if (timer > 0) st.running[k] = 1;
-    } else {
-        const uint8_t *clock = at<const uint8_t *>(base + CLOCK);
-        const uint32_t idle = rd<uint32_t>(ch, C_IDLE);
-        if (base_layer && clock && idle && timer > 0 && timer <= rd<int32_t>(clock, CLOCK_NOW)) {
-            alignas(16) uint64_t place[12];   // the character's placement (0x60 bytes) as the transition's parameters
-            for (uint32_t i = 0; i < 12; i++)   // (no memcpy call)
-                *static_cast<volatile uint64_t *>(&place[i]) = rd<uint64_t>(ch, C_PLACE + uintptr_t(i) * 8);
-            const uint64_t queued = game_call<uint64_t>(base + FN_REQUEST_FINAL_STATE, static_cast<void *>(base_layer),
-                                                         idle, static_cast<void *>(place), uint64_t{0});
-            if (static_cast<uint32_t>(queued) != NOT_QUEUED) lu_d[1] += 1;
-        }
-    }
-    uint32_t state = 0;   // the base layer's current state
-    if (base_layer && rd<uint32_t>(base_layer, BL_COUNT)) {
-        const uint8_t *const *list = rd<const uint8_t *const *>(base_layer, BL_LIST);
-        if (list && list[0]) state = rd<uint32_t>(list[0], I_STATE);
-    }
-    // boot.log: once when the character is first seen, once when it has reached its idle (a log with the first line
-    // and never the second = the idle transition is missing from the loaded animation data)
-    const uint32_t idle_id = rd<uint32_t>(ch, C_IDLE);
-    if (!(st.logged[k] & 1) && st.lines < MAX_LINES) {
-        st.logged[k] |= 1;
-        st.lines++;
-        Line l;
-        l.s(t_seen).d(k).s(t_enter).x(rd<uint32_t>(ch, C_IDLE - 4), 8).s(t_idle).x(idle_id, 8);
-        u3h_boot_line(base, l.z());
-    }
-    if (!(st.logged[k] & 2) && idle_id && state == idle_id && st.lines < MAX_LINES) {
-        st.logged[k] |= 2;
-        st.lines++;
-        Line l;
-        l.s(t_seen).d(k).s(t_in_idle).x(idle_id, 8);
-        u3h_boot_line(base, l.z());
-    }
-    // 2. the hands layer follows the base layer's idle
-    uint8_t *hands = layer(anim, LAYER_HANDS);
-    if (!hands || rd<uint32_t>(hands, SL_TYPE) != SIMPLE_LAYER) return;
-    const uint32_t want = hands_for(state);
-    if (want) {
-        const uint8_t *newest = rd<const uint8_t *>(hands, SL_NEWEST);
-        if (!rd<uint32_t>(hands, SL_COUNT) || !newest || rd<uint32_t>(newest, A_ID) != want) {
-            alignas(16) uint32_t req[0x90 / 4];   // the game's own hands request (0x6a1615), phase 0.0
-            for (uint32_t i = 0; i < 0x90 / 4; i++) *static_cast<volatile uint32_t *>(&req[i]) = 0;   // (no memset call)
-            req[0x00 / 4] = 2;
-            req[0x08 / 4] = F_TENTH;
-            req[0x0c / 4] = F_ONE;
-            req[0x20 / 4] = F_UNSET;
-            req[0x24 / 4] = F_UNSET;
-            req[0x5c / 4] = F_ONE;
-            req[0x7c / 4] = F_ONE;
-            req[0x84 / 4] = F_0_3;
-            req[0x88 / 4] = 2;
-            game_call<uint64_t>(base + FN_SIMPLE_PLAY, static_cast<void *>(hands), want, static_cast<void *>(req));
-            lu_d[2] += 1;
-        }
-    }
-    // fade the hands layer in to 1.0 over 0.1 s (the game's own inline fade, 0x6a16c6)
-    if (rd<uint8_t>(hands, SL_LOCK)) return;
-    if (rd<uint32_t>(hands, SL_TARGET) == F_ONE && rd<uint32_t>(hands, SL_TIME) == F_TENTH) return;
-    *reinterpret_cast<uint32_t *>(hands + SL_TARGET) = F_ONE;
-    *reinterpret_cast<uint32_t *>(hands + SL_TIME) = F_TENTH;
-    *reinterpret_cast<uint32_t *>(hands + SL_MODE) = 1;
-    *reinterpret_cast<uint32_t *>(hands + SL_TIME2) = F_TENTH;
-    *reinterpret_cast<uint32_t *>(hands + SL_FROM) = rd<uint32_t>(hands, SL_NOW);
+// the name id of the newest animation on the hands layer, 0 = none
+[[gnu::always_inline]] inline uint32_t newest_animation(const uint8_t *hands) {
+    const uint8_t *const animation = rd<const uint8_t *>(hands, 0x48);
+    return animation && rd<uint32_t>(hands, 0x84) ? rd<uint32_t>(animation, 0x68) : 0;
 }
+
+[[gnu::always_inline]] inline void play(uintptr_t base, uint8_t *hands, uint32_t animation) {
+    alignas(16) uint32_t request[0x90 / 4];
+    __builtin_memset_inline(request, 0, sizeof request);
+    request[0x00 / 4] = 2;
+    request[0x08 / 4] = TENTH;   // seconds to blend in
+    request[0x0c / 4] = F_ONE;
+    request[0x20 / 4] = NOT_GIVEN;
+    request[0x24 / 4] = NOT_GIVEN;
+    request[0x5c / 4] = F_ONE;
+    request[0x7c / 4] = F_ONE;
+    request[0x84 / 4] = THREE_TENTHS;
+    request[0x88 / 4] = 2;
+    game_call<uint64_t>(base + PLAY, static_cast<void *>(hands), animation, static_cast<const void *>(request));
+    lu_d[2] = lu_d[2] + 1;
+}
+
+// the hands layer comes up to full strength, unless it is locked or already on its way
+[[gnu::always_inline]] inline void show_hands(uint8_t *hands) {
+    if (hands[0x38] || (rd<uint32_t>(hands, 0x24) == F_ONE && rd<uint32_t>(hands, 0x2c) == TENTH)) return;
+    *reinterpret_cast<uint32_t *>(hands + 0x30) = rd<uint32_t>(hands, 0x20);   // from the strength of now
+    *reinterpret_cast<uint32_t *>(hands + 0x24) = F_ONE;                       // to full strength
+    *reinterpret_cast<uint32_t *>(hands + 0x28) = TENTH;                       // seconds left
+    *reinterpret_cast<uint32_t *>(hands + 0x2c) = TENTH;                       // seconds in all
+    *reinterpret_cast<uint32_t *>(hands + 0x34) = 1;                           // curve
+}
+
+// the entrance time is set, was already set in an earlier frame, and is over
+[[gnu::always_inline]] inline bool entrance_over(uintptr_t base, const uint8_t *ch, uint32_t k) {
+    const int32_t end = rd<int32_t>(ch, 0x288c);
+    if (end <= 0) return false;
+    if (!st.running[k]) {
+        st.running[k] = 1;
+        return false;
+    }
+    const uint8_t *const clock = at<const uint8_t *>(base + CLOCK);
+    return clock && end <= rd<int32_t>(clock, 0x114);
+}
+
+// true once for each line of a character, as long as the log has room
+[[gnu::always_inline]] inline bool may_log(uint32_t k, uint8_t which) {
+    if ((st.logged[k] & which) || st.lines >= MOST_LINES) return false;
+    st.logged[k] = static_cast<uint8_t>(st.logged[k] | which);
+    st.lines += 1;
+    return true;
+}
+
+[[gnu::always_inline]] inline void frame(uintptr_t base, uint8_t *ch, uint32_t k) {
+    const uint8_t *const control = rd<const uint8_t *>(ch, 0x138);
+    if (!control) return;
+    uint8_t *const layer = find_layer(control, BASE_LAYER);
+    const uint32_t state = current_state(layer);
+    const uint32_t idle = rd<uint32_t>(ch, 0x2d08);
+
+    if (may_log(k, SEEN)) {
+        Line line;
+        line.s(slot_text).d(k).s(entrance_text).x(rd<uint32_t>(ch, 0x2d04), 8).s(idle_text).x(idle, 8);
+        u3h_boot_line(base, line.z());
+    }
+    if (idle && state == idle && may_log(k, IDLE)) {
+        Line line;
+        line.s(slot_text).d(k).s(in_idle_text).x(idle, 8);
+        u3h_boot_line(base, line.z());
+    }
+
+    if (entrance_over(base, ch, k) && layer && idle) {
+        const uint64_t queued = game_call<uint64_t>(base + REQUEST_STATE, static_cast<void *>(layer), idle,
+                                                    static_cast<const void *>(ch + 0xb0), uint64_t{0});
+        if (static_cast<uint32_t>(queued) != NOTHING_QUEUED) lu_d[1] = lu_d[1] + 1;
+    }
+
+    uint8_t *const hands = find_layer(control, HANDS_LAYER);
+    if (!hands || rd<uint32_t>(hands, 0x08) != 1) return;
+    const uint32_t animation = hands_for(state);
+    if (animation && animation != newest_animation(hands)) play(base, hands, animation);
+    show_hands(hands);   // after the play call, which brings a fade of its own that has to stay
+}
+
+}  // namespace update_part
+
+LU_FN void update(uintptr_t base, uint8_t *ch, uint32_t k) { update_part::frame(base, ch, k); }
+
 }  // namespace lobby_lineup
+// ===== r2 end late-join/part.cpp (4 of 4: lobby line-up) =====
 
 extern "C" {
 // per frame (hook kind 16): the front-end Update of each live line-up character

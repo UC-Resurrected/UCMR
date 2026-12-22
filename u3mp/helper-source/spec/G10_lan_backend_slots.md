@@ -406,24 +406,8 @@ In this order:
    - otherwise read the datagram through a stream over the buffer with position 0 and limit N (so anything read
      past the N received bytes is 0, G07 4.8). Its first byte is the id:
      - **0xc8, a query.** When the sender's address equals the address field of the discovery socket (the own
-       broadcast): nothing; go on with the next datagram. Otherwise build the answer of 3.6 in a local buffer of
-       0x800 bytes (stream limit 0x800) and send it:
-       - A binding is **advertised** when its session pointer is non-null, and the session answers "party
-         session" (3.2: `u3h_lnb_call(session, 0)`, low 8 bits non-zero), and its room server is running. The
-         three tests are made in this order and stop at the first that fails.
-       - First pass over the four bindings in ascending order: count the advertised ones. Write the id byte
-         0xc9, then the count as a 4-byte field.
-       - Second pass over the four bindings in ascending order, testing "advertised" again (so the session's
-         entry 0 is called twice per attached session and query: once in each pass). For each advertised binding
-         write one room record: the low 16 bits of the listening socket's port field (2 bytes); the room
-         server's room id (8 bytes); `u3x_lnb_srv_count` of the room server (2 bytes); the low 16 bits of the
-         room server's capacity (2 bytes); then the 0x80 bytes of the name block (the 0x24 bytes of the backend's
-         name field, then zeros), one byte at a time.
-       - Send: `u3x_sock_sendto(discovery socket, the answer, its length, the sender's address, the sender's
-         port)`; the length is the stream position, limited to the stream limit (5 + 0x8e per record; 0x23d at
-         most, so the limit never applies). The result is ignored. The send-to import is not tested for null
-         here.
-       - eb[74] plus 1 (also when the answer holds no room, and whatever the send returned).
+       broadcast): nothing; go on with the next datagram. Otherwise it is answered as described in `S17_session_bits.md`, 7
+       (written again in December 2026).
      - **0xc9, an answer.** Read the 4-byte record count C. Then for record number 0, 1, 2, … while the record
        number is below C **and** the stream position is below 0x1000 (the buffer size, not the datagram length):
        read one room record (port, room id, connections, capacity as 2 / 8 / 2 / 2 bytes, then the 0x80 block byte

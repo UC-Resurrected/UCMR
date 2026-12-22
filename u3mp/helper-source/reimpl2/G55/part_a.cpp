@@ -14,16 +14,13 @@ constexpr uintptr_t IMAGE_DIRECTORY = 0x1b24bc8;   // pointer to the UI image di
 constexpr uintptr_t FN_TEXTURE = 0x11b89b0;        // (key, index) -> texture handle
 constexpr uintptr_t FN_QUAD = 0xe42310;            // quad draw
 constexpr uint32_t GRADIENT_IMAGE = 0x6e9d9193u;
-constexpr uint32_t FN_START = 0xe5894855u;         // push rbp; mov rbp, rsp
-constexpr uint32_t TAB_BOX = 0x2d;
 
-constexpr uint32_t F_255 = 0x437f0000u, F_INV255 = 0x3b808081u, F_TINY = 0x3a83126fu, F_DARK = 0x3e19999au,
+constexpr uint32_t F_INV255 = 0x3b808081u, 
                    F_HALF = 0x3f000000u;
 
 // diagnostic slots: d[k] and ec[164 + k]
 enum { SEEN, OFF, REFUSED, QUADS, NO_TEXTURE, LAST_COLOUR, LAST_POSITION, LAST_FLAGS };
 
-[[gnu::always_inline]] inline bool usable4(uint64_t v) { return v >= 0x10000u && v < (1ull << 47) && !(v & 3); }
 [[gnu::always_inline]] inline uint32_t *ec() { return reinterpret_cast<uint32_t *>(u3h_ext() + 0x4450); }
 [[gnu::always_inline]] inline void count(int k) {
     u3h_w03_diag()[k] += 1;
@@ -72,8 +69,6 @@ U3X_FN uint32_t gradient_index(uintptr_t base) {
     if (align == 0) return start;
     return f_add(f_mul(f_sub(span, size), F_HALF), start);
 }
-
-[[gnu::always_inline]] inline uint32_t byte_of(uint32_t f) { return static_cast<uint32_t>(f_to_int(f_mul(f, F_255))); }
 
 }  // namespace g55a
 
@@ -138,64 +133,3 @@ U3X_FN void u3x_box_quad(uintptr_t base, uint64_t context, uint64_t texture, con
     note(LAST_FLAGS, flags);
 }
 
-U3X_FN int u3x_box_item(uintptr_t base, const uint64_t *r) {
-    using namespace g55a;
-    const uint64_t item_address = r[7];
-    if (!usable4(item_address)) return 0;
-    const uint8_t *item = reinterpret_cast<const uint8_t *>(item_address);
-    if (rd<uint32_t>(item, 0) != TAB_BOX) return 0;
-    count(SEEN);
-
-    if (!(ext_ea()[240] & 4)) {
-        count(OFF);
-        return 0;
-    }
-    if (!usable4(r[6]) || !usable4(r[3])) {
-        count(REFUSED);
-        return 0;
-    }
-    const uint32_t *style = reinterpret_cast<const uint32_t *>(r[6]);
-    const uint32_t *rect = reinterpret_cast<const uint32_t *>(r[3]);
-    if (at<uint32_t>(base + FN_QUAD) != FN_START || at<uint32_t>(base + FN_TEXTURE) != FN_START) {
-        count(REFUSED);
-        return 0;
-    }
-
-    const uint32_t alpha = style[4];
-    const uint32_t alpha_byte = byte_of(alpha);
-    if (!(alpha_byte & 0xff) || f_less(style[0], F_TINY)) return 1;   // invisible: nothing to draw
-
-    // style[1..3] and style[5] are read where they are used (the box colour again after the mode calls)
-    const bool dark = f_less(style[1], F_DARK) && f_less(style[2], F_DARK) && f_less(style[3], F_DARK);
-    const uint32_t dim = dark ? F_HALF : F_ONE;
-
-    uint32_t x = place(static_cast<int32_t>(r[2]), rect[0], rect[2], rd<uint32_t>(item, 0x3c));
-    uint32_t y = place(static_cast<int32_t>(r[11]), rect[1], rect[3], rd<uint32_t>(item, 0x40));
-    x = f_add(x, style[8]);
-    y = f_add(y, style[9]);
-
-    const uint64_t texture = u3x_gradient_texture(base);
-    if (!texture) {
-        count(NO_TEXTURE);
-        return 1;
-    }
-
-    uint64_t context = r[5];
-    if (u3h_h13_mode() == 1) context = 0;   // experiment: the queued UI pass
-    ec()[175] = context ? 1 : 0;
-
-    const uint32_t shadow = style[5];
-    if (f_less(F_TINY, shadow)) {   // drop shadow
-        uint32_t strength = f_mul(shadow, F_HALF);
-        if (f_less(F_ONE, strength)) strength = F_ONE;
-        const uint32_t a = byte_of(f_mul(f_mul(f_mul(dim, strength), alpha), F_HALF));
-        const uint32_t drop = f_from_int(f_to_int(f_add(shadow, F_HALF)));
-        u3x_box_quad(base, context, texture, item, x, f_add(y, drop), a << 24);
-    }
-
-    const uint32_t red = style[1], green = style[2], blue = style[3];
-    const uint32_t colour = ((byte_of(red) & 0xff) << 16) | ((byte_of(green) & 0xff) << 8) | (byte_of(blue) & 0xff) |
-                            (alpha_byte << 24);
-    u3x_box_quad(base, context, texture, item, x, y, colour);
-    return 1;
-}

@@ -232,18 +232,7 @@ The test of 3.2. Reads nothing.
 
 ### 4.2 `u3x_vis_axis(p, sc, o, out)`
 
-With p, s, o the floats of the three patterns:
-
-1. a = (p − o) · s: the subtraction first, rounded, then the product, rounded.
-2. lo = floor(a), hi = ceil(a): exact, toward −∞ / +∞ to an integral float; a NaN stays a NaN, an infinity stays;
-   no exception is raised or needed. (The old code used the processor's single-precision round instruction in its
-   "down" and "up" modes; any way that gives the same patterns will do.)
-3. For r = lo and then r = hi: q = ((r / s) + o − o) · s, four operations in exactly that order (divide, add the
-   origin, subtract the origin, multiply), each rounded to single precision. These steps must not be simplified
-   away: for large values they change the result.
-4. `out[0]` = q of lo, `out[1]` = q of hi, each converted to a signed 64-bit integer by truncation toward zero; a
-   NaN or a value outside the 64-bit range gives −2^63 (0x8000000000000000). Note that CONVENTIONS.h's `f_to_int`
-   is a 32-bit conversion and is not the same thing.
+Described in `S18_small_rest.md`, 8 (written again in December 2026).
 
 ### 4.3 `u3x_vis_cell(g, c)`
 

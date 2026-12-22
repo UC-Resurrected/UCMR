@@ -18,12 +18,8 @@ int u3x_counter_ring_site(uintptr_t b, const uint64_t *r);
 namespace g47a {
 
 constexpr uint32_t F_ZERO = 0;
-constexpr uint32_t F_HALF = 0x3f000000u;
 constexpr uint32_t F_TEN = 0x41200000u;         // quads of an empty ring at scale 1
 constexpr uint32_t F_THIRTY = 0x41f00000u;      // quads of a full ring at scale 1
-constexpr uint32_t F_TEX_RADIUS = 0x3ee66666u;  // 0.45, the sprite's outer radius in texture units
-constexpr uint32_t F_TWO_PI = 0x40c90fdbu;
-constexpr uint32_t F_HALF_PI = 0x3fc90fdbu;
 constexpr uint32_t F_BYTE = 0x3b808081u;        // 1 / 255
 constexpr int32_t MAX_QUADS = 512;
 
@@ -42,56 +38,6 @@ U3X_FN int32_t quad_count(uint32_t scale, uint32_t p) {
     return f_to_int(f_mul(m, count));
 }
 
-// one corner of a ring quad: on the circle of `radius` round (x, y), texture radius `tex`
-[[gnu::always_inline]] inline void corner(uint32_t *v, uint32_t c, uint32_t s, uint32_t radius, uint32_t tex,
-                                          uint32_t x, uint32_t y, const uint32_t *col, uint32_t alpha) {
-    v[0] = f_madd(c, radius, x);
-    v[1] = f_madd(s, radius, y);
-    v[3] = f_madd(c, tex, F_HALF);
-    v[4] = f_madd(s, tex, F_HALF);
-    v[8] = col[0];
-    v[9] = col[1];
-    v[10] = col[2];
-    v[11] = alpha;
-    for (int i = 12; i < 16; ++i) v[i] = F_ONE;
-}
-
-// draws the ring as n quads; false when the sprite has no texture
-U3X_FN bool draw_quads(uintptr_t b, uint32_t rin, uint32_t rout, uint32_t p, int32_t n, uint32_t depth, uint32_t x,
-                       uint32_t y, const uint8_t *desc, const uint32_t *col) {
-    const uint64_t texture = game_call<uint64_t>(b + FN_TEXTURE, rd<uint64_t>(desc, 0), rd<uint32_t>(desc, 8));
-    if (!texture) return false;
-
-    const uint32_t ratio = f_div(f_mul(rin, F_TEX_RADIUS), rout);
-    const uint32_t sweep = f_mul(p, F_TWO_PI);
-    const uint32_t inv = f_div(F_ONE, f_from_int(n));
-    const uint32_t alpha = f_mul(col[3], at<uint32_t>(b + 0x16eafe0));   // always screen 0's alpha
-
-    for (int32_t i = 0; i < n; ++i) {
-        const uint32_t angle0 = f_madd(inv, f_mul(f_from_int(i), sweep), F_HALF_PI);
-        const uint32_t angle1 = f_madd(inv, f_mul(f_from_int(i + 1), sweep), F_HALF_PI);
-        const uint32_t c0 = u3h_sincos(angle0, 1);
-        const uint32_t s0 = u3h_sincos(angle0, 0);
-        const uint32_t c1 = u3h_sincos(angle1, 1);
-        const uint32_t s1 = u3h_sincos(angle1, 0);
-
-        alignas(16) uint32_t v[68];
-        for (int k = 0; k < 68; ++k) v[k] = 0;
-        corner(v, c0, s0, rin, ratio, x, y, col, alpha);
-        corner(v + 16, c0, s0, rout, F_TEX_RADIUS, x, y, col, alpha);
-        corner(v + 32, c1, s1, rout, F_TEX_RADIUS, x, y, col, alpha);
-        corner(v + 48, c1, s1, rin, ratio, x, y, col, alpha);
-        v[0x40] = depth;
-
-        uint64_t context[6];
-        for (int k = 0; k < 6; ++k) context[k] = 0;
-        uint64_t tex[4];
-        tex[0] = texture;
-        for (int k = 1; k < 4; ++k) tex[k] = 0;
-        game_call<void>(b + FN_QUAD, context, tex, v);
-    }
-    return true;
-}
 
 [[gnu::always_inline]] inline bool starts_as_function(uintptr_t b, uintptr_t offset) {
     return at<uint32_t>(b + offset) == FUNCTION_START;

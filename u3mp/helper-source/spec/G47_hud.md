@@ -144,24 +144,8 @@ counter site calls, eb[211] counter rings drawn, eb[212] refused, eb[213] last c
 4. m = scale when (1.0 - scale) < 0; otherwise 1.0 (scale below 1 or NaN counts as 1).
 5. N = F2I(m * count).
 
-**A.4.2 Ring draw D(b, rin, rout, p, n, depth, x, y, desc, col)**, n from 1 to 512; result "drawn" or "no texture".
-
-1. texture = 0x11b89b0(u64 at desc + 0, u32 at desc + 8). 0: nothing more, result "no texture".
-2. ratio = (rin * 0.45) / rout; sweep = p * 2 pi (the raw p, not the clamped one); inv = 1.0 / I2F(n);
-   alpha = col[3] * (u32 at image 0x16eafe0; always screen 0's word).
-3. For i = 0 .. n - 1, in order:
-   - angle0 = PS(inv, I2F(i) * sweep, pi / 2); angle1 = PS(inv, I2F(i + 1) * sweep, pi / 2).
-   - Four `u3h_sincos` calls in this order: (angle0, 1), (angle0, 0), (angle1, 1), (angle1, 0). They are made for
-     every quad (the values of the previous quad are not reused).
-   - A vertex block (G.4), all 68 words 0 first, then four vertices: 0 = inner radius at angle0, 1 = outer radius
-     at angle0, 2 = outer radius at angle1, 3 = inner radius at angle1. With c, s the cosine and sine of the
-     vertex's angle, R = rin (inner) or rout (outer), T = ratio (inner) or 0.45 (outer):
-     x = PS(c, R, x), y = PS(s, R, y), u = PS(c, T, 0.5), v = PS(s, T, 0.5); colour col[0], col[1], col[2], alpha;
-     four 1.0. Word 0x40 = depth.
-   - One call 0xe42310(context block of six 0, texture block {texture, 0, 0, 0}, the vertex block).
-4. Result "drawn".
-
-The ring starts at angle pi / 2 and covers p of a full turn; each quad covers sweep / n.
+**A.4.2 Ring draw D(b, rin, rout, p, n, depth, x, y, desc, col)**, n from 1 to 512, result "drawn" or "no texture": described in
+`S19_menu_bits.md`, 8 (written again in December 2026).
 
 **A.4.3 `u3x_marker_ring`.** n = N(scale, p). t9[6] = n (as u32); t9[5] = p; t9[8] = scale. n <= 0: return.
 n > 512: t9[7] += 1, return. D(b, scale * 24.0, scale * 33.0, p, n, depth, x, y, desc, col): "no texture":
@@ -456,24 +440,7 @@ pointer stored at image 0x17026b8 + 0x10.
 
 **C.4.2 `u3x_ms_len(a)`.** The number of bytes before the first 0 byte.
 
-**C.4.3 `u3x_ms_itoa(b, v)`.** Writes `v` in decimal at `b`: a '-' first when negative, no leading zeros, "0" for
-0, then a 0 byte (-2147483648 is written in full; at most 12 bytes).
-
-**C.4.4 `u3x_ms_replace(buf, n, tag, rep)`.** Looks for the first place in the text `buf` where `tag` stands
-(positions from 0 upward; an empty tag matches at 0). None: nothing changes. Found at position i: the text
-becomes (the part before i) + `rep` + (the part that followed the tag), written from position i on, where a
-character is written only while its position is below n - 1, and a 0 byte ends the text right after the last
-character written. Two limits to keep: only the first 255 characters of the part that followed the tag are
-kept; and when i itself is n - 1 or more, nothing is added and the 0 byte goes to position i. The lengths of
-`buf`, `tag` and `rep` are taken before anything is written; `rep` never overlaps `buf` in the callers.
-
-**C.4.5 `u3x_ms_icon_find(t, id)`.** `t` = an image table or null. -1 when `t` is null, its entry count is 0 or
-its entries pointer is null; else the index of the first entry (0 .. count - 1) whose id equals `id`, or -1.
-The pointers are tested against null only.
-
-**C.4.6 `u3x_ms_icon(base, id, ic)`.** ic = {id, 1, 0xffffffff}. Directory = the pointer at image 0x1b24bc8; null:
-done. Search (C.4.5) the second table (directory + 0x28): found: ic[2] = the index. Not found: ic[1] = 0 and
-ic[2] = the result of the search in the first table (directory + 0x20), which may be -1 (0xffffffff).
+C.4.3 to C.4.6 are gone with the old message (December 2026).
 
 **C.4.7 `u3x_ms_hud(base, user, txt, type, level, ic)`.** Menu = image 0x17bfa10 when `user` is not 0, else image
 0x17bd080.
@@ -486,38 +453,7 @@ ic[2] = the result of the search in the first table (directory + 0x20), which ma
 4. When the slot is slot 0: the u32 at menu + 0x26a4 = I2F(game clock) / 300.0.
 5. Return 1.
 
-**C.4.8 `u3x_mission_done(base, trk, def)`.** id = the mission id (def + 0, as u32).
-
-1. ms[0] += 1; ms[4] = id.
-2. user = the s32 at trk + 0x1004; not 0 or 1: return.
-3. Profile array pointer (image 0x17dd610) null: return. P = that pointer + 0x7b00 * user. "Done bit" = the
-   completed-mission bit of `id` in P; it exists only for id < 0x400.
-4. When the mission was not done before (id >= 0x400, or its done bit is 0) and the active mission (P + 0x1864)
-   is `id`: the u32 at P + 0x1864, at P + 0x1868 and at P + 0xf4c are set to 0, in this order.
-5. **Cash mission (id < 0x100):**
-   1. 0xf32080(a 0x20-byte buffer, 0x20, cash reward).
-   2. name = `u3x_ms_text(base, name text id)`.
-   3. 0xf32bd0(text system, a 0x80-byte line buffer, 0x80, 0xc423e4f5, name, the cash buffer, null).
-   4. `u3x_ms_hud(base, user, line, 0, 0, {0, 0, 0xffffffff})`; result not 0: ms[1] += 1.
-   5. 0x660fb0(null, user, cash reward); ms[5] += cash reward (as u32).
-   6. Continue at step 7.
-   There is no "already done" test here: a cash mission that reaches this function again shows its line and pays
-   again.
-6. **Reward mission (id >= 0x100):** B = null when the u32 at image 0x17c3b40 + 0x2c is 0; else
-   0x687d30(base + 0x17c3b40, booster id of the entry).
-   - B not null:
-     1. id < 0x400 and its done bit is set: ms[6] += 1, return (nothing more, also no step 7).
-     2. The line buffer (0x80 bytes) = the first 0x7f characters at most of `u3x_ms_text(base, 0x065ba916)`.
-     3. The number text = `u3x_ms_itoa` of (level number of the entry + 2).
-     4. `u3x_ms_replace(line, 0x80, "[A]", number text)`; `u3x_ms_replace(line, 0x80, "[B]", "0")`;
-        `u3x_ms_replace(line, 0x80, "[TEXT]", u3x_ms_text(base, u32 at B + 8))`, in this order (the text call of
-        the third comes after the second replacement).
-     5. `u3x_ms_icon(base, u32 at B + 0x28, icon)`.
-     6. `u3x_ms_hud(base, user, line, 0x2e, level number + 1, icon)`; result not 0: ms[2] += 1.
-   - Then, with or without B: id >= 0x400: return.
-7. The done bit of `id` is set in P; ms[3] += 1.
-
-The buffers of steps 5 and 6 are not cleared before use; what the game functions do with them is the game's.
+**C.4.8 `u3x_mission_done(base, trk, def)`** is described in `S19_menu_bits.md`, 9 (written again in December 2026).
 
 ### C.5 Test scenarios
 

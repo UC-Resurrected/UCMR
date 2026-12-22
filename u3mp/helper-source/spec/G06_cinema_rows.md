@@ -353,29 +353,7 @@ with the rounding points above.
 
 ### 4.6 `u3x_k23_rep(base, pad, m)`: a button fires (press or auto-repeat)
 
-All float operations here are single-precision operations: **every** operation's result is rounded to a 32-bit
-float (round to nearest, ties to even) before it is used again; nothing is kept in higher precision between two
-operations. Comparisons are ordered: a comparison with a NaN operand is false.
-
-1. If any button of `m` went down this frame (pad + 0x94 AND `m` ≠ 0): result 1.
-2. Otherwise, if no button of `m` is held (pad + 0x9c AND `m` = 0): result 0.
-3. Press time P: the 32-bit float at pad + 0xbc + 4·n, where n is the lowest bit set in `m` among bits 0..21; when
-   `m` has none of these bits, P = −1.0 (0xbf800000).
-4. Read the clock array pointer (image offset 0x1b24b98). If it is not a plausible pointer (below 0x10000, at or
-   above 2^47, or not a multiple of 8): result 0. The pad's clock is at that pointer + 64 · (the s32 at pad + 0xa8,
-   sign-extended).
-5. Held time now: T1 = (the clock's current ticks, s32 at +0x54, converted to float) × (1/300 as 0x3b5a740e), then
-   T1 − P. Held time at the previous frame: T0, the same with the s32 at +0x70. Order: convert (rounded), multiply
-   (rounded), subtract (rounded).
-6. If T1 < 0.2 (0x3e4ccccd): result 0.
-7. If T0 < 0.2: result 1 (the repeat delay was crossed this frame).
-8. Step: 0.1 (0x3dcccccd); multiplied by 0.5 if 2.0 < T1; multiplied by 0.5 again if 4.0 < T1 (the two tests are
-   independent; this gives 0.1, 0.05 or 0.025).
-9. Result 1 when the two repeat counts differ, else 0, where the count of a held time T is ((T − 0.2) / step)
-   converted to s32 by truncation toward zero: subtract (rounded), divide (rounded), truncate. A value that is NaN or
-   outside the s32 range converts to 0x80000000 (−2147483648).
-
-Nothing is written; no game function is called.
+Described in `S18_small_rest.md`, 6 (written again in December 2026).
 
 ### 4.7 `u3x_k23_hud(base, r)`: the film HUD hook
 

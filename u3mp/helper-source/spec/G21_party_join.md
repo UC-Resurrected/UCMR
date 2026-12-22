@@ -534,11 +534,8 @@ In this order:
 3. R = the u64 at data +0. `u3h_fj_note("join: answer from ", sender, t, -1)` with t = `": accepted"` when R is not
    0, else `": refused"`.
 4. R = 0: `u3x_fj_fail(base, s, "join: failed (refused)")`; the step ends (answered stays 0).
-5. When `u3x_party_leader(base)` is non-zero (our own party follows us): n = `u3h_members(SES, list)` with a list
-   of 10 pointers. "Me" = the first member slot in use (slot order) whose member id (+0x2c) equals our own member
-   id (SES +0x12e4), looked for only while the party id is not 0. When Me exists: for k = 0 .. n-1 in order, every
-   listed member whose member index (the s32 at +0x28) differs from Me's gets
-   `u3h_mq_send(base, that member slot (its name is the id), 0x116, &R, 8)` (the 8 bytes of R; result ignored).
+5. When `u3x_party_leader(base)` is non-zero our own party follows us: `S17_session_bits.md`, 8 (written again in December
+   2026), with R as `room`.
 6. answered = 1; seen = 0; JS from = the first 0x14 bytes of the sender buffer.
 7. `u3x_pj_accept(base, R, the data byte +8)`; then ea[108] incremented.
 
@@ -704,9 +701,7 @@ types and timings are single values.
    compare that case bit for bit; requests of 0x10 bytes compare exactly.
 3. The party state numbers (3.3) are given as the helper's notes know them; states 3, 4 and above 7 "have no code"
    by those notes. Nothing here depends on more than the numbers.
-4. `u3x_queue_post` is in no work group and in none of the inventory's lists (an exported C++ function of v7.144,
-   not file-private, so not taken as a stray here). If the final sweep finds it to be old port, it needs its own
-   description; 2.2 gives its effects as this group relies on them.
+4. `u3x_queue_post` is described in `S14_late_join.md`, chapter 1; 2.2 gives its effects as this group relies on them.
 
 ## Clarifications
 

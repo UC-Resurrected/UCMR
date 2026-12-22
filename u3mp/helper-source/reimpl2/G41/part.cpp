@@ -43,24 +43,6 @@ template <typename T> [[gnu::always_inline]] inline T ld(const void *p, uintptr_
     return v >= 0x10000u && v < (1ull << 47) && !(v & 1);
 }
 
-// single-precision round to an integral value, toward -infinity / +infinity, no exception
-[[gnu::always_inline]] inline uint32_t f_floor(uint32_t a) {
-    uint32_t r;
-    __asm__("movd %1,%%xmm0\n\troundss $9,%%xmm0,%%xmm0\n\tmovd %%xmm0,%0" : "=r"(r) : "r"(a) : "xmm0");
-    return r;
-}
-[[gnu::always_inline]] inline uint32_t f_ceil(uint32_t a) {
-    uint32_t r;
-    __asm__("movd %1,%%xmm0\n\troundss $10,%%xmm0,%%xmm0\n\tmovd %%xmm0,%0" : "=r"(r) : "r"(a) : "xmm0");
-    return r;
-}
-// float pattern to signed 64-bit, truncated toward zero; NaN or out of range gives -2^63
-[[gnu::always_inline]] inline int64_t f_to_int64(uint32_t a) {
-    int64_t r;
-    __asm__("movd %1,%%xmm0\n\tcvttss2si %%xmm0,%0" : "=r"(r) : "r"(a) : "xmm0");
-    return r;
-}
-
 // ---- grid header
 [[gnu::always_inline]] inline uint32_t grid_type(const uint8_t *g) { return ld<uint32_t>(g, 0); }
 [[gnu::always_inline]] inline int32_t grid_low(const uint8_t *g, int axis) { return ld<int32_t>(g, 4 + 8 * axis); }
@@ -101,16 +83,6 @@ inline uint32_t *death_words() { return reinterpret_cast<uint32_t *>(u3h_ext() +
 
 U3X_FN int u3x_vis_ok(const void *p) { return g41::ok(p) ? 1 : 0; }
 
-// lower and upper cell number of one coordinate
-U3X_FN void u3x_vis_axis(uint32_t p, uint32_t sc, uint32_t o, int64_t out[2]) {
-    const uint32_t a = f_mul(f_sub(p, o), sc);
-    const uint32_t bound[2] = {g41::f_floor(a), g41::f_ceil(a)};
-    for (int i = 0; i < 2; i++) {
-        // the game's round trip: divide, add the origin, subtract it, multiply
-        const uint32_t q = f_mul(f_sub(f_add(f_div(bound[i], sc), o), o), sc);
-        out[i] = g41::f_to_int64(q);
-    }
-}
 
 // state of one cell: 2 = outside the grid, 1 = playable, 0 = out of bounds
 U3X_FN int u3x_vis_cell(const uint8_t *g, const int64_t c[3]) {

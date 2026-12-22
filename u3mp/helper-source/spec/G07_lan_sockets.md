@@ -493,34 +493,11 @@ In this order: set the mode flag (table + 0x4db4) to 1; copy the own name (0x24 
 
 ### 4.11 Get a connection for a name (`lnb_cm_get`)
 
-1. **Blocked.** Take the blocked-name count, at most 32. When `name` equals (3.1) one of that many blocked
-   names: return −1, nothing changed.
-2. **Known.** Search the entries in ascending order for the first one that is in use and whose name equals
-   `name`. Found: its reference count grows by 1; return its id. Nothing else changes.
-3. **New.** Otherwise take the first entry (ascending) that is not in use. None: return −1, nothing changed.
-   For that entry, in this order:
-   - reset it (4.9);
-   - give it the table's next id, and add 1 to the table's next id; mark it in use; reference count 1; copy the
-     name (0x24 bytes) into it; handle 0; port 0;
-   - call the game function 0x6aa150 with the entry's packet object (entry + 0x40);
-   - add 1 to the counter eb[86];
-   - then fill the address, by mode:
-     - **online** (mode flag 0): when `name` differs from the table's own name (table + 0x4d90), call
-       `u3h_onb_cm_np(base, entry, name)`; when it is the own name, nothing. Return the id.
-     - **LAN** (mode flag non-zero), `name` equals the own name: nothing more (address, port 0 and handle 0 stay as
-       they are after the steps above). Return the id.
-     - **LAN**, another name: look through all 32 LAN address records in ascending order (whatever the record
-       count says) for the first whose name equals `name`. Found: the entry's address is that record's address
-       and its port is 3233. Not found: address 0 and port 0. In both cases the handle becomes 1. Return the id.
+Described in `S17_session_bits.md`, 5 (written again in December 2026).
 
 ### 4.12 Release a connection (`lnb_cm_release`)
 
-Search the entries in ascending order for the first one whose id field equals `id`, in use or not. None: return
-−1. Found but not in use: return −1, nothing changed. Found and in use: take the reference count, store it minus
-1; when the count before was less than 2 (the last reference): call the game function 0x6aa150 with the entry's
-packet object, then clear the in-use byte, then by mode: LAN (mode flag non-zero): handle = 0; online: call
-`u3h_pl_drop` with the entry's name (entry + 7). Return 0. The id, the name, the address and the port stay in the
-released entry.
+Described in `S17_session_bits.md`, 5 (written again in December 2026).
 
 ### 4.13 Shutdown of the table (`lnb_cm_shutdown`)
 
@@ -566,30 +543,7 @@ In this order:
 
 ### 4.17 `u3x_add_member`
 
-1. **Already a member.** Search the 10 slots in ascending order for the first one that is in use and whose name
-   equals the description's name (3.1). Found: return its member index (s32 at slot + 0x28); nothing changes.
-2. **Free slot.** Otherwise take the first slot (ascending) that is not in use. None: return −1; nothing changes
-   (no counter, no connection).
-3. For that slot, in this order:
-   - add 1 to the counter eb[80];
-   - get a connection for the name (block C, 4.11; today through `u3h_cm_get(base, name)`) while the slot is
-     still unused and unwritten; its result (an id or −1) becomes the slot's connection id;
-   - write the slot: member id = the description's id limited to its low 16 bits; NAT type = the description's
-     NAT type limited to its low 8 bits; name = the 0x24 bytes of the description's name; member index = the
-     session's next index (session + 0x12e0), which then grows by 1; in use = 1; member data length 0, or, when
-     the description's "carries data" field is exactly 1: length = min(description's length, 0x40) and that many
-     bytes copied from the description's data to slot + 0x40. Byte 0x24 of the slot and the data bytes beyond
-     the copied length are not touched;
-   - when `you` is non-zero the session's own member id (session + 0x12e4) becomes this member's id; when `host`
-     is non-zero the session's host member id (session + 0x12e8) becomes this member's id;
-   - count the players: when the session has no room (room id 0): 1, or 2 when a second local player is present
-     (3.6); otherwise `u3x_party_players(session)` (the new member is already included);
-   - with C = the session's capacity: when C is not 0 and C is less than the player count (unsigned): the room
-     is over capacity: when the session's backend pointer is non-null, call its "Kick" (entry 9) with (backend,
-     session, the new member's id, 0); no "member joined" call. When C is not 0 and not exceeded: call the
-     session's "member joined" (entry 3) with (session, slot). When C is 0: neither call;
-   - return the member's index. (Also in the over-capacity case: the member stays in its slot; the kick removes
-     it later through the room.)
+Described in `S17_session_bits.md`, 6 (written again in December 2026).
 
 ### 4.18 `u3x_remove_member`
 

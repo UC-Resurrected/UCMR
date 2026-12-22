@@ -141,37 +141,9 @@ No pointer tests (the caller made them).
    3); d[6] = ec[170] = (TRUNC(x) AND 0xffff) OR (TRUNC(y) shifted left by 16, low 32 bits kept); d[7] = ec[171] =
    flags.
 
-**A.4.3 `u3x_box_item(base, r)`**, steps in this order; "return" ends the function:
+**A.4.3 `u3x_box_item(base, r)`**
 
-1. item = r[7]. Not a usable pointer (4), or its type word is not 0x2d: return 0 (nothing counted).
-2. d[0] += 1; ec[164] += 1.
-3. ea[240] bit 2 clear: d[1] += 1; ec[165] += 1; return 0.
-4. style = r[6], rect = r[3]. Either is not a usable pointer (4): d[2] += 1; ec[166] += 1; return 0.
-5. Start check of 0xe42310 and of 0x11b89b0; either fails: d[2] += 1; ec[166] += 1; return 0.
-6. alpha = style[4]. When the low 8 bits of `TRUNC(f_mul(alpha, 255.0))` are 0, or style[0] < 0.001: return 1
-   (nothing to draw, nothing more counted).
-7. Dimming factor m = 0.5 when style[1] < 0.15 and style[2] < 0.15 and style[3] < 0.15 (all three), else 1.0.
-8. Position, with w, h = the item's width and height, ha = low 32 bits of r[2] as signed, va = low 32 bits of
-   r[11] as signed:
-   - x: ha = 2: `f_sub(f_add(rect.x, rect.width), w)`; ha = 0: rect.x; otherwise
-     `f_add(f_mul(f_sub(rect.width, w), 0.5), rect.x)`.
-   - y: the same with va, rect.y, rect.height, h.
-   - then x = `f_add(x, style[8])`, y = `f_add(y, style[9])`.
-9. texture = the result of A.4.1. 0: d[4] += 1; ec[168] += 1; return 1.
-10. context = r[5]. `u3h_h13_mode()` is called once; when it returns 1 (an experiment: the queued UI pass), context
-    = 0. ec[175] = 1 when context is not 0 (all 64 bits), else 0.
-11. Drop shadow, only when 0.001 < style[5]: s = `f_mul(style[5], 0.5)`, replaced by 1.0 when 1.0 < s. Shadow
-    alpha a = `TRUNC(f_mul(f_mul(f_mul(f_mul(m, s), alpha), 0.5), 255.0))` as an unsigned word. One A.4.2 quad with
-    the context, the texture, the item, x, the y value `f_add(y, I2F(TRUNC(f_add(style[5], 0.5))))` and the colour
-    (a shifted left by 24, low 32 bits kept; red, green, blue 0).
-12. The box: colour = (TRUNC(style[1] * 255.0) AND 0xff) shifted left by 16, OR (TRUNC(style[2] * 255.0) AND 0xff)
-    shifted left by 8, OR (TRUNC(style[3] * 255.0) AND 0xff), OR (TRUNC(alpha * 255.0) shifted left by 24, low 32
-    bits kept); each product is one `f_mul`. One A.4.2 quad with the context, the texture, the item, x, y and this
-    colour.
-13. Return 1.
-
-Order of the observable calls of a full draw: 0x11b89b0; `u3h_h13_mode`; (shadow: `u3h_h13_mode`, 0xe42310);
-`u3h_h13_mode`, 0xe42310.
+Described in `S18_small_rest.md`, 2 (written again in December 2026).
 
 ### A.5 Test scenarios
 

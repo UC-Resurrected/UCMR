@@ -20,6 +20,7 @@ int u3h_community_catch(uintptr_t base, void *s, uint32_t id);
 void u3h_treasure_first_row(void *s);
 void u3h_mission_take(uintptr_t base, void *s);
 void u3h_party_kick_promote(uintptr_t base, int promote);
+int u3x_sync_kick(uintptr_t base);   // v7.253 sync block (R2: PS3's in-match kick, events 82 / 81)
 void u3h_report_popup(uintptr_t base, void *s);
 void u3h_report_pick(uintptr_t base, void *s, uint32_t row);
 void u3h_view_stats(uintptr_t base, void *s);
@@ -42,16 +43,15 @@ void u3x_menu_action(uintptr_t base, const int32_t *ev, void *s);
 int u3x_profile_list_op(uintptr_t base, int32_t *ev, void *s);
 void u3x_lobby_row(uintptr_t base, const int32_t *ev, void *s);
 void u3x_mp_quit(uintptr_t base, void *s);
+void u3x_fam_action_note(uint32_t action);   // v7.254 fam block (end of the file)
 }
 
 namespace g32 {
 
 // ---- pages
 constexpr uint32_t PAGE_LAN_PROFILES = 0x4608c1adu;
-constexpr uint32_t PAGE_MULTIPLAYER = 0x53cbb5f2u;
 constexpr uint32_t PAGE_PLAYLISTS = 0x0b7714b5u;
 constexpr uint32_t PAGE_COMMUNITY = 0xdb53e8ffu;
-constexpr uint32_t PAGE_MATCHMAKING = 0xe35f0f1au;
 constexpr uint32_t PAGE_LOBBY = 0xb99a3235u;
 constexpr uint32_t PAGE_LAN_PARTIES = 0xbb3595bcu;
 constexpr uint32_t PAGE_MEDALS = 0xc98ee52au;
@@ -59,7 +59,6 @@ constexpr uint32_t PAGE_TREASURES = 0xda577facu;
 constexpr uint32_t PAGE_RECORDS = 0x6281f21fu;
 constexpr uint32_t PAGE_UNLOCKS = 0x0c3a3716u;
 constexpr uint32_t PAGE_MISSIONS = 0xdfdb36fau;
-constexpr uint32_t TAB_MATCHMAKING = 0xea2119f2u;
 
 // ---- the "no second user" dialog
 constexpr uint32_t TEXT_NO_SECOND_USER = 0x7c31f4d0u;
@@ -76,7 +75,6 @@ constexpr uint32_t ROW_FIND_GAME = 0x649e809au;
 constexpr uint32_t ROW_COMMUNITY = 0x8891e664u;
 
 // ---- catch-all actions
-constexpr uint32_t ACT_START_MATCH = 0xa0448333u;
 constexpr uint32_t ACT_PARTY_ROW_CLICK = 0x3406420cu;
 constexpr uint32_t ACT_MEDALS = 0x9db19163u;
 constexpr uint32_t ACT_TREASURES = 0xe9bce205u;
@@ -95,11 +93,7 @@ constexpr uint32_t ACT_DELETE_PROFILE_YES = 0xda18d7d3u;
 constexpr uint32_t ACT_REPORT_REASON_FIRST = 0x7ebae89cu;
 constexpr uint32_t REPORT_REASONS = 8;
 
-constexpr uint32_t MSG_MATCHMAKING_STARTS = 0x118;
-constexpr uint32_t NET_STATE_MATCHMAKING_STARTS = 20;
-
 // ---- game data (image offsets)
-constexpr uintptr_t G_CLOCK = 0x17b4ba4;
 constexpr uintptr_t G_MENU = 0x17bd080;
 constexpr uintptr_t G_UI_STATE = 0x17bd088;
 constexpr uintptr_t G_MENU_USER = 0x17bf714;
@@ -108,34 +102,21 @@ constexpr uintptr_t G_NET_GAME_MANAGER = 0x17cb060;
 constexpr uintptr_t G_NET_MENU_MODE = 0x17d603c;
 constexpr uintptr_t G_COOP_FLAG = 0x17d6065;
 constexpr uintptr_t G_MATCH_SESSION = 0x17d6420;
-constexpr uintptr_t G_PARTY_SESSION = 0x17dc298;
 constexpr uintptr_t G_PROFILES = 0x17dd610;
-constexpr uintptr_t G_NET_STATE = 0x1b68810;
-constexpr uintptr_t G_NET_STATE_TIME = 0x1b68814;
 constexpr uintptr_t G_HIGHLIGHTED_PROFILE = 0x1b6a400;
 
 // ---- game functions (image offsets)
-constexpr uintptr_t FN_MENU_SOUND = 0x651fa0;
-constexpr uintptr_t FN_REBUILD_HISTORY = 0x6530e0;
 constexpr uintptr_t FN_REFRESH_PLAYER = 0x6b7b30;
-constexpr uintptr_t FN_SET_TAB = 0x751aa0;
-constexpr uintptr_t FN_MENU_BACK = 0x652200;
 
 // ---- session fields and backend slots
 constexpr uintptr_t SES_BACKEND = 0x08;
-constexpr uintptr_t SES_ROOM = 0x18;
-constexpr uintptr_t SES_LEAVE_DONE = 0xc8;
-constexpr uintptr_t SES_OWN_MEMBER = 0x12e4;
-constexpr uintptr_t SES_HOST_MEMBER = 0x12e8;
-constexpr uintptr_t SES_LEAVE_ASKED = 0x1334;
 constexpr int SLOT_ATTACH = 3;
-constexpr int SLOT_LEAVE = 7;
 
 // ---- helper state block words
 constexpr uintptr_t EXT_COOP_WORDS = 0x100;
 constexpr uint32_t SWITCH_OFF = 2;   // bit 1 of ea[0] / ea[1]
 constexpr int EA_DELETE_SWITCH = 0, EA_119_SWITCH = 1, EA_QUITS = 37, EA_REPORT_HANDLER = 96;
-constexpr int EB_LOBBY_ACTION = 168, EB_START_MATCH = 169;
+constexpr int EB_LOBBY_ACTION = 168;
 
 // ---- state object fields
 constexpr uintptr_t S_ROW_PRESSED = 84;
@@ -165,22 +146,7 @@ template <typename T> [[gnu::always_inline]] inline T &field(void *p, uintptr_t 
 
 // 4.1 the LAN / Splitscreen choice
 U3X_FN void u3x_lan_choice(uintptr_t base, const int32_t *ev, void *s) {
-    using namespace g32;
-    const uint32_t ui = at<uint32_t>(base + G_UI_STATE);
-    if (ui == 7 || ui == 8) return;   // the menu is changing pages
-    const uint64_t context = rd<uint64_t>(ev, 8);
-    if (context != 0 && (rd<uint32_t>(s, S_SWITCH_WORD) & SWITCH_COOP_NEEDS_USER)) {
-        u3h_show_dialog(base, s, TEXT_NO_SECOND_USER, TITLE_NO_SECOND_USER, 0, 0, 0, 0);
-        return;
-    }
-    u3h_lan_chosen();
-    uint32_t *coop = reinterpret_cast<uint32_t *>(u3h_ext() + EXT_COOP_WORDS);
-    const uint32_t split = context != 0 ? 1 : 0;
-    coop[0]++;
-    coop[1] = static_cast<uint32_t>(context);
-    at<uint8_t>(base + G_COOP_FLAG) = static_cast<uint8_t>(split);
-    coop[2] = split;
-    if (can_show(s)) u3h_show(base, s, PAGE_LAN_PROFILES, 0);
+    split_entry::u3x_choose_lan(base, ev, s);
 }
 
 // 4.2 Find Game / Community rows of the online lobby
@@ -198,31 +164,6 @@ U3X_FN void u3x_lobby_action(uintptr_t base, void *s, uint32_t action) {
     }
 }
 
-// 4.3 Start Match in an online party
-U3X_FN int u3x_start_match_catch(uintptr_t base, void *s, uint32_t id) {
-    using namespace g32;
-    if (id != ACT_START_MATCH) return 0;
-    ext_eb()[EB_START_MATCH]++;
-    uint8_t *party = reinterpret_cast<uint8_t *>(base + G_PARTY_SESSION);
-    uint8_t *match = reinterpret_cast<uint8_t *>(base + G_MATCH_SESSION);
-    const bool leader = rd<uint64_t>(party, SES_ROOM) == 0 ||
-                        rd<uint32_t>(party, SES_OWN_MEMBER) == rd<uint32_t>(party, SES_HOST_MEMBER);
-    if (leader) {
-        // tell the members which match room to follow, then let the game's net machine start matchmaking
-        uint64_t room = rd<uint8_t>(match, SES_LEAVE_DONE) != 0 ? rd<uint64_t>(match, SES_ROOM) : 0;
-        u3h_party_send(base, MSG_MATCHMAKING_STARTS, &room, 8);
-        at<uint32_t>(base + G_NET_STATE) = NET_STATE_MATCHMAKING_STARTS;
-        at<int32_t>(base + G_NET_STATE_TIME) = at<int32_t>(base + G_CLOCK);
-        if (can_show(s)) u3h_show(base, s, PAGE_MATCHMAKING, 0);
-        game_call<void>(base + FN_SET_TAB, PAGE_MATCHMAKING, TAB_MATCHMAKING);
-    } else {
-        party[SES_LEAVE_ASKED] = 1;
-        game_call<void>(base + FN_MENU_BACK, reinterpret_cast<void *>(base + G_MENU), static_cast<int32_t>(0));
-    }
-    void *backend = rd<void *>(match, SES_BACKEND);
-    if (backend && rd<uintptr_t>(backend, 0) != 0) backend_slot(backend, SLOT_LEAVE, match);
-    return 1;
-}
 
 // 4.4 the lobby's Custom Game row
 U3X_FN void u3x_custom_game(uintptr_t base, void *s) {
@@ -235,9 +176,7 @@ U3X_FN void u3x_custom_game(uintptr_t base, void *s) {
     uint8_t *types = u3h_nmh(base);
     game_call<void>(refresh_types, types);
     if (types[0] == 0) { result = 3; return; }
-    // net game 0 (Team Deathmatch on Yemen in the PS3-order table), as PS3 opens a custom game; the type select
-    // below keeps the map
-    const int32_t net_game = 0;
+    const int32_t net_game = at<uint8_t>(base + G_COOP_FLAG) != 0 ? 0 : 6;
     game_call<void>(select_net_game, reinterpret_cast<void *>(base + G_NET_GAME_MANAGER), net_game,
                     static_cast<void *>(nullptr), static_cast<uint32_t>(0xc));
     game_call<void>(select_type, types, static_cast<int32_t>(0));
@@ -274,7 +213,9 @@ U3X_FN void u3x_menu_action(uintptr_t base, const int32_t *ev, void *s) {
     case ACT_MISSION_TAKE: u3h_mission_take(base, s); break;
     case ACT_LOCK_PARTY: at<uint8_t>(base + G_PARTY_LOCKED) = 1; break;
     case ACT_UNLOCK_PARTY: at<uint8_t>(base + G_PARTY_LOCKED) = 0; break;
-    case ACT_KICK: u3h_party_kick_promote(base, 0); break;
+    case ACT_KICK:   // v7.253 sync (R2): in a match as PS3 (82 to all, 81 to the host); else the party kick as before
+        if (!u3x_sync_kick(base)) u3h_party_kick_promote(base, 0);
+        break;
     case ACT_PROMOTE: u3h_party_kick_promote(base, 1); break;
     case ACT_REPORT: u3h_report_popup(base, s); break;
     case ACT_VIEW_STATS: u3h_view_stats(base, s); break;
@@ -283,6 +224,7 @@ U3X_FN void u3x_menu_action(uintptr_t base, const int32_t *ev, void *s) {
     default: {
         const uint32_t reason = action - ACT_REPORT_REASON_FIRST;
         if (reason < REPORT_REASONS) u3h_report_pick(base, s, reason);
+        else u3x_fam_action_note(action);   // v7.254 fam (MM-R6): logged once per id
         break;
     }
     }

@@ -223,30 +223,9 @@ This group holds no table of game values (the handle list with the data ids is G
 
 M = the emblem manager. When `sl` is 0, M's "try again" byte (+2) is first set to 0 (slot 1 leaves it).
 
-Then, for the layers n = 0, 1, 2, 3 in this order, each layer completely before the next. The calls of one layer
-are made in exactly the order of the steps, and the steps 1 to 5 are made for every layer whatever the results:
-
-1. The layer's data D(n): M +8 + 8n when the s32 at M +0x60 is negative, else M +0x2c + 8n.
-2. `u3h_emb_h(b, s, 0x1b67e60 + n·0x18)` = the icon list, or null. icon(n) = (byte 0 of D(n)) modulo the list's
-   count when there is a list and its count is above 0, else 0.
-3. `u3h_emb_h(b, s, 0x1b67ec0)` = the palette, or null (asked again for every layer). Colour number = (byte 4 of
-   D(n)) modulo the palette's count when there is a palette and its count is above 0, else 0. The layer's colour
-   (red, green, blue) = the three f32 patterns of that palette entry; all three are 0 when there is no palette or
-   its entry pointer is null.
-4. `u3h_emb_h(b, s, 0x1b67ee0 + n·0x18)` = the scale range, or null; lo and hi are its two patterns, both 0 when
-   null. Then
-   - scale(n) = fma(hi − lo, int(byte 2 of D(n)) · 0x3b808081, lo): the difference and the product in the first two
-     arguments are each rounded to single first;
-   - angle(n) = int(byte 1 of D(n)) · 0x3cc9d9b5.
-5. T(n) = game 0x66bc30(M, n). Then K = `u3h_emb_cache(b, "emblems/spray-01")` (asked for every layer and for both
-   slots; the last answer is the one used in 4.2).
-6. The layer's plan starts as 0 and its decal set as "none". When icon(n) is 0, the layer is finished (not drawn).
-7. When T(n) is not loaded, or `sl` is 1 and K is not loaded: M +2 = 1 and the layer is finished (not drawn).
-8. Otherwise plan(n) = 1 (drawn). Its decal set = the pointer at +0x10 of entry icon(n) of the icon list (entries
-   are 0x18 bytes), or none when the list's entry pointer is null. Then R = `u3h_emb_cache(b,
-   "emblems/emblem-16-drips")` (asked for every drawn layer, for both slots; the last answer is the one used).
-   Only when `sl` is 1 and the layer has a decal set: when R is not loaded, M +2 = 1; else plan(n) = 3 (drawn,
-   with drips).
+Then `plan_layer` is called for the layers n = 0, 1, 2, 3 in this order. What a layer consists of, when M +2 becomes 1 and when
+the pictures are asked for is described in `S16_emblem_look.md`, 4 (written again in December 2026). K and R below are its
+spray picture (`mask_info`) and its drips sheet (`drips_info`).
 
 ### 4.2 `u3x_emb_render`: key, drawing, texture
 
@@ -295,51 +274,11 @@ M +2 = 1 and the key is left as it was. In both cases `u3h_emb_free(b, P)` last.
 
 ### 4.3 Layer corners (`u3x_emb_layer_uv`)
 
-Inputs: scale s, cosine cs, sine sn (patterns). Every operation below is one single-precision operation, in the
-grouping shown.
-
-A = 0x3f000000 / s; B = 0xbf000000 / s (a second division, not a negation of A).
-C = A · cs; S = A · sn; S′ = B · sn; C′ = B · cs.
-Ch = C + 0.5; Sh = S + 0.5; S′h = S′ + 0.5; C′h = C′ + 0.5 (the product is the left operand).
-
-| Output | Value |
-|---|---|
-| uv[0] | S + C′h |
-| uv[1] | 1.0 − (C′ + S′h) |
-| uv[2] | S′ + C′h |
-| uv[3] | 1.0 − (C + S′h) |
-| uv[4] | S′ + Ch |
-| uv[5] | 1.0 − (C + Sh) |
-| uv[6] | S + Ch |
-| uv[7] | 1.0 − (C′ + Sh) |
-
-(The four pairs are the texture coordinates of the target's corners for a picture centred on (0.5, 0.5), turned by
-the angle and shrunk by the scale, with the vertical coordinate mirrored. For G56's `u3h_emb_quad` pair 1 =
-uv[2], uv[3] is the target's origin corner, pair 2 the end of the horizontal edge, pair 0 the end of the vertical
-edge; pair 3 is not read by it but must be written.)
+Described in `S16_emblem_look.md`, 3 (written again in December 2026).
 
 ### 4.4 One drip quad (`u3x_emb_drip_quad`)
 
-Inputs: a 12-byte point (u32 cell, s32 x, s32 y), and the patterns grid, s, cs, sn, half.
-
-- uc = fma(int(cell & 3), 0.25, 0.125).
-- vc = fma(int(3 − (cell >> 2)), 0.25, 0.125); the subtraction is done on unsigned 32-bit values and the result is
-  taken as a signed 32-bit integer (the shift is not masked).
-- yn = int(y) / grid, then yn = (yn + yn) − 1.0. xn the same from x.
-- ys = yn · s; xs = xn · s.
-- yr = fma(xs, sn, ys · cs); xr = fma(xs, cs, neg(ys · sn)). The products inside are rounded to single first.
-- yr = fma(yr, 0.5, 0.5); xr = fma(xr, 0.5, 0.5).
-
-| Output | Value |
-|---|---|
-| q[0] | xr − half |
-| q[1] | xr + half |
-| q[2] | yr − half |
-| q[3] | yr + half |
-| q[4] | uc − 0.125 |
-| q[5] | uc + 0.125 |
-| q[6] | 1.0 − (vc + 0.125) |
-| q[7] | 1.0 − (vc − 0.125) |
+Described in `S16_emblem_look.md`, 3 (written again in December 2026).
 
 ### 4.5 `u3x_emb_pass`
 

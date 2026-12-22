@@ -1,5 +1,5 @@
 // G56 part A: emblem maths and CPU rasterizer (written from spec G56_emblem_raster.md, sections 0, 3.3, 3.4, 3.10,
-// 4.1 to 4.4, 4.14 to 4.21). Pure: no game call; the only stored state is the six sine / cosine coefficient copies.
+// 4.1 to 4.4, 4.14 to 4.21). Pure: no game call and no stored state.
 // Floats are 32-bit patterns, one f_* operation = one rounding to single precision.
 
 extern "C" {
@@ -23,19 +23,10 @@ void u3x_emb_decal(uint8_t *pix, uint32_t size, const void *dds, const uint32_t 
 namespace g56a {
 
 // ---- sine / cosine constants (generating rule beside each)
-constexpr uint32_t SC_K = 0x3f22f983u;      // 2 / pi, nearest single
-constexpr uint32_t SC_H = 0xbfc90fdau;      // -(pi / 2 truncated to 24 bits)
-constexpr uint32_t SC_W = 0xb3a22169u;      // -(pi / 2 - the truncated part), nearest single
-constexpr uint32_t SC_HALF = 0x3f000000u;   // 0.5
-constexpr uint32_t SC_T = 0x39800000u;      // 2^-12
 constexpr uint32_t SIGN = 0x80000000u;
-constexpr uint32_t QUIET_NAN = 0x7fc00000u;
-constexpr uint32_t INF = 0x7f800000u;
 
 // the game's vector sine / cosine constant block: six rows of 16 bytes, first f32 of each row
-constexpr uintptr_t COEF_BLOCK = 0x13f0760u;
 enum { C2, C1, S2, S1, C0, S0, COEF_COUNT };   // row order in the game image
-U3X_BSS uint32_t coef[COEF_COUNT];
 
 // ---- decoded-texture block (spec 3.3) and level triple (spec 3.4)
 constexpr uintptr_t DDS_FILE = 0x00, DDS_W = 0x08, DDS_H = 0x0c, DDS_LAST = 0x10, DDS_BS = 0x14, DDS_OFF = 0x18;
@@ -78,47 +69,6 @@ constexpr uint64_t ONE32 = 1ull << 32;   // coverage 1.0
 
 }  // namespace g56a
 
-// ---- 4.1 sine / cosine the way PS3 1.19 computes it
-
-extern "C" U3X_FN void u3x_sincos_bind(uintptr_t b) {
-    for (uint32_t i = 0; i < g56a::COEF_COUNT; ++i) g56a::coef[i] = at<uint32_t>(b + g56a::COEF_BLOCK + 0x10u * i);
-}
-
-extern "C" U3X_FN uint32_t u3x_sincos119(uint32_t x, uint32_t cosine) {
-    using namespace g56a;
-    const uint32_t mag = x & ~SIGN;
-    if (mag > INF) return QUIET_NAN;
-    if (mag == INF) return x;
-    if (mag == 0) return cosine ? F_ONE : x;
-
-    // nearest quadrant, half away from zero
-    uint32_t t = f_mul(x, SC_K);
-    t = f_less(0, t) ? f_add(t, SC_HALF) : f_sub(t, SC_HALF);
-    const int32_t n = f_to_int(t);
-    const uint32_t q = (static_cast<uint32_t>(n) & 3u) + cosine;
-    const uint32_t nf = f_from_int(n);
-
-    // reduced argument: x - n * pi / 2 in two parts
-    uint32_t r = f_madd(nf, SC_H, x);
-    r = f_madd(nf, SC_W, r);
-
-    if (f_less(SC_T | SIGN, r) && f_less(r, SC_T)) {
-        if (q & 1u) r = F_ONE;
-    } else {
-        const uint32_t r2 = f_mul(r, r);
-        if (q & 1u) {
-            uint32_t p = f_madd(r2, coef[C2], coef[C1]);
-            p = f_madd(r2, p, coef[C0]);
-            r = f_madd(r2, p, F_ONE);
-        } else {
-            const uint32_t r3 = f_mul(r, r2);
-            uint32_t p = f_madd(r2, coef[S2], coef[S1]);
-            p = f_madd(r2, p, coef[S0]);
-            r = f_madd(r3, p, r);
-        }
-    }
-    return (q & 2u) ? r ^ SIGN : r;
-}
 
 // ---- 4.2 f32 to Q32, round half away from zero, capped shift (no saturation)
 

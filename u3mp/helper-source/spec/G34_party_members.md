@@ -308,32 +308,11 @@ Null when `id` is 0. Otherwise the first of the ten net player records, in index
 
 ### 4.3 `u3x_i01_rows(base)`: rebuild the rows
 
-1. d[0] is incremented. The member list and the row list are built anew (their old contents beyond the new counts
-   stay in memory, unread).
-2. **No party** (the u64 at SES +0x18 is 0): the pseudo member is cleared to 0x120 zero bytes, its u32 at +0x2c
-   becomes SES's own member id, its s32 at +0x34 becomes -1. The member list is that one pseudo member.
-3. **Party**: the member slots 0..9 that are in use are taken in slot order. For each one, in this order: its lobby
-   data is asked (one call); its team value is the lobby data's team number byte (+9, unsigned), or 0 without
-   lobby data; then `u3h_ec_find_np(base, slot, 0)` is called, and when it returns a record whose team (s32 at
-   +0x21c) is not -1, that value replaces the team value (the two scales are mixed as they are: the lobby byte is
-   "index + 1", the net player's value is the index). A slot is "the host" when its member id (+0x2c) equals the
-   host's member id (SES +0x12e8). The host's team = the team value of the last slot that is the host; 0 when no
-   slot is.
-   The member list is: the host slot(s); then the other slots whose team value equals the host's team; then the
-   rest. Inside each of the three groups the slot order is kept.
-4. **Rows**: the members are gone through in list order, as long as fewer than 20 rows exist. Each gets a row
-   holding its list index. Then its lobby data is asked again (one call, also for the pseudo member); when there is
-   lobby data, its byte +0x19 is non-zero and fewer than 20 rows exist, a second row follows: the same index with
-   bit 8 set (the guest row).
-5. d[1] = the row count.
-
-Calls made, in order: for a party, per in-use slot `u3x_i01_md` then `u3h_ec_find_np`; then per listed member one
-`u3x_i01_md`.
+Described in `S19_menu_bits.md`, 1 (written again in December 2026).
 
 ### 4.4 `u3x_i01_type(base, s)`: the shown game type
 
-Bracketed (2.3): when `u3x_netgame_cur(base, s)` is not null the result is `u3x_netgame_type(base, s)`, else -1.
-(Read index, the one or two calls, write index back.)
+The game type of the shown net game; gone as a function in December 2026.
 
 ### 4.5 `u3x_i01_colour(base, idx)`: a team's colour
 
@@ -343,42 +322,11 @@ callers apply the "shown colour" mask).
 
 ### 4.6 `u3x_i01_strcmp(a, b)`
 
-Compares two NUL-terminated texts byte by byte (bytes as unsigned, no length limit). 0 when they are equal;
-otherwise (byte of a) - (byte of b) at the first position where they differ (the end of one text counts as byte 0).
+Gone in December 2026.
 
 ### 4.7 `u3x_i01_row_colour(base, s, event, m, guest, row)`: the answer of operation 20
 
-Steps in order; "stop" ends the function.
-
-1. When the net menu mode (u32 at image 0x17d603c) is not 2: the text answer becomes the empty text and word 1
-   becomes 0; stop.
-2. T = `u3x_i01_type(base, s)` (4.4).
-3. When `u3x_pm_coop(base, s)` is non-zero: game function 0x7a2b10 (SES) is called, and when its result is below 2,
-   stop. (0x7a2b10 is not called here when the type is not co-op.)
-4. When word 0x16 is not 2: stop.
-5. D = the lobby data of `m` (one call). Null: d[8] is incremented; stop.
-6. The colour starts as 0x80000000 and the team as "none". When D's team number byte (+9) is not 0:
-   - team = that byte - 1;
-   - only for a guest row: game function 0x7a2b10 (SES) is called (again); when its result is exactly 2, the number
-     of teams is read with game function 0x7210a0 (NGM), bracketed; when that is exactly 2 and T is negative or
-     one of 0, 1, 19, 18, 10, the team becomes the other one (0 becomes 1, anything else becomes 0);
-   - colour = shown colour of `u3x_i01_colour(base, team)`.
-7. Word 0xf = the colour; d[2] is incremented.
-8. The member's own net player overrides it once the match knows its team. Unless `m` is the pseudo member of L,
-   the match session's member slots 0..9 are searched in order for the first one that is in use and whose name
-   equals `m`'s name (`u3x_i01_strcmp` of the two slots gives 0). When there is one:
-   - P = `u3x_i01_np_by_code(base, its member id (u32 at +0x2c))`;
-   - for a guest row with P not null, P is looked up again: `u3x_i01_np_by_code(base, C)` with C = (u32 at P
-     +0x1e4 AND 0xfff), plus 0x1000 when the s32 at P +0x1e8 is not 0;
-   - when P is not null and its team (s32 at +0x21c) is 0 or more: word 0xf = shown colour of
-     `u3x_i01_colour(base, that team)`, and "net player team" = that team.
-9. d[3] = (D's team number byte) OR ((team AND 0xff) shifted left 8) OR ((net player team AND 0xff) shifted left
-   16) OR (`row` shifted left 24), where "team" is 0xff when none and "net player team" is 0xff when step 8 found
-   none. d[9] = word 0xf.
-
-The new code does not hold the list of co-op game types: step 3 asks `u3x_pm_coop`, which reads the same net game
-entry as step 2 (the bracket of step 2 has put the index back). Compared with the old code this is one more
-read-only symbol lookup per request (accepted deviation, section 8).
+Described in `S19_menu_bits.md`, 2 (written again in December 2026).
 
 ### 4.8 `u3x_i01_party(base, event, s, selfname)`: the list source
 

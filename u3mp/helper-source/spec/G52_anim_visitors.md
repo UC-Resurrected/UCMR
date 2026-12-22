@@ -195,15 +195,7 @@ Not touched: error, the entry count, the command buffer, base, instance / depth 
 
 ### 4.4 `u3x_v_push` (state)
 
-1. key = 0.
-2. Done if `anim` is null, or its effect list pointer (+0x48) is null, or the effect list's item count (u32 at
-   +4) is 0, or the anim's clip pointer (+0x28) is null.
-3. key = the effect list's key (u32 at +0).
-4. Root = `u3h_stream_root(base, anim, pointer to a scratch u32)`. If it is non-null, the anim to store is the
-   root; else the anim itself. The phase the call reports is not used.
-5. Count = u32 at entries + 0x210. If count > 21: `ec[102]` += 1; done (key stays set, nothing stored).
-6. Else fill entry number count (3.3): key = the visitor's key; anim = the anim of step 4; phase = the `phase`
-   argument; "set" flag = 1; "referenced again" flag = 0; and the count becomes count + 1.
+Described in `S18_small_rest.md`, 3 (written again in December 2026).
 
 ### 4.5 `u3x_v_sample` (locator)
 

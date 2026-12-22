@@ -25,18 +25,12 @@ U3X_RO const char NAME_ANIM_MP[] = {'a','n','i','m','-','p','r','o','t','o','-',
 U3X_RO const char NAME_COLOR_PAGE[] = {'P','A','G','E','_','C','U','S','T','O','M','I','Z','E','_','C','O','L','O','R',0};
 
 // image offsets (spec 3.1, 3.3)
-constexpr uintptr_t IMG_EMPTY_TEXT = 0x13ac250;
 constexpr uintptr_t IMG_NAME_ID_FN = 0x1702720;
-constexpr uintptr_t IMG_MENU = 0x17bd080;
 constexpr uintptr_t IMG_MATCH_STATE = 0x17d1868;
 constexpr uintptr_t IMG_MP_ACTIVE = 0x17d5c61;
 constexpr uintptr_t IMG_LEVEL_MANAGER = 0x1afcf10;
 constexpr uintptr_t FN_FIND_PACKAGE = 0x10eb380;
-constexpr uintptr_t FN_TYPE_INDEX = 0x995ec0;
 constexpr uintptr_t FN_STORE_LOOK = 0x9964d0;
-constexpr uintptr_t FN_TINT_PASS = 0x9965e0;
-constexpr uintptr_t FN_SET_PART = 0xbc8630;
-constexpr uintptr_t FN_SET_PART_REBUILD = 0xbcb7c0;
 constexpr uintptr_t FN_APPLY_LOOK_COLOURS = 0xbc9e50;
 
 // customisation manager and character fields (spec 3.5, 3.6)
@@ -56,7 +50,6 @@ constexpr int PARTS = 11;
 constexpr int PACKAGES = 50;
 constexpr int LOOK_BYTES = 0x28;
 constexpr uint32_t PACKAGE_LOADED = 8;
-constexpr uint32_t MSG_MODEL_CHANGED = 0x80e056d1u;   // message id of the sub-object call (spec 3.2)
 constexpr uint32_t JUST_REDRESSED = 0x80000000u;      // D[14] bit 31
 
 U3X_BSS uint32_t TINT_CALLS;
@@ -90,12 +83,6 @@ U3X_FN void count(int word) {
     volatile uint32_t *d = u3h_s16_diag();
     const uint32_t v = d[word];
     d[word] = v + 1;
-}
-
-// method of an object at a byte offset in its function table
-template <typename R, typename... A> [[gnu::always_inline]] inline R method(void *object, uintptr_t offset, A... args) {
-    const uint8_t *table = rd<const uint8_t *>(object, 0);
-    return rd<R (*)(void *, A...)>(table, offset)(object, args...);
 }
 
 // 4.12 step 7: animation package, every listed package, and every wanted part's package listed
@@ -170,55 +157,6 @@ extern "C" U3X_FN void u3x_h01_tint(uintptr_t base, uint8_t *cm, uint8_t *ch, in
         TINT_CHANGES = TINT_CHANGES + 1;
         game_call<void>(base + FN_APPLY_LOOK_COLOURS, ch);
     }
-}
-
-// 4.11: put the wanted kit on the standing character
-extern "C" U3X_FN void u3x_h01_redress(uintptr_t base, uint8_t *cm) {
-    using namespace g59_char;
-    volatile uint32_t *d = u3h_s16_diag();
-    cm[CM_REDRESS_ASKED] = 0;
-
-    uint8_t *ch = u3x_s16_char(base, cm);
-    if (!ch || !is_player(ch)) { count(7); return; }
-    const int32_t side = rd<int32_t>(cm, 0);
-    if (side != 0 && side != 1) return;
-
-    if (ext_eb()[2] & 0x08000000u) {
-        const uint8_t *menu = reinterpret_cast<const uint8_t *>(base + IMG_MENU);
-        const int32_t user = rd<uint8_t>(menu, 0xdf5) ? 1 : rd<int32_t>(menu, 0x2694);
-        const int32_t index = game_call<int32_t>(base + FN_TYPE_INDEX, cm, user, side);
-        if (static_cast<uint32_t>(index) >= 64u) return;
-    }
-
-    game_call<void>(base + FN_STORE_LOOK, cm);
-
-    // a wanted part is worn only when its package is loaded; otherwise the empty name
-    const char *empty = reinterpret_cast<const char *>(base + IMG_EMPTY_TEXT);
-    const char *chosen[PARTS];
-    uint32_t unloaded = 0;
-    for (int k = 0; k < PARTS; k++) {
-        const char *want = wanted_part(cm, side, k);
-        chosen[k] = empty;
-        if (usable_name(want)) {
-            if (u3x_h01_loaded(base, u3h_crc_sid(want)) == 1) chosen[k] = want;
-            else unloaded |= 1u << k;
-        }
-    }
-    d[5] = (d[5] & 0xffffu) | (unloaded << 16);
-
-    for (int k = 0; k < PARTS - 1; k++) {
-        if (chosen[k][0] != 0) game_name_id(base, chosen[k]);   // result not used (spec 6.1)
-        game_call<void>(base + FN_SET_PART, ch, chosen[k], static_cast<int32_t>(k));
-    }
-    game_call<void>(base + FN_SET_PART_REBUILD, ch, chosen[PARTS - 1], static_cast<int32_t>(PARTS - 1));
-    count(3);
-
-    // tell the character's sub-object that the model changed
-    void *sub = method<void *>(ch, 0x1f8);
-    if (sub && ptr_ok(sub)) method<void, uint32_t>(sub, 0x38, MSG_MODEL_CHANGED);
-
-    game_call<void>(base + FN_TINT_PASS, cm);
-    d[14] = d[14] | JUST_REDRESSED;
 }
 
 // 4.12: once per frame; re-dress when the worn kit differs from the wanted kit and all packages are loaded
