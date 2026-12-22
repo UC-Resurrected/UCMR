@@ -1405,7 +1405,8 @@ int import_main(Args a) {
     // A server's set in place (the game synced it at Play Online): its files are server output, which the import does not
     // keep. They are taken away from the folder the recipe runs on, so the steps make them again from the player's
     // copies, and what only the server gives (Lab maps, Lab actors, Lab pictures, EULA pages) stays out. Its set keeps
-    // them for the game's next sync.
+    // them for the game's next sync. The converted character and level paks are put back as the import had made them: a
+    // step that can't read an archive of the player's copy any more then still has its earlier file.
     if (a.only.empty()) {
         const std::string in_place = servers::active(data).id;
         if (!in_place.empty() && in_place != BASE_ID) {
@@ -1415,6 +1416,12 @@ int import_main(Args a) {
                 std::error_code e2;
                 if (fs::remove(root / P(f), e2)) n++;
             }
+            if (const auto base = servers::load(data, BASE_ID))
+                for (const servers::Entry &f : base->files) {
+                    if (!f.present || (f.rel.find("/actor33/ps4/") == std::string::npos && f.rel.find("/pak23/ps4/") == std::string::npos)) continue;
+                    std::error_code e2;   // a copy that fails only leaves the file to its step, as if it was never there
+                    if (!present(root / P(f.rel))) fs::copy_file(servers::folder(data, BASE_ID) / "out" / "files" / P(f.rel), root / P(f.rel), e2);
+                }
             log(fmt("server data: %zu file(s) of server set %s taken out of the import (the game puts them back when you play online)",
                     n, in_place.c_str()));
         }
