@@ -52,9 +52,10 @@ struct BlendTerm {
     bool inv = false;
 };
 std::optional<BlendTerm> blend_term(Ps3Programs &P, const std::string &name);
-// one channel of a PS3 texture as grey BC1 (PS4 tiled, the full mip chain): (texels, w, h, mips). times: the channel is sRGB and is
-// multiplied by the blue of this second picture (linear, the same coordinates)
-std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(const Pak &p, const PakTexture &t, const std::string &chan, bool gamma, bool invert, const tc::Img *times = nullptr);
+// one channel of a PS3 texture or of a picture as grey BC1 (PS4 tiled, the full mip chain): (texels, w, h, mips). times: the
+// channel is sRGB and is multiplied by the blue of this second picture (linear, the same coordinates)
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(const Pak &p, const PakTexture &t, const std::string &chan, bool gamma, bool invert);
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(const tc::Img &img, const std::string &chan, bool gamma, bool invert, const tc::Img *times = nullptr);
 std::optional<double> mask_scale(Ps3Programs &P, const std::string &name);
 
 // the texture reads of the main-pass program with UV set 2 (f[TEX0].zw), where the U3 overlay layers are laid out

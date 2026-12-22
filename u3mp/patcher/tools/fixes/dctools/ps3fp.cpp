@@ -693,7 +693,7 @@ std::optional<BlendTerm> blend_term(Ps3Programs &P, const std::string &name) {
     return BlendTerm{ch->s, ch->pol == "inv"};
 }
 
-std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(const Pak &p, const PakTexture &t, const std::string &chan, bool gamma, bool invert, const tc::Img *times) {
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(const Pak &p, const PakTexture &t, const std::string &chan, bool gamma, bool invert) {
     const auto f = tc::ps3_format(t);
     if (!f) throw Stop("TypeError: cannot unpack non-iterable NoneType object");
     if (!f->compressed) return std::nullopt;
@@ -708,6 +708,12 @@ std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(con
             const uint8_t argb[4] = {px[3], px[0], px[1], px[2]};
             tc::sky::gcm_remap(argb, rm, px);
         }
+    return derive_texels(img, chan, gamma, invert);
+}
+
+std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> derive_texels(const tc::Img &img, const std::string &chan, bool gamma, bool invert, const tc::Img *times) {
+    if (img.px.empty()) return std::nullopt;
+    const uint32_t w = img.w, h = img.h;
     const int ci = xyzw(chan.empty() ? '\0' : chan[0]);
     std::vector<double> lv(size_t(w) * h);
     for (size_t i = 0; i < lv.size(); i++) {
