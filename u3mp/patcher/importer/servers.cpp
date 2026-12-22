@@ -252,6 +252,14 @@ std::string import_id(const fs::path &data) {
     return id.empty() ? id_of("") : id;
 }
 
+bool first_try(const fs::path &data, const std::string &id, const std::string &recipe) {
+    const fs::path note = folder(data, id) / "tried.txt";
+    std::error_code ec;
+    if (fs::exists(note, ec) && strip(read_text(note)) == recipe) return false;
+    write_text(note, recipe + "\n");
+    return true;
+}
+
 std::string fallback_id(const fs::path &data, const std::string &id, const std::string &recipe) {
     for (const std::string &x : {id, std::string(BASE)})
         if (const auto s = load(data, x); s && s->recipe == recipe) return x;

@@ -1134,7 +1134,8 @@ int place_main(const Args &a) {
     if (recipe_id != shipped_id() || present(data / "recipe-next")) return 3;
     const std::string id = servers::id_of(a.dns), to = servers::fallback_id(data, id, recipe_id);
     if (const fs::path own = servers::folder(data, id) / "data2";
-        to != id && !strip(a.dns).empty() && present(own / DATA2_ID / "USRDIR" / "net18.bin") && data2_problems({S(own)}).empty()) {
+        to != id && !strip(a.dns).empty() && present(own / DATA2_ID / "USRDIR" / "net18.bin") && data2_problems({S(own)}).empty() &&
+        servers::first_try(data, id, recipe_id)) {
         log("server sets: server " + id + " has no set for this import: made now from its own game data on this PC");
         return 4;
     }

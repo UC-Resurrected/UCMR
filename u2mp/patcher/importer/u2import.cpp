@@ -2898,7 +2898,8 @@ void Importer::settle(bool force) {
 // server. Exit 0: in place; 1: no set fits (the import is not changed); 4: make this server's set from its own copy now.
 int Importer::place() {
     const std::string id = servers::id_of(a.dns), to = servers::fallback_id(out, id, shipped_id_text());
-    if (to != id && !strip(a.dns).empty() && data2_usable(servers::folder(out, id) / "data2" / DATA2_ID / "USRDIR")) {
+    if (to != id && !strip(a.dns).empty() && data2_usable(servers::folder(out, id) / "data2" / DATA2_ID / "USRDIR") &&
+        servers::first_try(out, id, shipped_id_text())) {
         lg("server sets: server " + id + " has no set for this import: made now from its own game data on this PC");
         return 4;
     }
