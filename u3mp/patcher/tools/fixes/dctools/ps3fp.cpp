@@ -1211,6 +1211,30 @@ std::vector<std::map<std::string, std::string>> constant_reads(const Pak &p, con
     return out;
 }
 
+std::string normal_blue_mask(Ps3Programs &P, const std::string &name) {
+    if (!P.table) build_table(P);
+    const auto e = P.table->find(name);
+    if (e == P.table->end() || !P.units) return "";
+    const auto units = P.units->find(name);
+    if (units == P.units->end()) return "";
+    std::vector<Op> O;
+    for (const std::string &l : e->second.first) O.push_back(parse_op(l));
+    for (size_t i = 0; i < O.size(); i++) {
+        if (!starts(O[i].op, "TEX") || O[i].d.find('.') == std::string::npos || dot1(O[i].d) != "z") continue;
+        const auto u = tex_unit(O[i].l);
+        const auto at = u ? units->second.find(*u) : units->second.end();
+        if (at == units->second.end() || at->second >= e->second.second.size()) continue;
+        const std::string &tex = e->second.second[at->second].full;
+        if (tex.find("-normal") == std::string::npos) continue;
+        const std::string blue = base(O[i].d) + ".zzzz";
+        for (size_t k = i + 1; k < O.size() && O[k].d != O[i].d; k++)
+            if (starts(O[k].op, "MUL") || starts(O[k].op, "MAD"))
+                for (size_t a = 0; a < std::min<size_t>(2, O[k].a.size()); a++)
+                    if (O[k].a[a] == blue) return tex;
+    }
+    return "";
+}
+
 bool no_specular(Ps3Programs &P, const std::string &name) {
     if (!P.table) build_table(P);
     auto e = P.table->find(name);

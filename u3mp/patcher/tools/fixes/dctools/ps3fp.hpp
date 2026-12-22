@@ -72,6 +72,9 @@ std::set<std::string> program_tokens(Ps3Programs &P, const std::string &name);
 // U3: the main-pass fragment program outputs zero specular (reads tex14 only as .xyz, no tex15, no env/TXB/TXL, ends with
 // diffuse MUL H0.xyz): PS3's debug pass (@5) may still reference tex14/tex15 when authored with COLOR_4_BLACK+COLOR_5_BLACK
 bool no_specular(Ps3Programs &P, const std::string &name);
+// the normal map whose blue channel the main program multiplies something by ("" = none): PS3 actors without a
+// '-spec-mask' texture keep the mask of their highlight there
+std::string normal_blue_mask(Ps3Programs &P, const std::string &name);
 // U3: for each fragment program of a material, the constants it is given -> the components the program reads, one letter per
 // read ("xxy": x twice, y once; "" = handed over but not read)
 std::vector<std::map<std::string, std::string>> constant_reads(const Pak &p, const std::string &name);
