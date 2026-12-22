@@ -276,8 +276,8 @@ Block decode_block3(const Pak &p, const Ref &blk, const std::vector<std::pair<OR
     bg::be16(p, ib + 6);
     const Ref idat = bg::need(p, ii.first, ii.second + 8);
     const uint64_t bi = p.pbase(idat.first) + idat.second;
-    const uint64_t s0 = std::min<uint64_t>(bi, p.d.size()), e0 = std::min<uint64_t>(bi + isz, p.d.size());
-    out.tris = bg::decode_indices(p.d.data() + s0, e0 > s0 ? e0 - s0 : 0, ntris);
+    const uint64_t s0 = std::min<uint64_t>(bi, p.d.size());
+    out.tris = bg::decode_indices(p.d.data() + s0, bg::index_bytes(p, s0, isz), ntris);
     if (const ORef sk = bg::res(p, pg, bo + 0xc)) {
         try {
             out.skin = bg::decode_skin(p, sk->first, sk->second, out.nv);
