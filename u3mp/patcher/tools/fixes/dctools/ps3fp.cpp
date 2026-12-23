@@ -2163,6 +2163,17 @@ tc::Img ps3_picture(const Pak &p, const PakTexture &x) {
     return img;
 }
 
+std::array<double, 3> mean_linear(const tc::Img &img) {
+    std::array<double, 256> linear;
+    for (size_t v = 0; v < 256; v++) linear[v] = srgb2lin(double(v) / 255.0);
+    std::array<double, 3> sum{};
+    const size_t n = img.px.size() / 4;
+    for (size_t i = 0; i < n; i++)
+        for (size_t c = 0; c < 3; c++) sum[c] += linear[img.px[i * 4 + c]];
+    for (double &s : sum) s = n ? s / double(n) : 0;
+    return sum;
+}
+
 std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const Pak &p, const PakTexture &t, double mR, double mG, double mB, bool alpha, bool &bc3, const PakTexture *mask) {
     const tc::Img img = ps3_picture(p, t);
     if (img.px.empty() || !mask) return tint_picture(img, {mR, mG, mB}, {0, 0, 0}, alpha, bc3);

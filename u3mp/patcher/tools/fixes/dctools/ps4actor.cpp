@@ -1550,8 +1550,16 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
         for (const auto &[mark, v] : {std::pair{"-t", c.mult}, {"-a", c.add}})
             if (mark[1] == 't' || v != std::array<double, 3>{})
                 path += mark + u3::fmt("%d-%d-%d", int(std::nearbyint(v[0] * 1000)), int(std::nearbyint(v[1] * 1000)), int(std::nearbyint(v[2] * 1000)));
+        // the PS4 game's picture of that path can be another cook than this pak's own (Marlowe's hair under the wrap is darker on
+        // PS3, Sullivan's under three hats of the disc brighter): it keeps its detail and gets the mean colour of the PS3 one
+        const tc::Img img = colour_picture(x);
+        const auto t = std::find_if(texs.begin(), texs.end(), [&](const PakTexture &y) { return y.hash == x.hash; });
+        const std::array<double, 3> ours = fp::mean_linear(img), theirs = t == texs.end() ? std::array<double, 3>{} : fp::mean_linear(fp::ps3_picture(src, *t));
+        std::array<double, 3> mult = c.mult;
+        for (size_t k = 0; k < 3; k++)
+            if (ours[k] > 0 && theirs[k] > 0) mult[k] *= theirs[k] / ours[k];
         bool alpha = false;
-        const auto m = fp::tint_picture(colour_picture(x), c.mult, c.add, true, alpha);
+        const auto m = fp::tint_picture(img, mult, c.add, true, alpha);
         return m ? made_texture(path + ".tga", alpha ? 0x4e : 0x48, *m) : nullptr;
     };
     struct MBind {
