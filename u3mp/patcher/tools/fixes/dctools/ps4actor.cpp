@@ -1479,10 +1479,10 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
         return e;
     };
     // a colour map as a made texture starts from it: where the PS4 game streams a picture of the same path, that one at its full
-    // size (all of the made one stays in the pak: nothing streams it), else the PS3 one
-    auto colour_picture = [&](const Ps3Tex &x) -> tc::Img {
+    // size (all of the made one stays in the pak: nothing streams it) or its largest mip within max_w x max_h, else the PS3 one
+    auto colour_picture = [&](const Ps3Tex &x, uint32_t max_w = UINT32_MAX, uint32_t max_h = UINT32_MAX) -> tc::Img {
         if (x.retail && !opt.texdict.empty())
-            if (const auto d = stage::dict_texture_short(opt.texdict.parent_path(), x.retail->path, UINT32_MAX, UINT32_MAX)) {
+            if (const auto d = stage::dict_texture_short(opt.texdict.parent_path(), x.retail->path, max_w, max_h)) {
                 const auto &[kind, bpb] = tc::DXGI.at(rd32le(&d->desc[0x1c]));
                 const uint32_t w = rd32le(&d->desc[0x28]), h = rd32le(&d->desc[0x2c]);
                 if (const std::string bc = kind.substr(0, 3); bc == "BC1" || bc == "BC2" || bc == "BC3") return tc::decode(tc::ps4_mip0_linear(d->texels, w, h, bpb), w, h, bc);
@@ -1513,8 +1513,8 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
     // colour, made grey by that constant. A PS4 shader without the constant takes a mask instead, so the mask is that colour:
     // its green channel (close to the mean of any hair colour), sRGB as the colour map. Dark hair is below 0.02 there: with
     // a plain grey mask the hair under a hat shone many times as much as the same hair without one. Marlowe's programs multiply
-    // by the blue of a normal map too, and the PS4 game streams a large mask of her hair (streamed): then the PS4 picture of the
-    // colour is the source, so that the new mask is not coarser than the one it replaces
+    // by the blue of a normal map too, and the PS4 game streams a large mask of her hair (from a donor or a retail pak, as below in
+    // binds_for): the new mask gets at least the size of the one it replaces, from the PS4 picture of the colour
     auto hair_mask = [&](const std::string &mn, const TMat &tm) -> TexP {
         const std::string saturation = "g_hairSpecularDiffuseSaturation";
         const auto p = ps3_params.find(mn);
@@ -1522,8 +1522,23 @@ Bytes convert(const fs::path &ps3_path, const fs::path &tmpl_path, const Kw &kw,
         const Ps3Tex *c = map_of(textures_for(mn), "-color", mn);
         const auto t = std::find_if(texs.begin(), texs.end(), [&](const PakTexture &x) { return c && x.hash == c->hash; });
         if (t == texs.end()) return nullptr;
-        const bool streamed = retail_index && retail_index->count(before(texture_key(t->path), "-color.tga") + "-spec-mask.tga");
-        return channel_mask(t->path, streamed ? colour_picture(*c) : fp::ps3_picture(src, *t), "y", "hair", 0x48, of_path(fp::hair_blue_mask(src, mn)));
+        tc::Img img = fp::ps3_picture(src, *t);
+        const std::string stem = before(rsplit1_head(c->shrt), "-color.tga") + "-spec-mask";
+        std::string path;
+        for (const auto &[D, idx] : donors)
+            if (const auto d = idx.find(stem); path.empty() && d != idx.end()) path = d->second.path;
+        if (path.empty() && retail_index)
+            if (const auto r = retail_index->find(lower(stem + ".tga")); r != retail_index->end() && r->second.flags == 2) path = r->second.path;
+        if (const auto d = path.empty() || opt.texdict.empty() ? std::nullopt : stage::dict_texture_short(opt.texdict.parent_path(), path, UINT32_MAX, UINT32_MAX))
+            if (const uint32_t w = rd32le(&d->desc[0x28]), h = rd32le(&d->desc[0x2c]); !img.px.empty() && (img.w < w || img.h < h)) {
+                const tc::Img from = colour_picture(*c, w, h);
+                img.w = w;
+                img.h = h;
+                img.px.resize(size_t(w) * h * 4);
+                for (size_t i = 0; i < size_t(w) * h; i++)
+                    std::copy_n(&from.px[(i / w * from.h / h * from.w + i % w * from.w / w) * 4], 4, &img.px[i * 4]);
+            }
+        return channel_mask(t->path, img, "y", "hair", 0x48, of_path(fp::hair_blue_mask(src, mn)));
     };
     // a PS3 material's colour map with what the template's shader has no constant for (lost_colour): the neck and arms of a dark
     // skin were drawn up to four times as bright as its face
