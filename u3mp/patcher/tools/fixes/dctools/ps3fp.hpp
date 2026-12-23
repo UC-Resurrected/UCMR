@@ -141,7 +141,8 @@ std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_texels(const
 // the same for a decoded picture: each linear colour x mult + add
 std::optional<std::tuple<Bytes, uint32_t, uint32_t, uint32_t>> tint_picture(const tc::Img &img, const std::array<double, 3> &mult, const std::array<double, 3> &add, bool alpha, bool &bc3,
                                                                             const tc::Img *mask = nullptr);
-std::array<double, 3> mean_linear(const tc::Img &img);   // the mean of an sRGB picture in linear light; empty picture: 0
+// the mean of an sRGB picture in linear light, each texel weighted by the green of the cut-out map at its place; nothing drawn: 0
+std::array<double, 3> mean_linear(const tc::Img &img, const tc::Img &cut);
 tc::Img ps3_picture(const Pak &p, const PakTexture &t);   // the largest level as the PS3 sampler returns it; empty: not a DXT picture
 // U3: the colour layers (1 to `layers`) whose g_colorTint<d> x g_colorBrightness<d> is not 1
 struct LayerTint {

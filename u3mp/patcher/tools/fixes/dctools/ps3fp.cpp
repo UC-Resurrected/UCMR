@@ -2163,14 +2163,18 @@ tc::Img ps3_picture(const Pak &p, const PakTexture &x) {
     return img;
 }
 
-std::array<double, 3> mean_linear(const tc::Img &img) {
+std::array<double, 3> mean_linear(const tc::Img &img, const tc::Img &cut) {
     std::array<double, 256> linear;
     for (size_t v = 0; v < 256; v++) linear[v] = srgb2lin(double(v) / 255.0);
     std::array<double, 3> sum{};
-    const size_t n = img.px.size() / 4;
-    for (size_t i = 0; i < n; i++)
-        for (size_t c = 0; c < 3; c++) sum[c] += linear[img.px[i * 4 + c]];
-    for (double &s : sum) s = n ? s / double(n) : 0;
+    double drawn = 0;
+    for (size_t y = 0; !img.px.empty() && y < img.h; y++)
+        for (size_t x = 0; x < img.w; x++) {
+            const double weight = cut.px[(y * cut.h / img.h * cut.w + x * cut.w / img.w) * 4 + 1];
+            drawn += weight;
+            for (size_t c = 0; c < 3; c++) sum[c] += weight * linear[img.px[(y * img.w + x) * 4 + c]];
+        }
+    for (double &s : sum) s = drawn > 0 ? s / drawn : 0;
     return sum;
 }
 
