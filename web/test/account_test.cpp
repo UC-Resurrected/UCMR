@@ -166,11 +166,11 @@ static int start_echo() {   // answers, but is no TLS server
 struct Page {
     SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
     std::string status;
-    Page(int relay, const std::string &origin) {
+    Page(int relay, const std::string &origin, const std::string &more = "") {
         sockaddr_in a = local(relay);
         connect(s, reinterpret_cast<sockaddr *>(&a), sizeof a);
         put("GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
-            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: " + origin + "\r\n\r\n");
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: " + origin + "\r\n" + more + "\r\n");
         char c;
         while (status.find("\r\n\r\n") == std::string::npos && recv(s, &c, 1, 0) == 1) status += c;
     }
@@ -342,6 +342,10 @@ int main(int argc, char **argv) {
         limited = word.find("Too many") != std::string::npos;
     }
     check(limited, "too many tries are stopped");
+    { Page p(strict, ORIGIN, "X-Forwarded-For: 192.0.2.1, 192.0.2.2\r\n");
+      p.frame(1, "10.0.0.1:31313");
+      std::string word;
+      check(p.next(word) && word.find("Too many") == std::string::npos, "another visitor behind the same proxy is not"); }
     std::printf(g_failed ? "%d FAILED\n" : "all passed\n", g_failed);
     return g_failed != 0;
 }

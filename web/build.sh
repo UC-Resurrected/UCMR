@@ -37,7 +37,7 @@ test)
         -o "build/account_test$exe" -lssl -lcrypto "${libs[@]}"
     wait $relay_build
     "build/ucmr-relay$exe" --listen 127.0.0.1:18031 --allow-private & relay=$!
-    "build/ucmr-relay$exe" --listen 127.0.0.1:18032 & strict=$!
+    "build/ucmr-relay$exe" --listen 127.0.0.1:18032 --visitor-header X-Forwarded-For & strict=$!
     trap 'kill $relay $strict 2>/dev/null || true' EXIT
     sleep 1
     "build/account_test$exe" 18031 18032

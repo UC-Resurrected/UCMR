@@ -75,4 +75,8 @@ fetch('relay.json').then((answer) => answer.json()).then((config) => { relay = c
   $('offline').hidden = Boolean(relay);
   $('private').hidden = !relay;
   showServer();
+  if (relay) {   // wakes a sleeping relay while the visitor fills in the form
+    const knock = new WebSocket(relay);
+    knock.onopen = () => knock.close();
+  }
 });

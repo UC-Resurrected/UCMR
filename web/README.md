@@ -15,39 +15,34 @@ browser: rpcn_client.cpp (WebAssembly) == TLS ==> relay.cpp (WebSocket to TCP) =
 - As in RPCS3 and the launcher, the RPCN server's certificate is self-signed and not checked. Whoever runs the relay
   could therefore pose as the RPCN server: run it on a machine you trust.
 
-## Running the relay
+## Running the relay for free, without a server
 
-It needs a machine that is always on, and a domain name with a certificate, because browsers accept only encrypted
-WebSockets on an `https` page. A small Linux server is enough.
+[Render](https://render.com) runs small programs for free and gives them an address with a certificate. The files for it
+are `render.yaml` (in the repository's root, where Render looks) and `web/Dockerfile`.
 
-1. Build it there: `bash web/build.sh relay` (needs clang). Copy `web/build/ucmr-relay` to `/usr/local/bin/`.
-2. Start it with the system, `/etc/systemd/system/ucmr-relay.service`:
-
-   ```ini
-   [Service]
-   ExecStart=/usr/local/bin/ucmr-relay --behind-proxy
-   DynamicUser=yes
-   Restart=always
-
-   [Install]
-   WantedBy=multi-user.target
-   ```
-
-   Then `systemctl enable --now ucmr-relay`.
-3. Put a web server with a certificate in front. With [Caddy](https://caddyserver.com), the whole `Caddyfile` is:
-
-   ```
-   relay.example.com {
-       reverse_proxy 127.0.0.1:8031
-   }
-   ```
-
-   `https://relay.example.com` now answers "UCMR relay: running".
-4. On GitHub, open Settings, Secrets and variables, Actions, Variables, and add `RPCN_RELAY` with the value
-   `wss://relay.example.com`. Then run the workflow "Deploy to GitHub Pages". The address never goes into the
+1. Open <https://render.com/deploy?repo=https://github.com/UC-Resurrected/UCMR>, sign in and confirm. Render builds the
+   relay from the main branch and shows its address, `https://ucmr-relay….onrender.com`. Opened in a browser, it answers
+   "UCMR relay: running".
+2. On GitHub, open Settings, Secrets and variables, Actions, Variables, and add `RPCN_RELAY` with that address, but with
+   `wss://` instead of `https://`. Then run the workflow "Deploy to GitHub Pages". The address never goes into the
    repository. Without the variable, the page sends visitors to the launcher's own sign-up.
 
-`--behind-proxy` takes the visitor's address from the web server's `X-Forwarded-For`; leave it out if there is none.
+A free relay sleeps after 15 minutes without visitors and needs about a minute to wake up. The page wakes it as soon as it
+is opened and waits for it. A change of `relay.cpp` goes there with "Manual Deploy" on Render.
+
+## Running it on a server of your own
+
+`bash web/build.sh relay` (needs clang) builds `web/build/ucmr-relay`. Start it with the system as
+`ucmr-relay --visitor-header X-Forwarded-For`, and put a web server with a certificate in front, because browsers accept
+only encrypted WebSockets on an `https` page. With [Caddy](https://caddyserver.com), the whole `Caddyfile` is:
+
+```
+relay.example.com {
+    reverse_proxy 127.0.0.1:8031
+}
+```
+
+`RPCN_RELAY` is then `wss://relay.example.com`.
 
 ## Test
 

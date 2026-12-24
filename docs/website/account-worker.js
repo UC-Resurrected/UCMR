@@ -1,5 +1,27 @@
 // Carries bytes between rpcn.wasm and the relay. See web/rpcn_client.cpp for the calls.
-const TIME_LIMIT = 40000;
+const TIME_LIMIT = 40000, WAKE_LIMIT = 120000, RETRY = 3000;
+
+// A free host puts the relay to sleep when nobody uses it, and takes about a minute to wake it up again. It may refuse
+// connections until then, so this goes on trying. Resolves to an open socket, or null.
+async function connect(relay) {
+  const start = Date.now();
+  const notice = setTimeout(() => postMessage({ progress: 'Waking up the sign-up service. This can take a minute' }), 4000);
+  while (Date.now() - start < WAKE_LIMIT) {
+    const socket = new WebSocket(relay);
+    socket.binaryType = 'arraybuffer';
+    const open = await new Promise((resolve) => {
+      const limit = setTimeout(() => resolve(false), WAKE_LIMIT - (Date.now() - start));
+      socket.onopen = () => { clearTimeout(limit); resolve(true); };
+      socket.onclose = () => { clearTimeout(limit); resolve(false); };
+    });
+    if (open) { clearTimeout(notice); return socket; }
+    socket.onclose = null;
+    socket.close();
+    await new Promise((resolve) => { setTimeout(resolve, RETRY); });
+  }
+  clearTimeout(notice);
+  return null;
+}
 
 onmessage = async ({ data: { relay, what, fields } }) => {
   let memory;
@@ -22,18 +44,19 @@ onmessage = async ({ data: { relay, what, fields } }) => {
   if (!rpcn.rpcn_begin(what, fits ? input.length : 0) || !rpcn.rpcn_prepare()) return result();
 
   postMessage({ progress: 'Connecting to the server' });
-  const socket = new WebSocket(relay);
-  socket.binaryType = 'arraybuffer';
+  const unreachable = 'The sign-up service cannot be reached. Try again later, or create the account in the launcher.';
+  const socket = await connect(relay);
+  if (!socket) return report(false, unreachable);
+  postMessage({ progress: 'Connecting to the server' });
   let linked = false;
   const send = () => {
     for (let n; (n = rpcn.rpcn_take()) > 0;) socket.send(new Uint8Array(memory.buffer, rpcn.rpcn_net(), n).slice());
   };
   const lost = () => {
-    if (!linked) return report(false, 'The sign-up service cannot be reached. Try again later, or create the account in the launcher.');
+    if (!linked) return report(false, unreachable);
     rpcn.rpcn_closed();
     result();
   };
-  socket.onopen = () => socket.send(text(rpcn.rpcn_target()));
   socket.onclose = lost;
   socket.onmessage = ({ data }) => {
     if (typeof data === 'string') {
@@ -50,5 +73,6 @@ onmessage = async ({ data: { relay, what, fields } }) => {
     send();
     if (rpcn.rpcn_state() !== 0) { socket.onclose = null; socket.close(); result(); }
   };
+  socket.send(text(rpcn.rpcn_target()));
   setTimeout(lost, TIME_LIMIT);
 };

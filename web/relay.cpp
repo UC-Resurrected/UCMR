@@ -7,11 +7,12 @@
 // It must not become an open proxy, so it takes connections from the website only, reaches public IPv4 addresses and
 // ports from 1024 up only, passes TLS only, and limits bytes, time and connections per visitor.
 //
-//   ucmr-relay [--listen 127.0.0.1:8031] [--origin https://uc-resurrected.github.io]... [--behind-proxy]
+//   ucmr-relay [--listen 127.0.0.1:8031] [--origin https://uc-resurrected.github.io]... [--visitor-header <name>]
 //              [--allow-private]
 //
-// It speaks plain WebSocket: a web server with a certificate (Caddy, nginx) stands in front of it, on the same machine.
-// --behind-proxy: that server is there, so the visitor's address is the last one in X-Forwarded-For.
+// It speaks plain WebSocket: a hosting service or a web server with a certificate stands in front of it (README.md).
+// --visitor-header: the header in which that server names the visitor's address, for the limit per visitor (the last
+// address, if it holds several).
 // --allow-private: local servers are reachable too (tests only).
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -71,7 +72,8 @@ constexpr int MAX_LINKS = 64, LINKS_PER_VISITOR = 12;
 constexpr seconds VISITOR_WINDOW{600}, LINK_TIME{45}, GREETING_TIME{8};
 
 std::vector<std::string> g_origins;
-bool g_behind_proxy, g_allow_private;
+std::string g_visitor_header;
+bool g_allow_private;
 std::atomic<int> g_links{0};
 std::mutex g_visitors_lock;
 std::map<std::string, std::deque<Clock::time_point>> g_visitors;
@@ -277,9 +279,14 @@ private:
 // ---- visitors ----
 std::string visitor_of(const std::string &request, const std::string &peer) {
     std::string who = peer;
-    if (g_behind_proxy) {
-        const std::string list = header(request, "x-forwarded-for");
+    if (!g_visitor_header.empty()) {
+        const std::string list = header(request, g_visitor_header);
         if (!list.empty()) who = list.substr(list.find_last_of(", ") + 1);
+        static std::once_flag once;   // without the header all visitors share one limit: the log tells
+        std::call_once(once, [&] {
+            std::printf("ucmr-relay: %s %s\n", g_visitor_header.c_str(), list.empty() ? "is missing" : "names the visitors");
+            std::fflush(stdout);
+        });
     }
     in6_addr a;
     if (who.find(':') != std::string::npos && inet_pton(AF_INET6, who.c_str(), &a) == 1)
@@ -369,10 +376,12 @@ int main(int argc, char **argv) {
         const std::string a = argv[i];
         if (a == "--listen" && i + 1 < argc) listen_at = argv[++i];
         else if (a == "--origin" && i + 1 < argc) g_origins.push_back(argv[++i]);
-        else if (a == "--behind-proxy") g_behind_proxy = true;
+        else if (a == "--visitor-header" && i + 1 < argc) {
+            for (const char c : std::string(argv[++i])) g_visitor_header += char(std::tolower(uint8_t(c)));
+        }
         else if (a == "--allow-private") g_allow_private = true;
         else {
-            std::fprintf(stderr, "usage: ucmr-relay [--listen 127.0.0.1:8031] [--origin https://...]... [--behind-proxy]\n");
+            std::fprintf(stderr, "usage: ucmr-relay [--listen 127.0.0.1:8031] [--origin https://...]... [--visitor-header <name>]\n");
             return 2;
         }
     }
