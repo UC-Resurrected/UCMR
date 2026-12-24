@@ -67,9 +67,11 @@ static SSL_CTX *server_tls(bool rsa) {
     X509_gmtime_adj(X509_getm_notBefore(cert), 0);
     X509_gmtime_adj(X509_getm_notAfter(cert), 86400);
     X509_set_pubkey(cert, key);
-    X509_NAME *n = X509_get_subject_name(cert);
+    X509_NAME *n = X509_NAME_new();
     X509_NAME_add_entry_by_txt(n, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("test"), -1, -1, 0);
+    X509_set_subject_name(cert, n);
     X509_set_issuer_name(cert, n);
+    X509_NAME_free(n);
     X509_sign(cert, key, EVP_sha256());
     SSL_CTX *c = SSL_CTX_new(TLS_server_method());
     SSL_CTX_use_certificate(c, cert);
