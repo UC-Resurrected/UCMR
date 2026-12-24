@@ -1294,7 +1294,6 @@ __attribute__((visibility("hidden"))) void u3x_link_md_mark(uint8_t *md);
 __attribute__((visibility("hidden"))) void u3x_link_activate(uintptr_t base,uint8_t *e,const char *name);
 __attribute__((visibility("hidden"))) void u3x_link_terminate(const char *name);
 __attribute__((visibility("hidden"))) void u3x_link_close(void);
-__attribute__((visibility("hidden"))) int u3x_link_none(void);
 __attribute__((visibility("hidden"))) void u3x_link_lookup(void *peer,uint32_t err,uint32_t ip,uint32_t port);
 __attribute__((visibility("hidden"))) void u3x_link_sig(uintptr_t base,const uint8_t *d,uint32_t ip,uint32_t port);
 __attribute__((visibility("hidden"))) int u3x_link_tick(uintptr_t base,int32_t now,int ready);
@@ -5428,7 +5427,6 @@ typedef struct {
  uint8_t ivl[10][0x30];uint32_t ivl_n;                                    /* invites that came inside an 0x11d message (game thread) */
  volatile uint32_t so_c[24];char so_last[2][128];                         /* counters (SC_*), the last boot.log lines */
  char lg[16][200];volatile uint32_t lg_h,lg_t,lg_lock;char lg_last[8][200];uint32_t fr_ph[RC_MAXF];   /* v7.61 so02: boot.log lines (any thread -> so_log) */
- int32_t pl_retake_at;   /* the next try to get UDP 3658 back (pl_retake) */
  volatile uint32_t up_ext;   /* v7.287: the external UDP port the UPnP mapping got (pl_lport, or 3659 when the router refused 3658) */
  uint32_t pmp_st,pmp_ext,pmp_code,pmp_tries,pmp_strict,pmp_hinted;int32_t pmp_at;uint64_t pmp_sock;   /* v7.297: the gateway's port mapping (NAT-PMP), game thread only */
 } RcMem;
@@ -5820,21 +5818,8 @@ RPI uint64_t pl_us(uintptr_t base){return (uint64_t)(uint32_t)loc_now(base)*3333
  * socket, the RPCN address ping, the report and the calls into it */
 /* per frame (from pl_recv, once per clock tick): the address probe, the records' timers (C++), the INFO bursts, the report */
 static void st_line(uintptr_t base,RcMem *m,int32_t now);   /* v7.90 rf24 */
-/* PS3 and RPCS3 use UDP 3658, and routers often have a rule for that port only. When it did not open (pl_open took 3659),
- * it is tried again every 2 s as long as there is no connection to another player; the router and the RPCN server then
- * get the new port as after pl_open. */
-PLX static void pl_retake(RcMem *m,int32_t now){
- if(m->pl_lport!=3659u||now-m->pl_retake_at<0||m->pl_pend||!u3x_link_none()||(m->up_st&&m->up_st<5u))return;
- m->pl_retake_at=now+2*OL_TICKS_S;
- GtSock s={0,0,0,0};
- if(u3x_pl2_open(&s,3658)<0){gt_close1(&s);return;}
- gt_close1(&pl_sock);pl_sock=s;m->pl_lport=3658;
- m->pub_ok=0;m->probe_at=0;m->up_st=0;m->up_said=0;m->pl_want_up=0;m->pl_dirty=1;
- pl_pmp_open(m);
- static const char t_8[]="peer link: UDP 3658 is free now, the link uses it";so_note(t_8,0,-1,0);}
 PLX static void pl_tick(uintptr_t base,RcMem *m){
  int32_t now=loc_now(base);if(now==m->pl_now)return;m->pl_now=now;
- pl_retake(m,now);
  int ready=rc_state==RC_READY&&rc_running;
  pl_pmp_tick(m,now);   /* v7.297: the gateway's port mapping first: the probe below waits for its answer */
  if(m->uid&&m->rpcn_ip&&m->pmp_st!=PMP_ASK&&(!m->probe_at||now-m->probe_at>=0)){
@@ -5872,10 +5857,10 @@ PLX __attribute__((used)) static void pl_drop(const char *name){if(rc_m)u3x_link
 PLAT_THREAD_ATTR static PLAT_THREAD_RET pl_upnp_thread(void *arg);
 PLX __attribute__((used)) static void pl_open(uintptr_t base){
  RcMem *m=rc_m;if(!m||pl_sock.open)return;
- uint32_t first=0;int32_t r=u3x_pl2_open(&pl_sock,3658);if(r<0){first=X.eb[97];gt_close1(&pl_sock);r=u3x_pl2_open(&pl_sock,3659);m->pl_lport=r<0?0:3659;}else m->pl_lport=3658;   /* v7.245: on the test address when set */
+ int32_t r=u3x_pl2_open(&pl_sock,3658);if(r<0){gt_close1(&pl_sock);r=u3x_pl2_open(&pl_sock,3659);m->pl_lport=r<0?0:3659;}else m->pl_lport=3658;   /* v7.245: on the test address when set */
  if(r<0){static const char t_s[]="peer link: no UDP socket (3658 and 3659 are both in use on this PC): no link to other players";
   gt_close1(&pl_sock);pl_on=0;m->pl_dirty=1;m->pl_rep_dirty=1;so_note(t_s,0,-1,0);return;}
- if(m->pl_lport==3659){m->pl_retake_at=loc_now(base);static const char t_9[]="peer link: UDP 3658 did not open (48 = in use), the link uses 3659 until it is free; network error ";so_note(t_9,0,(int32_t)(first&0xffu),0);}   /* v7.253 link R4 */
+ if(m->pl_lport==3659){static const char t_9[]="peer link: UDP 3658 is in use on this PC, the link uses 3659: a same-LAN RPCS3 cannot reach us";so_note(t_9,0,-1,0);}   /* v7.253 link R4 */
  for(int i=0;i<PL_MAX;i++)m->pl[i].st=PL_FREE;
  m->pl_pend=0;m->lip=u3x_pl2_lip(lnb_netctl_ip());m->probe_at=0;m->pub_ok=0;m->pl_now=0;m->pl_rep_at=0;pl_on=1;m->pl_dirty=1;
  m->pl_want_up=0;pl_pmp_open(m);   /* v7.297: the gateway is asked before the first RPCN probe */

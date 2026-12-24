@@ -50897,14 +50897,6 @@ LINK_FN void u3x_link_terminate(const char *name) {
     dirty();
 }
 
-// pl_retake (C): no connection record for any player (the socket may change its port then)
-LINK_FN int u3x_link_none() {
-    using namespace lnk;
-    for (uint32_t i = 0; cx.pl && i < MAX; i++)
-        if (state(&cx.pl[i]) != FREE) return 0;
-    return 1;
-}
-
 // pl_close (C), the net shutdown: FINISHED to every pending / active link, all records free
 LINK_FN void u3x_link_close() {
     using namespace lnk;
