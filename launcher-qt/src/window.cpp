@@ -700,10 +700,12 @@ void LauncherWindow::layout()
     m_hero->setSize(QSizeF(w - s, 168));
     const qreal pageTop = 176;
     const qreal pageHeight = std::max<qreal>(0, h - pageTop - 10 - 76 - 16);
-    // the page's own sections, when it has some, left of its cards (which start one gutter into the page)
-    const qreal beside = m_sections.isEmpty() ? 0 : theme::sectionsWidth + 16;
+    // the page's own sections, when it has some: the same gap to the side bar as to the page's cards (which start one
+    // gutter into the page)
+    constexpr qreal gap = 16;
+    const qreal beside = m_sections.isEmpty() ? 0 : gap + theme::sectionsWidth + gap - theme::gutter;
     m_sectionCard->setVisible(!m_sections.isEmpty());
-    m_sectionCard->setPosition(QPointF(s + theme::gutter, pageTop));
+    m_sectionCard->setPosition(QPointF(s + gap, pageTop));
     m_page->setPosition(QPointF(s + beside, pageTop));
     m_page->setSize(QSizeF(w - s - beside, pageHeight));
     m_footer->setPosition(QPointF(s + theme::gutter, pageTop + pageHeight + 10));
