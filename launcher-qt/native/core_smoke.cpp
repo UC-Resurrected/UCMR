@@ -205,6 +205,9 @@ int main(int argc, char **argv) {
     check(status == 0 && audio.find("native:multiplayer:voice") != std::string::npos &&
               audio.find("native:multiplayer:field:voice_key") != std::string::npos,
           "un_page audio: Voice chat rows");
+    // Install from PKG: a button of SETUP's game step and of both Multiplayer tabs' update step
+    const std::string setup_page = text([&](char *o, int c) { return page("setup", state.c_str(), o, c); }, status);
+    check(setup_page.find("native:tools:install_game_pkg") != std::string::npos, "un_page setup: Install from PKG");
     // a Multiplayer tab lists its sections and holds the open one only (launcher.json mp_section): the setup steps while
     // multiplayer is not set up, else the account; the setup steps' names: both games' first step is the PS4 update, the
     // second their PS3 game; the PS3 package maker asks only where the package goes: what it is made from comes from the
@@ -218,6 +221,7 @@ int main(int argc, char **argv) {
         const std::string setup = open(""), done = open("\"mp_setup\": \"done\""), crossplay = open("\"mp_section\": \"crossplay\""),
                           storage = open("\"mp_section\": \"storage\"");
         check(holds(setup, "\"PS4 update 1.02\"") && holds(setup, "\"PS3 Game\""), (what + "setup step names").c_str());
+        check(holds(setup, "native:tools:install_update_pkg"), (what + "Install from PKG").c_str());
         check(holds(crossplay, "row:ps3pkg:" + g + ":out\"") && !holds(crossplay, "ps3pkg:" + g + ":elf") &&
                   !holds(crossplay, "ps3pkg:" + g + ":update") && holds(crossplay, "\"PS3 package: where it goes\""),
               (what + "PS3 package maker rows").c_str());
