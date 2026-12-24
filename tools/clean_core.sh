@@ -3,8 +3,9 @@
 # programs were seen to accept.
 # Microsoft Defender's machine learning takes some builds of this unsigned library for a trojan (Wacatac, 0.86.088),
 # others with nearly the same source not, and a blocked core means a launcher that neither starts nor updates itself.
-# The build is reproducible: the same source and tools give the same file, on any of GitHub's machines. So the file can be
-# scanned before a release, and a release ships that file only.
+# The build is reproducible: the same source and tools give the same file, on any of GitHub's machines and for every
+# release (launcher-qt/native/build.sh gives it a fixed version). So the file can be scanned before a release, and a
+# release ships that file only.
 #
 # When launcher-qt/native (or the compiler) changes, a release stops here. Then:
 #   - take launcher/native/uncharted_native.dll from the package of main's Build Windows run (its artifact
