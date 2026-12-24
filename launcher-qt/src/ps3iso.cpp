@@ -169,18 +169,20 @@ const File *find(const Disc &disc, const std::string &path) {
     return nullptr;
 }
 
-// Files whose first bytes are known: read as they should, the image is not encrypted, or the key is its key.
+// Files whose first bytes are known: read as they should, the image is not encrypted, or the key is its key. The
+// program may also be a decrypted one (an ELF), which some copies hold.
 bool readable(const Disc &disc) {
+    const std::string sce("SCE\0", 4), elf("\x7f" "ELF"), psarc("PSAR");
     Reader in(disc);
-    for (const auto &[path, magic] : std::initializer_list<std::pair<const char *, std::string>>{
-             {"PS3_GAME/LICDIR/LIC.DAT", "PS3LICDA"},
-             {"PS3_GAME/USRDIR/EBOOT.BIN", std::string("SCE\0", 4)},
-             {"PS3_GAME/USRDIR/build/main/pak22.psarc", "PSAR"},
-             {"PS3_GAME/USRDIR/build/main/pak23.psarc", "PSAR"}}) {
+    for (const auto &[path, magics] : std::initializer_list<std::pair<const char *, std::vector<std::string>>>{
+             {"PS3_GAME/USRDIR/EBOOT.BIN", {sce, elf}},
+             {"PS3_GAME/USRDIR/build/main/pak22.psarc", {psarc}},
+             {"PS3_GAME/USRDIR/build/main/pak23.psarc", {psarc}}}) {
         const File *f = find(disc, path);
         if (!f || f->size < 16) continue;
-        uint8_t head[16];
-        if (!in.read(f->extents[0].at, head, sizeof head) || std::memcmp(head, magic.data(), magic.size()) != 0) return false;
+        char head[4];
+        if (!in.read(f->extents[0].at, reinterpret_cast<uint8_t *>(head), sizeof head)) return false;
+        if (std::find(magics.begin(), magics.end(), std::string(head, sizeof head)) == magics.end()) return false;
     }
     return true;
 }
@@ -295,6 +297,8 @@ bool open(const fs::path &image, Game game, Disc &disc, std::string &error) {
         const uint32_t regions = be32(d.data());
         for (uint32_t i = 0; regions <= 127 && i < regions * 2; ++i) disc.plain.push_back(be32(d.data() + 8 + i * 4));
     }
+    // as RPCS3 has it: only what lies between two such regions can be encrypted, so with one region nothing is
+    if (disc.plain.size() <= 2) return true;
     return find_key(disc, error);
 }
 

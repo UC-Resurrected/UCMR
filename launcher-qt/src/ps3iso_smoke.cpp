@@ -253,6 +253,24 @@ int main(int argc, char **argv) {
         auto [ok3, disc3] = open(ps3iso::Game::U3, error);
         check(ok3 && disc3.key.empty() && ps3iso::unpack(disc3, tmp / "plain", always, error) && same(tmp / "plain"),
               "a key file beside a decrypted image is not used " + error);
+        fs::remove(tmp / "Game.iso.key");
+    }
+    {   // copies that need no key although not everything in them is as on the disc
+        const std::string program = "PS3_GAME/USRDIR/EBOOT.BIN", licence = "PS3_GAME/LICDIR/LIC.DAT";
+        const Bytes sce = w.files[program], lic = w.files[licence];
+        w.files[program] = data_of(70001, "\x7f" "ELF", 4);
+        w.files[licence] = data_of(65536, "", 3);
+        save(image, w.make());
+        auto [ok, disc] = open(ps3iso::Game::U3, error);
+        check(ok && ps3iso::unpack(disc, tmp / "elf", always, error) && same(tmp / "elf"), "a decrypted program, no key needed " + error);
+        w.files[program] = data_of(70001, "other", 4);
+        Bytes b = w.make();
+        b[3] = 1;   // one region: nothing in the image can be encrypted
+        save(image, b);
+        auto [ok2, disc2] = open(ps3iso::Game::U3, error);
+        check(ok2 && ps3iso::unpack(disc2, tmp / "one", always, error) && same(tmp / "one"), "one region, no key needed " + error);
+        w.files[program] = sce;
+        w.files[licence] = lic;
     }
     {   // broken ones
         Bytes b = w.make();

@@ -1,9 +1,9 @@
 // ps3iso.h - a PS3 disc image (.iso) as the PS3 folder the multiplayer imports read. Plain C++, no Qt.
 //
 // The image is an ISO 9660 volume: its file table is read (the Joliet one, which has the names as the game uses them)
-// and the game's PS3_GAME folder is written out once; from then on it is a disc dump like any other. A disc copied
-// sector by sector is still encrypted: it is read with the disc's key file beside it (<image>.dkey or .key, as RPCS3
-// takes it). No key is part of this source.
+// and the game's PS3_GAME folder is written out once; from then on it is a disc dump like any other. An image that
+// is not encrypted needs no key, as in RPCS3. A disc copied sector by sector is still encrypted: it is read with the
+// disc's key file beside it (<image>.dkey or .key, as RPCS3 takes it). No key is part of this source.
 #pragma once
 
 #include <cstdint>
