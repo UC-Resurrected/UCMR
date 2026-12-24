@@ -367,7 +367,14 @@ void center_page(const unsigned char *page, unsigned char *desc) {
     if (peek<uint32_t>(page + 0xb0) & 0x80800) return;   // placed by other rules, without the push
     const float centered = (peek<float>(desc + 0x3c) - peek<float>(page + kPageHeight)) * 0.5f;
     const float pushed = centered - peek<float>(page + kPageTop);
-    if (pushed > 0.0f) poke<float>(desc + 0x2c, peek<float>(desc + 0x2c) + pushed);
+    if (pushed <= 0.0f) return;
+    poke<float>(desc + 0x2c, peek<float>(desc + 0x2c) + pushed);
+    static uint32_t logged = 0;
+    const uint32_t id = peek<uint32_t>(page + 0x10);
+    if (logged == id) return;
+    logged = id;
+    log("scoreboard: page %08x centred: height %.0f, moved from %.0f to %.0f", id, peek<float>(page + kPageHeight),
+        peek<float>(page + kPageTop), centered);
 }
 
 void draw_page(unsigned char *page, float alpha, float x, float y, float dt) {
