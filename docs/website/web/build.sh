@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname -- "${BASH_SOURCE[0]}")"
 mkdir -p build
-bearssl=../u3mp/helper-source
+bearssl=../../../u3mp/helper-source
 CXX=${CXX:-clang++}
 CC=${CC:-clang}
 # the helper's BearSSL, without the lines that place it inside the helper
